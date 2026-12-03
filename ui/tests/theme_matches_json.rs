@@ -1,0 +1,145 @@
+//! Палитра Rust обязана совпадать с `design/tokens.json`.
+//!
+//! Расхождение — дефект (шапка `ui/src/theme.rs`, docs/01-design-system.md).
+
+use std::path::PathBuf;
+
+use gladplayer_ui::theme::{DARK, LIGHT, Palette, Rgba, size};
+use gladplayer_ui::Density;
+
+fn tokens_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../design/tokens.json")
+}
+
+fn tokens() -> serde_json::Value {
+    let raw = std::fs::read_to_string(tokens_path()).expect("design/tokens.json доступен");
+    serde_json::from_str(&raw).expect("design/tokens.json — валидный JSON")
+}
+
+/// Все цвета палитры в виде пар «имя в JSON — токен».
+fn palette_colors(palette: &Palette) -> Vec<(&'static str, Rgba)> {
+    vec![
+        ("background", palette.background),
+        ("surface", palette.surface),
+        ("surfaceAlt", palette.surface_alt),
+        ("surfaceSunken", palette.surface_sunken),
+        ("divider", palette.divider),
+        ("border", palette.border),
+        ("textPrimary", palette.text_primary),
+        ("textSecondary", palette.text_secondary),
+        ("textMuted", palette.text_muted),
+        ("accent", palette.accent),
+        ("selected", palette.selected),
+        ("accentAttention", palette.accent_attention),
+        ("error", palette.error),
+        ("success", palette.success),
+        ("warning", palette.warning),
+        ("warningBg", palette.warning_bg),
+        ("nothing", palette.nothing),
+        ("cardSurface", palette.card_surface),
+        ("cardSurfaceMuted", palette.card_surface_muted),
+        ("cardBorder", palette.card_border),
+        ("cardAccent", palette.card_accent),
+        ("cardAccentBg", palette.card_accent_bg),
+        ("panelHeaderBg", palette.panel_header),
+        ("diffRemovedBg", palette.diff_removed_bg),
+        ("diffRemovedText", palette.diff_removed_text),
+        ("diffAddedBg", palette.diff_added_bg),
+        ("diffAddedText", palette.diff_added_text),
+        ("onAccent", palette.on_accent),
+    ]
+}
+
+fn hex(color: Rgba) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2)
+}
+
+#[test]
+fn palettes_match_tokens_json() {
+    let json = tokens();
+
+    for (theme, palette) in [("dark", &DARK), ("light", &LIGHT)] {
+        let object = json["color"][theme]
+            .as_object()
+            .unwrap_or_else(|| panic!("в tokens.json есть раздел color.{theme}"));
+
+        for (name, color) in palette_colors(palette) {
+            let expected = object
+                .get(name)
+                .unwrap_or_else(|| panic!("в color.{theme} нет ключа {name}"))
+                .as_str()
+                .expect("цвет задан строкой");
+            assert_eq!(
+                hex(color).to_lowercase(),
+                expected.to_lowercase(),
+                "цвет {theme}.{name} разошёлся с design/tokens.json"
+            );
+        }
+
+        let palette_names: Vec<&str> = palette_colors(palette)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let mut extra: Vec<&str> = object
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !palette_names.contains(name))
+            .collect();
+        extra.sort_unstable();
+        assert!(
+            extra.is_empty(),
+            "в color.{theme} есть цвета без токена в палитре: {extra:?}"
+        );
+    }
+}
+
+#[test]
+fn list_row_heights_match_tokens_json() {
+    let json = tokens();
+
+    for (name, density) in [
+        ("listRowHeightDense", Density::Dense),
+        ("listRowHeightCozy", Density::Cozy),
+        ("listRowHeightComfortable", Density::Comfortable),
+    ] {
+        let expected = json["size"][name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("в size есть ключ {name}"));
+        assert_eq!(
+            f64::from(size::list_row_height(density)),
+            expected,
+            "высота строки {name} разошлась с design/tokens.json"
+        );
+    }
+}
+
+#[test]
+fn window_sizes_match_tokens_json() {
+    let json = tokens();
+    let sizes = &json["size"];
+
+    let cases = [
+        ("windowTitleHeight", size::WINDOW_TITLE_HEIGHT),
+        ("playerWidth", size::PLAYER_W),
+        ("playerHeight", size::PLAYER_H),
+        ("eqWidth", size::EQ_W),
+        ("eqHeight", size::EQ_H),
+        ("playlistWidth", size::PLAYLIST_W),
+        ("playlistHeight", size::PLAYLIST_H),
+        ("playlistMinWidth", size::PLAYLIST_MIN_W),
+        ("playlistMinHeight", size::PLAYLIST_MIN_H),
+        ("windowGap", size::WINDOW_GAP),
+        ("snapDistance", size::SNAP_DISTANCE),
+    ];
+
+    for (name, value) in cases {
+        let expected = sizes[name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("в size есть ключ {name}"));
+        assert_eq!(
+            f64::from(value),
+            expected,
+            "размер {name} разошёлся с design/tokens.json"
+        );
+    }
+}
