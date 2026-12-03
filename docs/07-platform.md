@@ -1,0 +1,70 @@
+# 07. Платформы, сборка, поставка
+
+## 1. Матрица
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| Минимум | 10 21H2 | 12 Monterey | glibc 2.31 (Ubuntu 20.04) |
+| Архитектуры | x86_64, aarch64 | arm64, x86_64 | x86_64, aarch64 |
+| Оконная система | Win32 | Cocoa | X11, Wayland |
+| Аудио | WASAPI shared | CoreAudio | PipeWire, PulseAudio, ALSA |
+| Шрифты | Segoe UI | SF Pro Text | Inter / Cantarell |
+| Медиа-клавиши | SMTC | MPRemoteCommandCenter | MPRIS |
+
+## 2. Зависимости времени сборки
+
+- Rust stable, канал фиксируется в `rust-toolchain.toml`.
+- Windows: MSVC toolchain, статический CRT (`+crt-static`) — Visual C++ Redistributable не нужен.
+- macOS: Xcode CLT; `MACOSX_DEPLOYMENT_TARGET=12.0`.
+- Linux: `libasound2-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`; в runtime — только `libasound`.
+  Оба пути (X11 и Wayland) тестируются, Wayland не должен требовать X11-фолбэка.
+
+## 3. Артефакты
+
+| Платформа | Формат | Примечание |
+|---|---|---|
+| Windows | `.msi` + portable `.zip` | без установщика зависимостей; UPX не применять |
+| macOS | `.dmg`, `.app` | universal binary; нотаризация обязательна |
+| Linux | `.AppImage` + `.deb` | AppImage — основной; `.deb` — для дистрибутивов |
+| Все | `SHA256SUMS` | в релизе |
+
+Цель по размеру: ≤ 12 МБ на платформу (сжатый артефакт). Контроль в CI.
+
+## 4. CI
+
+```
+lint      → fmt, clippy -D warnings, cargo-deny (лицензии, advisories)
+test      → матрица {windows, macos, ubuntu} × {debug, release}
+bench     → ubuntu, отчёт в PR: RSS / CPU / время кадра / underrun
+package   → по тегу v*: сборка, подпись, публикация черновика релиза
+```
+
+Любой PR — зелёные `lint` и `test` на трёх ОС. Бенчмарки не блокируют, но регрессия
+более 10 % по бюджету из `00-product.md` требует объяснения в описании PR.
+
+## 5. Подпись
+
+- Windows: Authenticode, сертификат в секретах CI, `signtool` с timestamp.
+- macOS: `codesign` с hardened runtime, `notarytool submit --wait`, затем `stapler`.
+  Микрофон и прочие entitlements не нужны: воспроизведение вывода разрешений не требует.
+- Linux: подпись `.deb` ключом проекта; для AppImage — публикация SHA256.
+
+## 6. Особенности платформ
+
+**Windows.** Frameless-окна; при ресайзе плейлиста добавляем `WS_THICKFRAME`.
+Aero Snap для окон без системной рамки недоступен — ограничение принято (ADR-0005).
+Медиа-клавиши — через SMTC.
+
+**macOS.** Три окна уровня `normal`, не `NSPanel`. `Cmd+Q` — выход, `Cmd+W` — скрыть окно.
+Тема следует `NSAppearance`, если в настройках `system`.
+
+**Linux.** Wayland не даёт ни глобальных горячих клавиш, ни позиции окна: геометрию сохраняем,
+но применяем только под X11. MPRIS обязателен — иначе медиа-клавиши не работают в GNOME и KDE.
+ALSA — запасной вывод без эксклюзивного режима.
+
+## 7. Локализация
+
+- Языки: `ru`, `en`. Строки в `ui/i18n/{ru,en}.toml`, ключ вида `player.transport.play`.
+- Плюрализация: для русского три формы (1 / 2–4 / 5+), для английского две.
+- Язык по умолчанию — системный, при отсутствии перевода — `en`. Переключение без перезапуска.
+- Макет рассчитан на запас +30 % по длине строки.
