@@ -22,7 +22,7 @@ pub struct PlayerApp {
 impl PlayerApp {
     /// Создаёт приложение, применяет тему и системный шрифт.
     pub fn new(cc: &CreationContext<'_>) -> Self {
-        let state = AppState::default();
+        let state = AppState::from_environment();
         let theme = Theme::resolve(state.theme, cc.egui_ctx.style().visuals.dark_mode);
         theme::apply(&cc.egui_ctx, &theme);
         cc.egui_ctx.set_fonts(fonts::system_fonts());
