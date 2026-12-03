@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use gladplayer_ui::theme::{DARK, LIGHT, Palette, Rgba, size};
 use gladplayer_ui::Density;
+use gladplayer_ui::theme::{DARK, LIGHT, Palette, Rgba, size};
 
 fn tokens_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../design/tokens.json")
