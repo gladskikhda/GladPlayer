@@ -43,7 +43,7 @@
 cargo run -p gladplayer-app          # запуск
 cargo test --workspace                # тесты
 cargo bench -p gladplayer-audio      # бенчмарки DSP
-cargo run -p xtask -- lint-tokens     # проверка токенов (M0-3)
+cargo run -p xtask -- lint-tokens     # проверка токенов (INV-1)
 python3 design/make_mockup.py        # перегенерировать макет
 ```
 
@@ -51,5 +51,6 @@ python3 design/make_mockup.py        # перегенерировать маке
 
 Реализация начата, текущая веха — **M0: скелет и три пустых окна**.
 Закрыто: M0-1 (workspace из шести крейтов, туллинг, CI), M0-2 (frameless-окно
-проигрывателя 420×170, тема, локализация, headless-тесты интерактива).
-Дальше: M0-3 (`xtask lint-tokens`), M0-4 (три окна и геометрия), M0-5 (макет).
+проигрывателя 420×170, тема, локализация, headless-тесты интерактива),
+M0-3 (`xtask lint-tokens` — цвет только через токены, проверка в CI).
+Дальше: M0-4 (три окна и геометрия), M0-5 (макет).
