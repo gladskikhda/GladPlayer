@@ -90,15 +90,12 @@ impl WindowFrame {
         self.draw_title(ui, palette, title_rect);
         self.draw_buttons(ui, palette, title_rect);
 
-        // Перетаскивание окна за титульную полосу: кнопки исключены,
-        // иначе перетаскивание конфликтует с нажатием.
-        let drag_rect = Rect::from_min_max(
-            title_rect.min,
-            Pos2::new(
-                full.max.x - CLOSE_RIGHT - CLOSE_WIDTH - BUTTON_HIT,
-                title_rect.max.y,
-            ),
-        );
+        // Перетаскивание окна за титульную полосу: зона кнопок исключена
+        // целиком, иначе перетаскивание перехватывает нажатия (зона
+        // перетаскивания регистрируется позже и забирает нажатие).
+        let buttons_left = title_rect.right() - MINIMIZE_RIGHT - MINIMIZE_WIDTH / 2.0 - BUTTON_HIT;
+        let drag_rect =
+            Rect::from_min_max(title_rect.min, Pos2::new(buttons_left, title_rect.max.y));
         let response = ui.interact(
             drag_rect,
             ui.id().with("title_bar"),
@@ -140,19 +137,22 @@ impl WindowFrame {
     }
 
     /// Кнопки окна: свернуть, развернуть, закрыть.
+    ///
+    /// Координаты — от правого края окна (`docs/02-ui-spec.md`, §1):
+    /// закрыть — `w-19 … w-10`, свернуть — `w-56 … w-46`.
     fn draw_buttons(&self, ui: &mut egui::Ui, palette: &Palette, title_rect: Rect) {
-        let width = title_rect.width();
+        let right = title_rect.right();
         let center_y = title_rect.center().y;
         let idle = theme::to_color32(palette.text_muted);
         let hover = theme::to_color32(palette.text_primary);
 
         let minimize = Rect::from_min_max(
-            Pos2::new(width - MINIMIZE_RIGHT - MINIMIZE_WIDTH, center_y - 0.5),
-            Pos2::new(width - MINIMIZE_RIGHT, center_y + 0.5),
+            Pos2::new(right - MINIMIZE_RIGHT - MINIMIZE_WIDTH, center_y - 0.5),
+            Pos2::new(right - MINIMIZE_RIGHT, center_y + 0.5),
         );
         let close = Rect::from_min_max(
-            Pos2::new(width - CLOSE_RIGHT - CLOSE_WIDTH, center_y - 4.5),
-            Pos2::new(width - CLOSE_RIGHT, center_y + 4.5),
+            Pos2::new(right - CLOSE_RIGHT - CLOSE_WIDTH, center_y - 4.5),
+            Pos2::new(right - CLOSE_RIGHT, center_y + 4.5),
         );
 
         let minimize_response = self.button(ui, minimize, id_salt(ui, "minimize"));
@@ -172,8 +172,8 @@ impl WindowFrame {
 
         if self.show_maximize {
             let maximize = Rect::from_min_max(
-                Pos2::new(width - MAXIMIZE_RIGHT - MAXIMIZE_WIDTH, center_y - 4.5),
-                Pos2::new(width - MAXIMIZE_RIGHT, center_y + 4.5),
+                Pos2::new(right - MAXIMIZE_RIGHT - MAXIMIZE_WIDTH, center_y - 4.5),
+                Pos2::new(right - MAXIMIZE_RIGHT, center_y + 4.5),
             );
             let maximize_response = self.button(ui, maximize, id_salt(ui, "maximize"));
             let color = if maximize_response.hovered() {
