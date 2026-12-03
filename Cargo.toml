@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["app", "ui", "audio", "library", "store", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Dmitriy Gladskikh"]
+repository = "https://github.com/gladskikhda/GladPlayer"
+rust-version = "1.85"
+description = "GladPlayer — desktop audio player for a local music library"
+
+[workspace.dependencies]
+gladplayer-ui = { path = "ui" }
+gladplayer-audio = { path = "audio" }
+gladplayer-library = { path = "library" }
+gladplayer-store = { path = "store" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+
+[workspace.lints.cargo]
+# Рёбра графа зависимостей зафиксированы в docs/03-architecture.md, §1
+# (`app → ui → library → store`, `app → audio`, `audio → store`) и появляются
+# раньше кода в соответствующих крейтах. Предупреждение cargo о «неиспользуемой»
+# зависимости здесь ложное — отключаем с указанием причины.
+unused_dependencies = "allow"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
