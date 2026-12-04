@@ -7,10 +7,23 @@ use std::path::PathBuf;
 /// Имя каталога приложения в путях конфигурации.
 const APP_DIR: &str = "Slate";
 
+/// Имя каталога приложения в путях конфигурации на Linux.
+const APP_DIR_LINUX: &str = "slate";
+
 /// Каталог конфигурации: `%APPDATA%\Slate`, `~/Library/Application Support/Slate`,
 /// `$XDG_CONFIG_HOME/slate`.
+///
+/// `ProjectDirs` на Windows добавляет лишний уровень `config`, а документ
+/// требует именно `%APPDATA%\Slate\` — поэтому берём базовый каталог ОС и
+/// добавляем имя приложения сами.
 pub fn config_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", APP_DIR).map(|dirs| dirs.config_dir().to_path_buf())
+    let base = directories::BaseDirs::new()?;
+    let name = if cfg!(target_os = "linux") {
+        APP_DIR_LINUX
+    } else {
+        APP_DIR
+    };
+    Some(base.config_dir().join(name))
 }
 
 /// Путь к файлу настроек `config.toml`.

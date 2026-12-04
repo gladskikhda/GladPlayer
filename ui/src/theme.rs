@@ -330,6 +330,30 @@ pub enum ThemeMode {
     Light,
 }
 
+impl ThemeMode {
+    /// Разбор кода темы из конфигурации: `system` / `dark` / `light`.
+    ///
+    /// Неизвестный код — `None`: вызывающий берёт значение по умолчанию
+    /// (INV-5: политика вне разбора).
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+
+    /// Код режима для записи в конфигурацию.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
 /// Тема: режим и палитра.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
