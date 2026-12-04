@@ -1,0 +1,15 @@
+[package]
+name = "gladplayer-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Аудио-движок GladPlayer: декодер, ресемплер, эквалайзер, вывод"
+
+[dependencies]
+gladplayer-store = { workspace = true }
+
+[lints]
+workspace = true

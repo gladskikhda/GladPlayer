@@ -1,0 +1,6 @@
+[toolchain]
+# Канал зафиксирован по docs/07-platform.md, §2: сборка воспроизводима
+# на всех трёх ОС. Править — только вместе с обновлением зависимостей.
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

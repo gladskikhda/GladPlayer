@@ -1,0 +1,59 @@
+# Конфигурация cargo-deny: лицензии, advisories, источники.
+# Используется в CI-задаче `lint` (docs/07-platform.md, §4).
+#
+# Список лицензий — из AGENTS.md, INV-7: зависимости с лицензией,
+# отличной от MIT/Apache/BSD, требуют отдельного ADR.
+
+[graph]
+all-features = true
+no-default-features = false
+
+[licenses]
+version = 2
+allow = [
+    # Собственная лицензия проекта (AGENTS.md, §7: GPL-3.0-or-later) —
+    # крейты workspace проверяются наравне с внешними зависимостями.
+    "GPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+    # Транзитивные зависимости стека egui/eframe — см. ADR-0008.
+    # BSL-1.0: clipboard-win (arboard) и error-code (toml_edit).
+    "BSL-1.0",
+    # OFL-1.1 и Ubuntu-font-1.0: шрифты egui (epaint_default_fonts).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+allow = []
+deny = []
+
+[advisories]
+version = 2
+yanked = "warn"
+ignore = [
+    # xml-rs (через zbus_xml → atspi → accesskit_unix) разбирает только
+    # сообщения локальной шины доступности: сетевой XML не обрабатывается
+    # (INV-8). Исправление есть в quick-xml >= 0.41, но zbus_xml 5.1.0
+    # закрепляет quick-xml ^0.38. Подробнее — ADR-0008.
+    { id = "RUSTSEC-2026-0194", reason = "quick-xml из локальной шины доступности; недоверенный XML не обрабатывается" },
+    { id = "RUSTSEC-2026-0195", reason = "quick-xml из локальной шины доступности; недоверенный XML не обрабатывается" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
