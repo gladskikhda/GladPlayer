@@ -4,8 +4,10 @@
 
 use egui::{Rect, Vec2, pos2};
 use gladplayer_app::layout::{
-    ResizeEdge, WindowGeometry, WindowKind, edge_at, positions, resize, stack_layout,
+    ResizeEdge, WindowGeometry, WindowKind, edge_at, edge_strips, positions, resize, stack_layout,
+    window_size,
 };
+use gladplayer_store::Config;
 
 /// Прямоугольник экрана 1920×1080.
 fn screen() -> Rect {
@@ -158,4 +160,89 @@ fn resize_bottom_grows_height() {
 
     assert_eq!(result.size.y, 400.0);
     assert_eq!(result.position, None);
+}
+
+#[test]
+fn geometry_is_read_from_config() {
+    let mut config = Config::default();
+    config.windows.player.x = Some(100.0);
+    config.windows.player.y = Some(200.0);
+    config.windows.equalizer.x = Some(300.0);
+    config.windows.equalizer.y = Some(400.0);
+    config.windows.playlist.x = Some(500.0);
+    config.windows.playlist.y = Some(600.0);
+    config.windows.playlist.w = Some(500.0);
+    config.windows.playlist.h = Some(400.0);
+
+    let geometry = WindowGeometry::from_config(&config);
+
+    assert_eq!(geometry.player, Some(pos2(100.0, 200.0)));
+    assert_eq!(geometry.equalizer, Some(pos2(300.0, 400.0)));
+    assert_eq!(geometry.playlist, Some(pos2(500.0, 600.0)));
+    assert_eq!(geometry.playlist_size, Some(Vec2::new(500.0, 400.0)));
+}
+
+#[test]
+fn partial_position_is_ignored() {
+    let mut config = Config::default();
+    config.windows.player.x = Some(100.0);
+
+    let geometry = WindowGeometry::from_config(&config);
+
+    assert_eq!(geometry.player, None, "нужны обе координаты");
+}
+
+#[test]
+fn saved_playlist_size_is_not_below_minimum() {
+    let mut config = Config::default();
+    config.windows.playlist.w = Some(100.0);
+    config.windows.playlist.h = Some(50.0);
+
+    let geometry = WindowGeometry::from_config(&config);
+
+    let size = geometry.playlist_size.expect("размер прочитан");
+    assert!(size.x >= 320.0, "ширина не меньше минимума");
+    assert!(size.y >= 200.0, "высота не меньше минимума");
+}
+
+#[test]
+fn window_size_uses_saved_playlist_size() {
+    let geometry = WindowGeometry {
+        playlist_size: Some(Vec2::new(500.0, 400.0)),
+        ..WindowGeometry::default()
+    };
+
+    assert_eq!(
+        window_size(WindowKind::Playlist, &geometry),
+        Vec2::new(500.0, 400.0)
+    );
+    assert_eq!(
+        window_size(WindowKind::Player, &geometry),
+        WindowKind::Player.size()
+    );
+}
+
+#[test]
+fn edge_strips_do_not_cover_title_bar() {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(420.0, 292.0));
+
+    for (_, strip) in edge_strips(rect, 4.0) {
+        assert!(
+            strip.top() >= rect.top() + 29.0,
+            "полоса края не должна залезать в титульную полосу"
+        );
+    }
+}
+
+#[test]
+fn edge_strips_cover_all_three_edges() {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(420.0, 292.0));
+
+    let strips = edge_strips(rect, 4.0);
+
+    let edges: Vec<ResizeEdge> = strips.iter().map(|(edge, _)| *edge).collect();
+    assert_eq!(
+        edges,
+        vec![ResizeEdge::Left, ResizeEdge::Right, ResizeEdge::Bottom]
+    );
 }
