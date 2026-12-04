@@ -24,6 +24,8 @@ jobs:
         run: cargo fmt --all --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: lint tokens
+        run: cargo run -p xtask -- lint-tokens
       - name: cargo deny
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
