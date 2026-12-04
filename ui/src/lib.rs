@@ -21,3 +21,27 @@ pub enum Density {
     /// Свободный список: 32 px на строку.
     Comfortable,
 }
+
+impl Density {
+    /// Разбор кода плотности из конфигурации:
+    /// `dense` / `cozy` / `comfortable`.
+    ///
+    /// Неизвестный код — `None`: вызывающий берёт значение по умолчанию.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "dense" => Some(Self::Dense),
+            "cozy" => Some(Self::Cozy),
+            "comfortable" => Some(Self::Comfortable),
+            _ => None,
+        }
+    }
+
+    /// Код плотности для записи в конфигурацию.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Cozy => "cozy",
+            Self::Comfortable => "comfortable",
+        }
+    }
+}

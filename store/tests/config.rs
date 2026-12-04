@@ -7,6 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use gladplayer_store::config::{Config, StoreError, WindowConfig};
+use gladplayer_store::paths;
 
 /// Временный каталог для фикстуры.
 fn temp_dir(name: &str) -> PathBuf {
@@ -126,4 +127,57 @@ fn ui_defaults_match_the_spec() {
     assert_eq!(config.ui.density, "cozy");
     assert!(config.ui.show_eq);
     assert!(config.ui.show_playlist);
+}
+
+#[test]
+fn sections_are_written_as_tables() {
+    let dir = temp_dir("sections_are_written_as_tables");
+    let path = dir.join("config.toml");
+    let mut config = Config::default();
+    config.windows.player.x = Some(100.0);
+    config.windows.player.y = Some(200.0);
+
+    config.save(&path).expect("конфиг записывается");
+
+    let text = fs::read_to_string(&path).expect("файл читается");
+    assert!(
+        text.contains("[ui]"),
+        "секция настроек — обычная таблица:\n{text}"
+    );
+    assert!(
+        text.contains("[windows.player]"),
+        "секция окна — обычная таблица:\n{text}"
+    );
+    assert!(
+        !text.contains("ui = {"),
+        "секция не должна быть внутренней таблицей:\n{text}"
+    );
+}
+
+#[test]
+fn config_dir_matches_the_spec() {
+    let dir = paths::config_dir().expect("каталог конфигурации доступен");
+
+    let expected = if cfg!(target_os = "linux") {
+        "slate"
+    } else {
+        "Slate"
+    };
+    assert_eq!(
+        dir.file_name().and_then(|name| name.to_str()),
+        Some(expected),
+        "каталог конфигурации — docs/06-persistence.md, §1"
+    );
+}
+
+#[test]
+fn config_file_lives_in_config_dir() {
+    let file = paths::config_file().expect("файл конфигурации доступен");
+    let dir = paths::config_dir().expect("каталог конфигурации доступен");
+
+    assert_eq!(file.parent(), Some(dir.as_path()));
+    assert_eq!(
+        file.file_name().and_then(|name| name.to_str()),
+        Some("config.toml")
+    );
 }

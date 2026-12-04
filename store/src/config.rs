@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use toml_edit::{DocumentMut, Item, value};
+use toml_edit::{DocumentMut, Item, Key, Table, value};
 
 /// Версия схемы, которую понимает бинарь.
 pub const SCHEMA_VERSION: u32 = 2;
@@ -215,11 +215,12 @@ impl Config {
     /// Переносит значения конфигурации в документ.
     fn patch(&self, document: &mut DocumentMut) {
         document["schema_version"] = value(self.schema_version as i64);
-        document["ui"]["theme"] = value(self.ui.theme.clone());
-        document["ui"]["language"] = value(self.ui.language.clone());
-        document["ui"]["density"] = value(self.ui.density.clone());
-        document["ui"]["show_eq"] = value(self.ui.show_eq);
-        document["ui"]["show_playlist"] = value(self.ui.show_playlist);
+        let ui = section_mut(document.as_table_mut(), "ui");
+        ui["theme"] = value(self.ui.theme.clone());
+        ui["language"] = value(self.ui.language.clone());
+        ui["density"] = value(self.ui.density.clone());
+        ui["show_eq"] = value(self.ui.show_eq);
+        ui["show_playlist"] = value(self.ui.show_playlist);
         patch_window(document, "player", self.windows.player);
         patch_window(document, "equalizer", self.windows.equalizer);
         patch_window(document, "playlist", self.windows.playlist);
@@ -259,18 +260,52 @@ impl Config {
 
 /// Записывает геометрию окна в документ.
 fn patch_window(document: &mut DocumentMut, name: &str, window: WindowConfig) {
+    let windows = section_mut(document.as_table_mut(), "windows");
+    let section = section_mut(windows, name);
     if let Some(x) = window.x {
-        document["windows"][name]["x"] = number(x);
+        section["x"] = number(x);
     }
     if let Some(y) = window.y {
-        document["windows"][name]["y"] = number(y);
+        section["y"] = number(y);
     }
     if let Some(w) = window.w {
-        document["windows"][name]["w"] = number(w);
+        section["w"] = number(w);
     }
     if let Some(h) = window.h {
-        document["windows"][name]["h"] = number(h);
+        section["h"] = number(h);
     }
+}
+
+/// Секция документа как обычная таблица `[имя]`.
+///
+/// При авто-создании ключа `toml_edit` делает внутреннюю таблицу, и файл
+/// получается одной строкой — править его руками неудобно. Поэтому секции
+/// создаются явно, а уже существующие внутренние таблицы переводятся в
+/// обычные с сохранением значений.
+fn section_mut<'a>(table: &'a mut Table, name: &str) -> &'a mut Table {
+    let inline = match table.get(name) {
+        Some(Item::Value(value)) => value.as_inline_table().map(|inline| {
+            inline
+                .iter()
+                .map(|(key, value)| (key.to_owned(), value.clone()))
+                .collect::<Vec<_>>()
+        }),
+        _ => None,
+    };
+    if let Some(entries) = inline {
+        let mut section = Table::new();
+        for (key, value) in entries {
+            section.insert_formatted(&Key::new(key.as_str()), Item::Value(value));
+        }
+        table.insert_formatted(&Key::new(name), Item::Table(section));
+    }
+    if !table.contains_key(name) {
+        table.insert_formatted(&Key::new(name), Item::Table(Table::new()));
+    }
+    table
+        .get_mut(name)
+        .and_then(Item::as_table_mut)
+        .expect("секция только что создана таблицей")
 }
 
 /// Читает геометрию окна из документа.
