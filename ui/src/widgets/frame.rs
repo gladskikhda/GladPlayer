@@ -37,6 +37,32 @@ pub const CLOSE_WIDTH: f32 = 9.0;
 /// Размер хит-зоны кнопок окна (больше глифа).
 pub const BUTTON_HIT: f32 = 22.0;
 
+/// Действие, запрошенное кнопками окна.
+///
+/// Рамка только сообщает о нажатии: политику (выход из приложения или
+/// скрытие окна) решает крейт `app` — правило INV-5.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FrameAction {
+    /// Ничего не нажато.
+    #[default]
+    None,
+    /// Свернуть окно.
+    Minimize,
+    /// Развернуть окно.
+    Maximize,
+    /// Закрыть окно.
+    Close,
+}
+
+/// Результат отрисовки рамки: ответ зоны перетаскивания и действие кнопки.
+#[derive(Clone, Debug)]
+pub struct FrameOutcome {
+    /// Ответ зоны титульной полосы — она же отвечает за перетаскивание окна.
+    pub drag: egui::Response,
+    /// Что запросили кнопки окна.
+    pub action: FrameAction,
+}
+
 /// Рамка окна: титульная полоса и кнопки окна.
 #[derive(Clone, Debug)]
 pub struct WindowFrame {
@@ -61,9 +87,9 @@ impl WindowFrame {
 
     /// Отрисовать рамку в текущем `Ui`.
     ///
-    /// Возвращает ответ зоны титульной полосы: он же отвечает за
-    /// перетаскивание окна.
-    pub fn show(&self, ui: &mut egui::Ui, palette: &Palette) -> egui::Response {
+    /// Возвращает ответ зоны титульной полосы (он же отвечает за
+    /// перетаскивание окна) и действие, запрошенное кнопками окна.
+    pub fn show(&self, ui: &mut egui::Ui, palette: &Palette) -> FrameOutcome {
         let full = ui.max_rect();
         let title_rect =
             Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + TITLE_HEIGHT));
@@ -88,7 +114,7 @@ impl WindowFrame {
 
         self.draw_grip(ui, palette, title_rect);
         self.draw_title(ui, palette, title_rect);
-        self.draw_buttons(ui, palette, title_rect);
+        let action = self.draw_buttons(ui, palette, title_rect);
 
         // Перетаскивание окна за титульную полосу: зона кнопок исключена
         // целиком, иначе перетаскивание перехватывает нажатия (зона
@@ -96,15 +122,15 @@ impl WindowFrame {
         let buttons_left = title_rect.right() - MINIMIZE_RIGHT - MINIMIZE_WIDTH / 2.0 - BUTTON_HIT;
         let drag_rect =
             Rect::from_min_max(title_rect.min, Pos2::new(buttons_left, title_rect.max.y));
-        let response = ui.interact(
+        let drag = ui.interact(
             drag_rect,
             ui.id().with("title_bar"),
             Sense::click_and_drag(),
         );
-        if response.drag_started() {
+        if drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        response
+        FrameOutcome { drag, action }
     }
 
     /// Грип перетаскивания: шесть точек 2×2.
@@ -140,7 +166,10 @@ impl WindowFrame {
     ///
     /// Координаты — от правого края окна (`docs/02-ui-spec.md`, §1):
     /// закрыть — `w-19 … w-10`, свернуть — `w-56 … w-46`.
-    fn draw_buttons(&self, ui: &mut egui::Ui, palette: &Palette, title_rect: Rect) {
+    ///
+    /// Возвращает запрошенное действие: команды вьюпорта отправляет
+    /// вызывающий — политика закрытия живёт в крейте `app`.
+    fn draw_buttons(&self, ui: &mut egui::Ui, palette: &Palette, title_rect: Rect) -> FrameAction {
         let right = title_rect.right();
         let center_y = title_rect.center().y;
         let idle = theme::to_color32(palette.text_muted);
@@ -165,28 +194,22 @@ impl WindowFrame {
                 idle
             },
         );
-        if minimize_response.clicked() {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
 
+        let mut maximize_response = None;
         if self.show_maximize {
             let maximize = Rect::from_min_max(
                 Pos2::new(right - MAXIMIZE_RIGHT - MAXIMIZE_WIDTH, center_y - 4.5),
                 Pos2::new(right - MAXIMIZE_RIGHT, center_y + 4.5),
             );
-            let maximize_response = self.button(ui, maximize, id_salt(ui, "maximize"));
-            let color = if maximize_response.hovered() {
-                hover
-            } else {
-                idle
-            };
+            let response = self.button(ui, maximize, id_salt(ui, "maximize"));
+            let color = if response.hovered() { hover } else { idle };
             ui.painter().rect_stroke(
                 maximize,
                 CornerRadius::ZERO,
                 Stroke::new(1.0_f32, color),
                 StrokeKind::Inside,
             );
+            maximize_response = Some(response);
         }
 
         let close_response = self.button(ui, close, id_salt(ui, "close"));
@@ -203,8 +226,15 @@ impl WindowFrame {
             [close.right_top(), close.left_bottom()],
             Stroke::new(1.0_f32, color),
         );
+
         if close_response.clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            FrameAction::Close
+        } else if maximize_response.is_some_and(|response| response.clicked()) {
+            FrameAction::Maximize
+        } else if minimize_response.clicked() {
+            FrameAction::Minimize
+        } else {
+            FrameAction::None
         }
     }
 

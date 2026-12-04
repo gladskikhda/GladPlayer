@@ -8,7 +8,7 @@ use eframe::{App, CreationContext, NativeOptions};
 
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
-use gladplayer_ui::widgets::frame::WindowFrame;
+use gladplayer_ui::widgets::frame::{FrameAction, WindowFrame};
 
 use crate::brand;
 use crate::fonts;
@@ -41,7 +41,18 @@ impl App for PlayerApp {
                     egui::CornerRadius::same(theme::radius::PANEL as u8),
                     theme::to_color32(theme.palette.surface),
                 );
-                WindowFrame::new(i18n::t("window.player.title")).show(ui, theme.palette);
+                let outcome =
+                    WindowFrame::new(i18n::t("window.player.title")).show(ui, theme.palette);
+                match outcome.action {
+                    FrameAction::Minimize => {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    FrameAction::Close => {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    FrameAction::Maximize | FrameAction::None => {}
+                }
             });
     }
 }
