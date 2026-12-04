@@ -12,10 +12,13 @@ rust-version = "1.85"
 description = "GladPlayer — desktop audio player for a local music library"
 
 [workspace.dependencies]
-gladplayer-ui = { path = "ui" }
-gladplayer-audio = { path = "audio" }
-gladplayer-library = { path = "library" }
-gladplayer-store = { path = "store" }
+# Версия указана рядом с путём: без неё зависимость считается «дикой»
+# (version requirement = `*`) и `cargo deny` ( bans.wildcards = "deny" )
+# отклоняет весь граф workspace.
+gladplayer-ui = { path = "ui", version = "0.1.0" }
+gladplayer-audio = { path = "audio", version = "0.1.0" }
+gladplayer-library = { path = "library", version = "0.1.0" }
+gladplayer-store = { path = "store", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
