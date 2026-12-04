@@ -15,6 +15,7 @@ use crate::fonts;
 use crate::state::AppState;
 
 /// Приложение плеера: одно окно проигрывателя.
+#[derive(Debug)]
 pub struct PlayerApp {
     state: AppState,
 }
