@@ -58,7 +58,7 @@ directories 6, egui_kittest 0.32.3.
 - `store::config::StoreError` — `Read`, `Parse`, `Write`, `NoConfigDir`
   (поля `path: PathBuf`, `message: String`)
 
-- [ ] **Шаг 1: отдельный коммит с зависимостями (INV-7)**
+- [x] **Шаг 1: отдельный коммит с зависимостями (INV-7)**
 
 В `store/Cargo.toml`:
 
@@ -85,7 +85,7 @@ directories — пути каталога конфигурации по ОС (do
 Вес: ~30 КБ, лицензия MIT OR Apache-2.0."
 ```
 
-- [ ] **Шаг 2: тест `store/tests/config.rs` — падающий**
+- [x] **Шаг 2: тест `store/tests/config.rs` — падающий**
 
 ```rust
 //! Конфигурация: чтение, запись, сохранение комментариев.
@@ -188,7 +188,7 @@ fn ui_defaults_match_the_spec() {
 }
 ```
 
-- [ ] **Шаг 3: запустить тест — должен упасть**
+- [x] **Шаг 3: запустить тест — должен упасть**
 
 ```powershell
 cargo test -p gladplayer-store --test config
@@ -196,7 +196,7 @@ cargo test -p gladplayer-store --test config
 
 Ожидаемо: ошибка компиляции — нет модуля `config`.
 
-- [ ] **Шаг 4: реализовать `store/src/paths.rs`**
+- [x] **Шаг 4: реализовать `store/src/paths.rs`**
 
 ```rust
 //! Каталоги конфигурации (docs/06-persistence.md, §1).
@@ -220,7 +220,7 @@ pub fn config_file() -> Option<PathBuf> {
 }
 ```
 
-- [ ] **Шаг 5: реализовать `store/src/config.rs`**
+- [x] **Шаг 5: реализовать `store/src/config.rs`**
 
 ```rust
 //! Чтение и запись `config.toml` (docs/06-persistence.md, §3).
@@ -507,7 +507,7 @@ fn number_of(item: &Item) -> Option<f32> {
 }
 ```
 
-- [ ] **Шаг 6: подключить модули в `store/src/lib.rs`**
+- [x] **Шаг 6: подключить модули в `store/src/lib.rs`**
 
 ```rust
 //! Конфигурация и состояние сессии GladPlayer.
@@ -520,7 +520,7 @@ pub mod paths;
 pub use config::{Config, StoreError, UiConfig, WindowConfig, WindowsConfig};
 ```
 
-- [ ] **Шаг 7: запустить тесты — должны пройти**
+- [x] **Шаг 7: запустить тесты — должны пройти**
 
 ```powershell
 cargo test -p gladplayer-store --test config
@@ -528,7 +528,7 @@ cargo test -p gladplayer-store --test config
 
 Ожидаемо: 6 тестов зелёные.
 
-- [ ] **Шаг 8: коммит**
+- [x] **Шаг 8: коммит**
 
 ```bash
 git add store/src store/tests
@@ -550,7 +550,7 @@ git commit -m "feat(store): add config file layer with atomic write"
   `action: FrameAction`
 - `WindowFrame::show(&self, ui, palette) -> FrameOutcome` (было `-> egui::Response`)
 
-- [ ] **Шаг 1: тест в `ui/tests/frame_interaction.rs` — падающий**
+- [x] **Шаг 1: тест в `ui/tests/frame_interaction.rs` — падающий**
 
 Заменить helper `frame()` и проверки кнопок:
 
@@ -612,7 +612,7 @@ fn minimize_button_requests_minimize() {
 Тест `title_bar_drag_requests_start_drag` остаётся: перетаскивание — механизм
 рамки, она по-прежнему шлёт `ViewportCommand::StartDrag`.
 
-- [ ] **Шаг 2: запустить тест — должен упасть**
+- [x] **Шаг 2: запустить тест — должен упасть**
 
 ```powershell
 cargo test -p gladplayer-ui --test frame_interaction
@@ -620,7 +620,7 @@ cargo test -p gladplayer-ui --test frame_interaction
 
 Ожидаемо: ошибка компиляции — нет `FrameAction`.
 
-- [ ] **Шаг 3: реализовать `FrameAction` и `FrameOutcome` в `ui/src/widgets/frame.rs`**
+- [x] **Шаг 3: реализовать `FrameAction` и `FrameOutcome` в `ui/src/widgets/frame.rs`**
 
 ```rust
 /// Действие, запрошенное кнопками окна.
@@ -665,14 +665,14 @@ pub struct FrameOutcome {
 крестик — `FrameAction::Close` вместо `ViewportCommand::Close`. Отправка
 `ViewportCommand::StartDrag` при перетаскивании остаётся в рамке.
 
-- [ ] **Шаг 4: обновить точку вызова в `app/src/window.rs`**
+- [x] **Шаг 4: обновить точку вызова в `app/src/window.rs`**
 
 ```rust
                 let outcome = WindowFrame::new(i18n::t("window.player.title")).show(ui, theme.palette);
                 let _ = outcome.action;
 ```
 
-- [ ] **Шаг 5: запустить тесты**
+- [x] **Шаг 5: запустить тесты**
 
 ```powershell
 cargo test -p gladplayer-ui
@@ -681,7 +681,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Ожидаемо: тесты `ui` зелёные, clippy чист.
 
-- [ ] **Шаг 6: коммит**
+- [x] **Шаг 6: коммит**
 
 ```bash
 git add ui/src/widgets/frame.rs ui/tests/frame_interaction.rs app/src/window.rs
@@ -708,7 +708,7 @@ git commit -m "feat(ui): report window button actions from frame widget"
 - `app::layout::edge_at(egui::Rect, egui::Pos2, f32) -> Option<ResizeEdge>`
 - `app::layout::resize(egui::Rect, ResizeEdge, egui::Pos2, egui::Vec2) -> ResizeResult`
 
-- [ ] **Шаг 1: тест `app/tests/layout.rs` — падающий**
+- [x] **Шаг 1: тест `app/tests/layout.rs` — падающий**
 
 ```rust
 //! Раскладка окон: дефолтный стек, восстановление позиций, ресайз.
@@ -810,7 +810,7 @@ fn resize_left_moves_window_origin() {
 }
 ```
 
-- [ ] **Шаг 2: запустить тест — должен упасть**
+- [x] **Шаг 2: запустить тест — должен упасть**
 
 ```powershell
 cargo test -p gladplayer-app --test layout
@@ -818,7 +818,7 @@ cargo test -p gladplayer-app --test layout
 
 Ожидаемо: ошибка компиляции — нет модуля `layout`.
 
-- [ ] **Шаг 3: создать `app/src/layout.rs`**
+- [x] **Шаг 3: создать `app/src/layout.rs`**
 
 ```rust
 //! Раскладка окон и ресайз: чистые функции без GUI (docs/02-ui-spec.md, §5).
@@ -988,7 +988,7 @@ mod state;
 mod window;
 ```
 
-- [ ] **Шаг 4: запустить тесты**
+- [x] **Шаг 4: запустить тесты**
 
 ```powershell
 cargo test -p gladplayer-app --test layout
@@ -996,7 +996,7 @@ cargo test -p gladplayer-app --test layout
 
 Ожидаемо: 7 тестов зелёные.
 
-- [ ] **Шаг 5: коммит**
+- [x] **Шаг 5: коммит**
 
 ```bash
 git add app/src/layout.rs app/src/main.rs app/tests/layout.rs
@@ -1023,7 +1023,7 @@ git commit -m "feat(app): add window layout and resize helpers"
 - `app::windows::outcome_for(WindowKind, FrameAction) -> WindowOutcome`
 - `app::windows::WindowOutcome` — `None` / `Exit` / `Hide(WindowKind)`
 
-- [ ] **Шаг 1: тест `app/tests/windows.rs` — падающий**
+- [x] **Шаг 1: тест `app/tests/windows.rs` — падающий**
 
 ```rust
 //! Политика окон: переключение видимости и реакция на кнопки рамки.
@@ -1078,13 +1078,13 @@ fn minimize_only_minimizes() {
 }
 ```
 
-- [ ] **Шаг 2: запустить тест — должен упасть**
+- [x] **Шаг 2: запустить тест — должен упасть**
 
 ```powershell
 cargo test -p gladplayer-app --test windows
 ```
 
-- [ ] **Шаг 3: расширить `app/src/state.rs`**
+- [x] **Шаг 3: расширить `app/src/state.rs`**
 
 ```rust
 //! Состояние приложения — единственный источник истины для UI (INV-5).
@@ -1135,7 +1135,7 @@ impl Default for AppState {
 
 Метод `from_environment` (SLATE_THEME) сохраняется без изменений.
 
-- [ ] **Шаг 4: создать `app/src/windows.rs`**
+- [x] **Шаг 4: создать `app/src/windows.rs`**
 
 ```rust
 //! Описание трёх окон и политика поведения (docs/02-ui-spec.md, §1, §5).
@@ -1238,7 +1238,7 @@ pub fn toggle(state: &SharedState, kind: WindowKind) {
 pub type Shared = Arc<Mutex<crate::state::AppState>>;
 ```
 
-- [ ] **Шаг 5: переписать `app/src/window.rs`**
+- [x] **Шаг 5: переписать `app/src/window.rs`**
 
 Ключевые части (полный файл — по образцу ниже):
 
@@ -1555,7 +1555,7 @@ fn monitor_area(ctx: &egui::Context) -> egui::Rect {
 }
 ```
 
-- [ ] **Шаг 6: обновить `app/src/main.rs`**
+- [x] **Шаг 6: обновить `app/src/main.rs`**
 
 ```rust
 mod brand;
@@ -1627,7 +1627,7 @@ pub fn native_options(player: gladplayer_store::WindowConfig) -> NativeOptions {
 }
 ```
 
-- [ ] **Шаг 7: подключить ресайз плейлиста**
+- [x] **Шаг 7: подключить ресайз плейлиста**
 
 В `draw_child`, если `spec.resizable`, после рамки добавить обработку краёв:
 
@@ -1669,7 +1669,7 @@ fn resize_handles(ui: &mut egui::Ui, ctx: &egui::Context, spec: WindowSpec) {
 }
 ```
 
-- [ ] **Шаг 8: запустить тесты и линтеры**
+- [x] **Шаг 8: запустить тесты и линтеры**
 
 ```powershell
 cargo test --workspace
@@ -1677,7 +1677,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
 ```
 
-- [ ] **Шаг 9: коммит**
+- [x] **Шаг 9: коммит**
 
 ```bash
 git add app/src app/tests
@@ -1693,7 +1693,7 @@ git commit -m "feat(app): open three windows with saved layout and shortcuts"
 - Изменить: `docs/09-roadmap.md` (M0-4 — закрыто)
 - Изменить: `README.md` (статус)
 
-- [ ] **Шаг 1: поправить `docs/06-persistence.md`, §2**
+- [x] **Шаг 1: поправить `docs/06-persistence.md`, §2**
 
 Строку таблицы файлов:
 
@@ -1707,7 +1707,7 @@ git commit -m "feat(app): open three windows with saved layout and shortcuts"
 | `config.toml` | TOML | настройки (тема, язык, плотность, ресемплер, устройства), геометрия окон (`[windows.*]`) |
 ```
 
-- [ ] **Шаг 2: отметить M0-4 в `docs/09-roadmap.md`**
+- [x] **Шаг 2: отметить M0-4 в `docs/09-roadmap.md`**
 
 ```markdown
 **M0-4 — три окна и раскладка.** Проигрыватель, эквалайзер, плейлист; стек по умолчанию,
@@ -1717,11 +1717,11 @@ AC: окна открываются в правильных позициях, п
 Статус: закрыто (`feat/m0-windows`); окна — отложенные вьюпорты egui.
 ```
 
-- [ ] **Шаг 3: обновить `README.md`**
+- [x] **Шаг 3: обновить `README.md`**
 
 В разделе «Статус» перечислить закрытые задачи до M0-4 и следующую веху M0-5.
 
-- [ ] **Шаг 4: ручная проверка (docs/08-quality.md, §5)**
+- [x] **Шаг 4: ручная проверка (docs/08-quality.md, §5)**
 
 Проверить на Windows:
 
@@ -1732,7 +1732,7 @@ AC: окна открываются в правильных позициях, п
 5. Крестик проигрывателя завершает приложение; крестик эквалайзера — скрывает окно.
 6. `config.toml` создан в `%APPDATA%\Slate\`, комментарии в нём сохраняются после записи.
 
-- [ ] **Шаг 5: замеры бюджета**
+- [x] **Шаг 5: замеры бюджета**
 
 - старт до первого кадра: медиана 10 прогонов (бюджет ≤300 мс);
 - RSS после старта (бюджет ≤45 МБ).
