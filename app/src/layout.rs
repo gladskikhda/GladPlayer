@@ -4,8 +4,15 @@
 //! пункты (ui points), как в `ViewportInfo::outer_rect`.
 
 use egui::{Pos2, Rect, Vec2};
+use gladplayer_store::Config;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::frame::TITLE_HEIGHT;
+
+/// Размер экрана, если система не сообщила размер монитора.
+///
+/// Технический запасной вариант, а не токен дизайн-системы: под него
+/// подбирается только дефолтная раскладка окон.
+pub const FALLBACK_SCREEN: Vec2 = Vec2::new(1920.0, 1080.0);
 
 /// Какое это окно.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +52,45 @@ pub struct WindowGeometry {
     pub playlist_size: Option<Vec2>,
 }
 
+impl WindowGeometry {
+    /// Геометрия из конфигурации: позиции окон и размер плейлиста.
+    ///
+    /// Размер плейлиста не меньше минимума из токенов: иначе окно
+    /// открылось бы уже, чем позволяет ресайз.
+    pub fn from_config(config: &Config) -> Self {
+        let playlist = config.windows.playlist;
+        let size = match (playlist.w, playlist.h) {
+            (Some(width), Some(height)) => Some(Vec2::new(
+                width.max(theme::size::PLAYLIST_MIN_W),
+                height.max(theme::size::PLAYLIST_MIN_H),
+            )),
+            _ => None,
+        };
+        Self {
+            player: position(config.windows.player.x, config.windows.player.y),
+            equalizer: position(config.windows.equalizer.x, config.windows.equalizer.y),
+            playlist: position(playlist.x, playlist.y),
+            playlist_size: size,
+        }
+    }
+}
+
+/// Позиция из пары координат.
+fn position(x: Option<f32>, y: Option<f32>) -> Option<Pos2> {
+    match (x, y) {
+        (Some(x), Some(y)) => Some(Pos2::new(x, y)),
+        _ => None,
+    }
+}
+
+/// Размер окна: у плейлиста — сохранённый, у остальных — из токенов.
+pub fn window_size(kind: WindowKind, geometry: &WindowGeometry) -> Vec2 {
+    match kind {
+        WindowKind::Playlist => geometry.playlist_size.unwrap_or_else(|| kind.size()),
+        _ => kind.size(),
+    }
+}
+
 /// Позиции окон дефолтного стека: колонка в правом нижнем углу области.
 ///
 /// Зазор между окнами — `WINDOW_GAP`, отступ от края — `SNAP_DISTANCE`.
@@ -79,10 +125,9 @@ pub fn positions(geometry: &WindowGeometry, area: Rect) -> Vec<(WindowKind, Pos2
                 WindowKind::Equalizer => geometry.equalizer,
                 WindowKind::Playlist => geometry.playlist,
             };
+            let size = window_size(kind, geometry);
             let position = match saved {
-                Some(position)
-                    if area.contains_rect(Rect::from_min_size(position, kind.size())) =>
-                {
+                Some(position) if area.contains_rect(Rect::from_min_size(position, size)) => {
                     position
                 }
                 _ => fallback,
@@ -93,7 +138,7 @@ pub fn positions(geometry: &WindowGeometry, area: Rect) -> Vec<(WindowKind, Pos2
 }
 
 /// Край окна, за который тянут.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResizeEdge {
     /// Левый край — окно растёт влево.
     Left,
@@ -135,7 +180,42 @@ pub fn edge_at(window: Rect, pointer: Pos2, thickness: f32) -> Option<ResizeEdge
     None
 }
 
+/// Полосы краёв окна, за которые тянут: лево, право, низ.
+///
+/// Верхний край не участвует: там титульная полоса — зона перетаскивания
+/// окна (docs/02-ui-spec.md, §4). Полосы не перекрываются с титулом,
+/// поэтому захват края не отнимает перетаскивание окна.
+pub fn edge_strips(window: Rect, thickness: f32) -> [(ResizeEdge, Rect); 3] {
+    let top = window.top() + TITLE_HEIGHT;
+    [
+        (
+            ResizeEdge::Left,
+            Rect::from_min_max(
+                Pos2::new(window.left(), top),
+                Pos2::new(window.left() + thickness, window.bottom()),
+            ),
+        ),
+        (
+            ResizeEdge::Right,
+            Rect::from_min_max(
+                Pos2::new(window.right() - thickness, top),
+                Pos2::new(window.right(), window.bottom()),
+            ),
+        ),
+        (
+            ResizeEdge::Bottom,
+            Rect::from_min_max(
+                Pos2::new(window.left(), window.bottom() - thickness),
+                Pos2::new(window.right(), window.bottom()),
+            ),
+        ),
+    ]
+}
+
 /// Новый размер и позиция окна после перетаскивания края.
+///
+/// Координаты — в той же системе, что и прямоугольник окна: если окно
+/// задано в координатах вьюпорта, позиция на выходе тоже локальная.
 pub fn resize(window: Rect, edge: ResizeEdge, pointer: Pos2, minimum: Vec2) -> ResizeResult {
     match edge {
         ResizeEdge::Right => ResizeResult {
