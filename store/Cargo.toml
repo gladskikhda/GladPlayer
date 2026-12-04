@@ -9,6 +9,8 @@ rust-version.workspace = true
 description = "Конфигурация и состояние сессии GladPlayer"
 
 [dependencies]
+toml_edit = "0.25"
+directories = "6"
 
 [lints]
 workspace = true
