@@ -13,10 +13,12 @@
 **M0-1 — workspace и крейты.** `cargo new` для шести крейтов, общие настройки `clippy`,
 `rust-toolchain.toml`, `cargo-deny`.
 AC: `cargo build --workspace` на трёх ОС; CI-скелет зелёный.
+Статус: закрыто (`feat/m0-workspace`).
 
 **M0-2 — окно без декора.** `winit` + `egui`, одно окно 420×170, рамка из `WindowFrame`,
 перетаскивание за титул, кнопка закрытия.
 AC: окно перетаскивается, закрывается, ресайза нет; на трёх ОС выглядит одинаково.
+Статус: закрыто (`feat/m0-window`); цикл событий ведёт `eframe` (ADR-0007).
 
 **M0-3 — тема и токены.** `design/tokens.rs` подключён как `ui::theme`; `xtask lint-tokens`
 ищет hex-литералы вне `theme`.

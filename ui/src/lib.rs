@@ -3,7 +3,9 @@
 //! Крейт — единственный, кто знает про `egui`: остальные слои работают
 //! с абстракциями отсюда (см. `docs/03-architecture.md`, §1).
 
+pub mod i18n;
 pub mod theme;
+pub mod widgets;
 
 /// Плотность строк списка: `dense` / `cozy` / `comfortable`.
 ///

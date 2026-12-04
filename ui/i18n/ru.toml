@@ -1,0 +1,15 @@
+﻿# Строки интерфейса — русский.
+# Ключи точечные (INV-9): ни одной строки в разметке.
+# Файл подключается из ui/src/i18n.rs через include_str!.
+
+window.player.title = "Плеер"
+window.eq.title = "Эквалайзер"
+window.playlist.title = "Плейлист"
+
+window.close = "Закрыть"
+window.minimize = "Свернуть"
+window.maximize = "Развернуть"
+window.restore = "Восстановить"
+
+window.player.nothing_playing = "Ничего не играет"
+window.player.error = "Не удалось открыть файл"

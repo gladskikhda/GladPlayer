@@ -13,6 +13,24 @@ gladplayer-ui = { workspace = true }
 gladplayer-audio = { workspace = true }
 gladplayer-library = { workspace = true }
 gladplayer-store = { workspace = true }
+winit = "0.30.13"
+egui = "0.32.3"
+eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11", "wgpu"] }
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# eframe подключает wgpu с default-features = false, поэтому графический
+# бэкенд нужно включить явно — иначе wgpu падает на старте с «No wgpu
+# backend feature». Версия обязана совпадать с wgpu из eframe (25.x).
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "25.0", default-features = false, features = ["dx12", "wgsl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "25.0", default-features = false, features = ["metal", "wgsl"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "25.0", default-features = false, features = ["vulkan", "gles", "wgsl"] }
 
 [lints]
 workspace = true

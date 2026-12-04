@@ -32,3 +32,22 @@ impl Default for AppState {
         }
     }
 }
+
+impl AppState {
+    /// Состояние на старте: настройки по умолчанию плюс переменные окружения.
+    ///
+    /// `SLATE_THEME=dark|light` — принудительная тема: нужна для ручной
+    /// проверки обеих тем перед PR, затрагивающим UI
+    /// (`docs/01-design-system.md`, §8; список флагов — `docs/08-quality.md`, §7).
+    pub fn from_environment() -> Self {
+        let mut state = Self::default();
+        if let Ok(mode) = std::env::var("SLATE_THEME") {
+            state.theme = match mode.trim().to_ascii_lowercase().as_str() {
+                "dark" => ThemeMode::Dark,
+                "light" => ThemeMode::Light,
+                _ => state.theme,
+            };
+        }
+        state
+    }
+}

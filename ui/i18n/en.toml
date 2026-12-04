@@ -1,0 +1,15 @@
+﻿# UI strings — English.
+# Dotted keys (INV-9): no literal strings in the markup.
+# Included from ui/src/i18n.rs via include_str!.
+
+window.player.title = "Player"
+window.eq.title = "Equalizer"
+window.playlist.title = "Playlist"
+
+window.close = "Close"
+window.minimize = "Minimize"
+window.maximize = "Maximize"
+window.restore = "Restore"
+
+window.player.nothing_playing = "Nothing playing"
+window.player.error = "Failed to open file"
