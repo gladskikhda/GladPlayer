@@ -1,0 +1,129 @@
+//! Конфигурация: чтение, запись, сохранение комментариев.
+//!
+//! Фикстуры — во временном каталоге: тесты не должны зависеть от реального
+//! конфига пользователя.
+
+use std::fs;
+use std::path::PathBuf;
+
+use gladplayer_store::config::{Config, StoreError, WindowConfig};
+
+/// Временный каталог для фикстуры.
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("slate-store-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("временный каталог создаётся");
+    dir
+}
+
+#[test]
+fn missing_file_yields_defaults() {
+    let dir = temp_dir("missing_file_yields_defaults");
+    let path = dir.join("config.toml");
+
+    let config = Config::load(&path).expect("отсутствующий файл — не ошибка");
+
+    assert_eq!(config.schema_version, 2);
+    assert_eq!(config.ui.theme, "system");
+    assert!(config.ui.show_eq);
+    assert!(config.ui.show_playlist);
+    assert_eq!(config.windows.player.x, None);
+}
+
+#[test]
+fn round_trip_preserves_values() {
+    let dir = temp_dir("round_trip_preserves_values");
+    let path = dir.join("config.toml");
+    let mut config = Config::default();
+    config.ui.theme = "dark".to_owned();
+    config.ui.language = "en".to_owned();
+    config.ui.show_playlist = false;
+    config.windows.player = WindowConfig {
+        x: Some(1180.0),
+        y: Some(640.0),
+        w: None,
+        h: None,
+    };
+    config.windows.playlist = WindowConfig {
+        x: Some(1180.0),
+        y: Some(1016.0),
+        w: Some(420.0),
+        h: Some(292.0),
+    };
+
+    config.save(&path).expect("конфиг записывается");
+    let loaded = Config::load(&path).expect("конфиг читается");
+
+    assert_eq!(loaded.ui.theme, "dark");
+    assert_eq!(loaded.ui.language, "en");
+    assert!(!loaded.ui.show_playlist);
+    assert_eq!(loaded.windows.player.x, Some(1180.0));
+    assert_eq!(loaded.windows.player.y, Some(640.0));
+    assert_eq!(loaded.windows.playlist.h, Some(292.0));
+}
+
+#[test]
+fn comments_and_unknown_keys_are_preserved() {
+    let dir = temp_dir("comments_and_unknown_keys_are_preserved");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "# ручной комментарий\ncustom = 42\n\n[ui]\ntheme = \"light\"\n",
+    )
+    .expect("файл записывается");
+
+    let mut config = Config::load(&path).expect("конфиг читается");
+    config.ui.theme = "dark".to_owned();
+    config.save(&path).expect("конфиг записывается");
+
+    let text = fs::read_to_string(&path).expect("файл читается");
+    assert!(
+        text.contains("# ручной комментарий"),
+        "комментарий должен сохраниться"
+    );
+    assert!(
+        text.contains("custom = 42"),
+        "неизвестный ключ должен сохраниться"
+    );
+    assert!(text.contains("dark"), "новое значение должно быть записано");
+}
+
+#[test]
+fn broken_file_is_reported_and_backed_up() {
+    let dir = temp_dir("broken_file_is_reported_and_backed_up");
+    let path = dir.join("config.toml");
+    fs::write(&path, "это не TOML = = =\n").expect("файл записывается");
+
+    let error = Config::load(&path).expect_err("битый файл — ошибка чтения");
+
+    assert!(matches!(error, StoreError::Parse { .. }));
+    assert!(
+        path.with_extension("toml.bak").exists(),
+        "исходник откладывается в .bak"
+    );
+}
+
+#[test]
+fn save_leaves_no_temp_file() {
+    let dir = temp_dir("save_leaves_no_temp_file");
+    let path = dir.join("config.toml");
+
+    Config::default().save(&path).expect("конфиг записывается");
+
+    assert!(
+        !path.with_extension("toml.tmp").exists(),
+        "временный файл не остаётся"
+    );
+    assert!(path.exists(), "конфиг создан");
+}
+
+#[test]
+fn ui_defaults_match_the_spec() {
+    let config = Config::default();
+
+    assert_eq!(config.ui.theme, "system");
+    assert_eq!(config.ui.language, "ru");
+    assert_eq!(config.ui.density, "cozy");
+    assert!(config.ui.show_eq);
+    assert!(config.ui.show_playlist);
+}
