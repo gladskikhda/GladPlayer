@@ -1,17 +1,13 @@
 //! Точка входа GladPlayer.
 //!
-//! Здесь живут окна, цикл событий и диспетчеризация команд
+//! Здесь запускается цикл событий и поднимаются окна
 //! (см. `docs/03-architecture.md`, §2 и §6).
-
-mod brand;
-mod fonts;
-mod state;
-mod window;
 
 use anyhow::Result;
 use tracing_subscriber::EnvFilter;
 
-use crate::window::PlayerApp;
+use gladplayer_app::brand;
+use gladplayer_app::window::{self, PlayerApp};
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()

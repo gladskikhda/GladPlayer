@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::frame::{TITLE_HEIGHT, WindowFrame};
+use gladplayer_ui::widgets::frame::{FrameAction, TITLE_HEIGHT, WindowFrame};
 
 /// Команды viewport, отправленные виджетом в последнем кадре.
 fn commands(harness: &Harness<'_>) -> Vec<egui::ViewportCommand> {
@@ -43,20 +43,24 @@ fn release(harness: &mut Harness<'_>, pos: egui::Pos2) {
     harness.step();
 }
 
-/// Рамка в headless-окне и прямоугольник, который она заняла.
-fn frame() -> (Harness<'static>, egui::Rect) {
+/// Рамка в headless-окне, прямоугольник, который она заняла, и действие,
+/// запрошенное кнопками в последнем кадре.
+fn frame() -> (Harness<'static>, egui::Rect, Arc<Mutex<FrameAction>>) {
     let captured: Arc<Mutex<Option<egui::Rect>>> = Arc::new(Mutex::new(None));
+    let action: Arc<Mutex<FrameAction>> = Arc::new(Mutex::new(FrameAction::None));
     let sink = Arc::clone(&captured);
+    let action_sink = Arc::clone(&action);
     let mut harness = Harness::new_ui(move |ui| {
         *sink.lock().expect("замок не отравлен") = Some(ui.max_rect());
-        WindowFrame::new("Player").show(ui, &theme::DARK);
+        let outcome = WindowFrame::new("Player").show(ui, &theme::DARK);
+        *action_sink.lock().expect("замок не отравлен") = outcome.action;
     });
     harness.run();
     let rect = captured
         .lock()
         .expect("замок не отравлен")
         .expect("рамка отрисована");
-    (harness, rect)
+    (harness, rect, action)
 }
 
 /// Центр титульной полосы — по вертикали там, где стоят кнопки окна.
@@ -66,41 +70,39 @@ fn title_bar_y(window: egui::Rect) -> f32 {
 
 #[test]
 fn close_button_requests_close() {
-    let (mut harness, window) = frame();
+    let (mut harness, window, action) = frame();
     // Кнопка закрытия: зона `x = w-19 … w-10` (docs/02-ui-spec.md, §1).
     let pos = egui::pos2(window.right() - 14.5, title_bar_y(window));
 
     press(&mut harness, pos);
     release(&mut harness, pos);
 
-    assert!(
-        commands(&harness)
-            .iter()
-            .any(|command| matches!(command, egui::ViewportCommand::Close)),
-        "клик по крестику должен отправлять ViewportCommand::Close"
+    assert_eq!(
+        *action.lock().expect("замок не отравлен"),
+        FrameAction::Close,
+        "клик по крестику должен возвращать FrameAction::Close"
     );
 }
 
 #[test]
 fn minimize_button_requests_minimize() {
-    let (mut harness, window) = frame();
+    let (mut harness, window, action) = frame();
     // Кнопка «свернуть»: зона `x = w-56 … w-46` (docs/02-ui-spec.md, §1).
     let pos = egui::pos2(window.right() - 51.0, title_bar_y(window));
 
     press(&mut harness, pos);
     release(&mut harness, pos);
 
-    assert!(
-        commands(&harness)
-            .iter()
-            .any(|command| matches!(command, egui::ViewportCommand::Minimized(true))),
-        "клик по кнопке «свернуть» должен отправлять ViewportCommand::Minimized(true)"
+    assert_eq!(
+        *action.lock().expect("замок не отравлен"),
+        FrameAction::Minimize,
+        "клик по кнопке «свернуть» должен возвращать FrameAction::Minimize"
     );
 }
 
 #[test]
 fn title_bar_drag_requests_start_drag() {
-    let (mut harness, window) = frame();
+    let (mut harness, window, _action) = frame();
     let start = egui::pos2(window.left() + 120.0, title_bar_y(window));
     let end = egui::pos2(window.left() + 240.0, window.top() + 75.0);
 
@@ -121,16 +123,15 @@ fn title_bar_drag_requests_start_drag() {
 
 #[test]
 fn title_bar_click_does_not_close_window() {
-    let (mut harness, window) = frame();
+    let (mut harness, window, action) = frame();
     let pos = egui::pos2(window.left() + 120.0, title_bar_y(window));
 
     press(&mut harness, pos);
     release(&mut harness, pos);
 
-    assert!(
-        !commands(&harness)
-            .iter()
-            .any(|command| matches!(command, egui::ViewportCommand::Close)),
-        "клик по заголовку не должен закрывать окно"
+    assert_eq!(
+        *action.lock().expect("замок не отравлен"),
+        FrameAction::None,
+        "клик по заголовку не должен ничего закрывать"
     );
 }
