@@ -142,7 +142,7 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 | `paddingWindow` | 24 | внешние поля окна настроек |
 
 Радиусы: `radiusTiny` 1 — почти прямой угол (столбики спектра, метка играющего
-трека); `radiusSmall` 2 — слегка скруглённый (ручка ползунка); `controlRadius` 3 —
+трека); `radiusSmall` 2 — слегка скруглённый (ручка полосы EQ); `controlRadius` 3 —
 кнопки, поля, бейджи; `radius` 4 — окна и панели; `dialogRadius` 6 — диалоги и меню.
 Ползунки — радиус = половине высоты (капсула).
 
