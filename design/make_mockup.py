@@ -311,7 +311,7 @@ def draw_eq(cv, c, x, y, w, h):
     cv.line([(x + 96, g_top - 4), (x + 96, g_bot + 4)], c["divider"], 1)
 
     def band(cx, val):
-        ty = g_mid - (val / 20.0) * (half - 4)
+        ty = g_mid - (val / 20.0) * half
         cv.rect((cx - 1.5, g_top, cx + 1.5, g_bot), fill=c["divider"], r=1.5)
         cv.rect((cx - 1.5, ty, cx + 1.5, g_bot), fill=blend(c["accent"], c["surface"], 0.45), r=1.5)
         cv.rect((cx - 6, ty - 2.5, cx + 6, ty + 2.5), fill=c["accent"], r=2)
