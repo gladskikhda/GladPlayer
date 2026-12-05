@@ -224,3 +224,38 @@ fn seek_track_is_at_spec_position() {
         player::SEEK_RIGHT
     );
 }
+
+/// C22: дорожка громкости должна лежать на линии транспорта (центр `y 148`).
+///
+/// Третий элемент проверки фактических координат: дорожка громкости (P-15)
+/// — заливка `divider`, ширина 88 px. В кадре заливок `divider` две — seek
+/// (396 px) и громкость (88 px), поэтому фильтр по ширине обязателен.
+#[test]
+fn volume_track_is_at_spec_position() {
+    let (window, shapes) = draw_player();
+    let fill = theme::to_color32(theme::DARK.divider);
+    let width = player::VOLUME_TRACK_RIGHT - player::VOLUME_TRACK_LEFT;
+    let track = rects_filled(&shapes, fill)
+        .into_iter()
+        .find(|rect| (rect.width() - width).abs() < 0.01)
+        .expect("дорожка громкости не найдена");
+
+    let center = track.center().y - window.min.y;
+    let left = track.left() - window.min.x;
+    let right = track.right() - window.min.x;
+    assert!(
+        (center - player::TRANSPORT_Y).abs() < 0.01,
+        "центр дорожки громкости: ожидалось {}, получено {center}",
+        player::TRANSPORT_Y
+    );
+    assert!(
+        (left - player::VOLUME_TRACK_LEFT).abs() < 0.01,
+        "левая граница дорожки громкости: ожидалось {}, получено {left}",
+        player::VOLUME_TRACK_LEFT
+    );
+    assert!(
+        (right - player::VOLUME_TRACK_RIGHT).abs() < 0.01,
+        "правая граница дорожки громкости: ожидалось {}, получено {right}",
+        player::VOLUME_TRACK_RIGHT
+    );
+}
