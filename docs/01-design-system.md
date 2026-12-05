@@ -129,7 +129,7 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 применяется через `theme::px(n)`. Прямое умножение на `DPI` в виджетах запрещено: DPI
 обрабатывает `winit`, а `uiScale` — это ручная подстройка под оптику ОС.
 
-## 4. Шкала отступов и радиусов
+## 4. Шкала отступов, радиусов и толщин обводки
 
 | Токен | px | Где |
 |---|---|---|
@@ -146,9 +146,16 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 кнопки, поля, бейджи; `radius` 4 — окна и панели; `dialogRadius` 6 — диалоги и меню.
 Ползунки — радиус = половине высоты (капсула).
 
-Толщины обводки: `strokeHairline` 1 — разделители, рамки, точки сетки;
+Толщины обводки: `strokeHairline` 1 — разделители, рамки;
 `strokeGlyph` 1.2 — штрихи иконок и шевронов. Других толщин нет: обводка — часть
 дизайн-системы, а не значение виджета.
+
+Имена токенов в этом разделе расходятся по стилю, поэтому карта одна на весь
+раздел: в документе — `radiusTiny`, `radiusSmall`, `controlRadius`, `radius`,
+`dialogRadius`, `strokeHairline`, `strokeGlyph`; в `design/tokens.json` —
+`radius.tiny`, `radius.small`, `radius.control`, `radius.panel`, `radius.dialog`,
+`stroke.hairline`, `stroke.glyph`; в коде — `ui::theme::radius::{TINY, SMALL,
+CONTROL, PANEL, DIALOG}` и `ui::theme::stroke::{HAIRLINE, GLYPH}`.
 
 ## 5. Размеры контролов
 

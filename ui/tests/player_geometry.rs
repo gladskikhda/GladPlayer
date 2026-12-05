@@ -44,6 +44,7 @@ fn spectrum_matches_spec() {
     assert_eq!(player::SPECTRUM_TOP, 76.0, "верхняя граница спектра");
     assert_eq!(player::SPECTRUM_BOTTOM, 102.0, "нижняя граница спектра");
     assert_eq!(player::SPECTRUM_BARS, 48, "число столбиков спектра");
+    assert_eq!(player::SPECTRUM_BAR_RADIUS, 1, "радиус столбика спектра");
 }
 
 #[test]

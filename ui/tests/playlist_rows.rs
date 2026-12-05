@@ -7,7 +7,7 @@
 
 use egui_kittest::Harness;
 use gladplayer_ui::widgets::playlist_rows::{
-    self, FOOTER_RESERVE, PlaylistRow, ROW_OVERSCAN, ROWS_TOP, visible_range,
+    self, FOOTER_RESERVE, PlaylistRow, ROW_MARKER_RADIUS, ROW_OVERSCAN, ROWS_TOP, visible_range,
 };
 use gladplayer_ui::{Density, i18n, theme};
 
@@ -175,4 +175,10 @@ fn empty_state_is_centered() {
     let want = (ROWS_TOP + WINDOW.max.y - FOOTER_RESERVE) / 2.0;
     near(center_y, want, "центр пустого состояния");
     assert!(numbers(&texts).is_empty(), "в пустом списке нет строк");
+}
+
+#[test]
+fn playing_marker_radius_matches_spec() {
+    // Радиус метки играющего трека — из эталона `design/make_mockup.py`.
+    assert_eq!(ROW_MARKER_RADIUS, 1, "радиус метки играющего трека");
 }
