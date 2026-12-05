@@ -1387,6 +1387,14 @@ git commit -m "feat(ui): add seek, volume and equalizer sliders"
 
 ### Task 6: окно проигрывателя
 
+> **Задача выполняется тремя частями** — так, чтобы каждый PR укладывался в лимит
+> 400 изменённых строк (`AGENTS.md` §3): сырой код этой задачи — около 570 строк.
+> **6a** — текстовые помощники и шрифтовые токены (`ui/src/widgets/text.rs`, помощники
+> в `ui/src/theme.rs`, перевод рамки окна на `text::draw_tracked`, тест `ui/tests/text.rs`);
+> **6b** — само окно (`ui/src/widgets/player.rs`, строки в i18n); **6c** — тест геометрии
+> `ui/tests/player_geometry.rs`. Шаги ниже идут в этом порядке: 1–2 и 5 → 6a, 6–7 → 6b,
+> 3–4 → 6c.
+
 **Файлы:**
 - Create: `ui/src/widgets/text.rs`
 - Create: `ui/src/widgets/player.rs`
