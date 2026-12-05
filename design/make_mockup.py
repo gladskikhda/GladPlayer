@@ -303,7 +303,7 @@ def draw_eq(cv, c, x, y, w, h):
     # grid
     for v in (20, 10, 0, -10, -20):
         gy = g_mid - v / 20 * half
-        for k in range(0, 11):
+        for k in range(0, 10):
             gx = x + 120 + k * 31.8
             cv.circle(gx, gy, 0.7, fill=blend(c["divider"], c["surface"], 0.35))
 
