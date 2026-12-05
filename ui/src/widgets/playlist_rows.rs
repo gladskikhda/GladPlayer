@@ -16,6 +16,8 @@ pub const ROWS_TOP: f32 = 88.0;
 pub const ROW_MARKER_LEFT: f32 = 6.0;
 /// Метка играющего трека: правая граница (§4.1).
 pub const ROW_MARKER_RIGHT: f32 = 8.0;
+/// Радиус метки играющего трека, px.
+pub const ROW_MARKER_RADIUS: u8 = theme::radius::TINY as u8;
 /// Номер строки: правый край (§4.1).
 pub const ROW_NUMBER_X: f32 = 30.0;
 /// Название строки: x (§4.1).
@@ -154,7 +156,7 @@ pub fn draw_rows(
             );
             painter.rect_filled(
                 marker,
-                CornerRadius::same(theme::radius::TINY as u8),
+                CornerRadius::same(ROW_MARKER_RADIUS),
                 theme::to_color32(palette.accent),
             );
         }

@@ -19,6 +19,8 @@ pub const BAND_WIDTH: f32 = 3.0;
 pub const BAND_KNOB_W: f32 = 12.0;
 /// Высота ползунка вертикальной полосы, px.
 pub const BAND_KNOB_H: f32 = 5.0;
+/// Радиус углов ручки полосы EQ, px.
+pub const BAND_KNOB_CORNER_RADIUS: u8 = theme::radius::SMALL as u8;
 
 /// Горизонтальный слайдер.
 #[derive(Clone, Copy, Debug)]
@@ -109,7 +111,7 @@ pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
     );
     painter.rect_filled(
         knob,
-        CornerRadius::same(theme::radius::SMALL as u8),
+        CornerRadius::same(BAND_KNOB_CORNER_RADIUS),
         theme::to_color32(palette.accent),
     );
 }

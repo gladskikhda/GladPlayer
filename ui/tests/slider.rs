@@ -2,10 +2,18 @@
 
 use egui::{Pos2, Rect};
 use gladplayer_ui::theme::{self, DARK};
-use gladplayer_ui::widgets::slider::{band_fill, filled_track, knob_center};
+use gladplayer_ui::widgets::slider::{
+    BAND_KNOB_CORNER_RADIUS, band_fill, filled_track, knob_center,
+};
 
 fn track() -> Rect {
     Rect::from_min_max(Pos2::new(12.0, 113.0), Pos2::new(408.0, 116.0))
+}
+
+#[test]
+fn band_knob_corner_radius_matches_spec() {
+    // Радиус ручки полосы EQ — из эталона `design/make_mockup.py`.
+    assert_eq!(BAND_KNOB_CORNER_RADIUS, 2, "радиус углов ручки полосы EQ");
 }
 
 #[test]
