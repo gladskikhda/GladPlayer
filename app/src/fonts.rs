@@ -26,7 +26,13 @@ fn system_font_paths() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
         ),
         "macos" => (
             Some(PathBuf::from("/System/Library/Fonts/SFNS.ttf")),
-            Some(PathBuf::from("/System/Library/Fonts/SFNSText.ttf")),
+            // `SFNSText.ttf` — переменный шрифт: face 0 у него Regular, и
+            // полужирного начертания egui из него не получит. Поэтому берём
+            // отдельные файлы с готовым полужирным начертанием.
+            first_existing(&[
+                "/System/Library/Fonts/SFNSText-Bold.otf",
+                "/System/Library/Fonts/SFNSDisplay-Bold.otf",
+            ]),
             Some(PathBuf::from("/System/Library/Fonts/Menlo.ttc")),
         ),
         _ => (
@@ -67,9 +73,13 @@ pub fn system_fonts() -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
     let (proportional, bold, mono) = system_font_paths();
 
-    if let Some(path) = proportional.as_ref()
-        && let Ok(bytes) = std::fs::read(path)
-    {
+    // Каждый файл читается один раз: egui разбирает и растрирует шрифт при
+    // первом обращении, повторное чтение того же TTF дало бы двойной разбор.
+    let proportional_bytes = proportional
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok());
+    let system_registered = proportional_bytes.is_some();
+    if let Some(bytes) = proportional_bytes {
         definitions.font_data.insert(
             SYSTEM_FAMILY.to_owned(),
             Arc::new(FontData::from_owned(bytes)),
@@ -77,21 +87,31 @@ pub fn system_fonts() -> FontDefinitions {
         prepend_family(&mut definitions, FontFamily::Proportional, SYSTEM_FAMILY);
     }
 
-    // Полужирный: если файла нет, под тем же именем регистрируется обычный —
-    // иначе семейство не существовало бы и текст не рисовался бы вовсе.
-    let bold_bytes = bold
-        .and_then(|path| std::fs::read(path).ok())
-        .or_else(|| proportional.and_then(|path| std::fs::read(path).ok()));
+    let bold_bytes = bold.as_ref().and_then(|path| std::fs::read(path).ok());
+    let bold_registered = bold_bytes.is_some();
     if let Some(bytes) = bold_bytes {
         definitions.font_data.insert(
             BOLD_FAMILY.to_owned(),
             Arc::new(FontData::from_owned(bytes)),
         );
-        definitions.families.insert(
-            egui::FontFamily::Name(BOLD_FAMILY.into()),
-            vec![BOLD_FAMILY.into()],
-        );
     }
+
+    // Семейство `system-bold` регистрируется всегда: egui паникует на
+    // семействе, которому не привязан ни один шрифт
+    // (epaint-0.32.3/src/text/fonts.rs:711). Под именем `system-bold` всегда
+    // оказывается шрифт, который точно есть в `font_data`: полужирный, иначе
+    // обычный системный, иначе встроенный шрифт egui. Байты обычного шрифта
+    // при этом не дублируются — семейство просто ссылается на него.
+    let bold_fonts = if bold_registered {
+        vec![BOLD_FAMILY.to_owned()]
+    } else if system_registered {
+        vec![SYSTEM_FAMILY.to_owned()]
+    } else {
+        builtin_proportional_fonts(&definitions)
+    };
+    definitions
+        .families
+        .insert(FontFamily::Name(BOLD_FAMILY.into()), bold_fonts);
 
     if let Some(path) = mono
         && let Ok(bytes) = std::fs::read(&path)
@@ -110,4 +130,19 @@ fn prepend_family(definitions: &mut FontDefinitions, family: FontFamily, name: &
     let entry = definitions.families.entry(family).or_default();
     entry.retain(|existing| existing != name);
     entry.insert(0, name.to_owned());
+}
+
+/// Первый встроенный шрифт egui: он есть и в `font_data`, и в семействе
+/// `Proportional` (фича `default_fonts` у egui включена по умолчанию).
+///
+/// Если встроенных шрифтов нет, возвращается пустой список: egui на пустом
+/// семействе не паникует, но текст не рисуется.
+fn builtin_proportional_fonts(definitions: &FontDefinitions) -> Vec<String> {
+    let Some(names) = definitions.families.get(&FontFamily::Proportional) else {
+        return Vec::new();
+    };
+    match names.first() {
+        Some(name) => vec![name.clone()],
+        None => Vec::new(),
+    }
 }

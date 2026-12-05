@@ -5,7 +5,17 @@
 use std::path::PathBuf;
 
 use gladplayer_ui::Density;
-use gladplayer_ui::theme::{DARK, LIGHT, Palette, Rgba, TypeScale, size};
+use gladplayer_ui::theme::{CAPTION_TRACKING, DARK, LIGHT, Palette, Rgba, TypeScale, size};
+
+/// Ключи раздела `type`, которые не являются размером шрифта: масштабы,
+/// трекинг и имя моноширинного семейства.
+const NON_SIZE_TYPE_KEYS: &[&str] = &[
+    "uiScaleMac",
+    "uiScaleWindows",
+    "uiScaleLinux",
+    "captionTracking",
+    "monoFamily",
+];
 
 fn tokens_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../design/tokens.json")
@@ -172,4 +182,36 @@ fn type_scale_matches_tokens_json() {
             "размер шрифта {name} разошёлся с design/tokens.json"
         );
     }
+
+    // Обратная проверка: ключ-размер в `type` без шага шкалы в коде — тоже
+    // расхождение (ADR-0011: токены, шкала и `TypeScale` меняются вместе).
+    let object = type_scale
+        .as_object()
+        .unwrap_or_else(|| panic!("в tokens.json есть раздел type"));
+    let mut extra: Vec<&str> = object
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !NON_SIZE_TYPE_KEYS.contains(name))
+        .filter(|name| !cases.iter().any(|(case, _)| case == name))
+        .collect();
+    extra.sort_unstable();
+    assert!(
+        extra.is_empty(),
+        "в type есть ключи без шага шкалы в ui::theme::TypeScale: {extra:?}"
+    );
+}
+
+#[test]
+fn caption_tracking_matches_tokens_json() {
+    let json = tokens();
+
+    let expected = json["type"]["captionTracking"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("в type есть ключ captionTracking"));
+    // Сравнение в f32: в JSON число хранится как f64, и прямое сравнение
+    // f32 с f64 разошлось бы на единицах в последнем разряде.
+    assert_eq!(
+        CAPTION_TRACKING, expected as f32,
+        "трекинг подписей разошёлся с design/tokens.json"
+    );
 }
