@@ -1251,10 +1251,17 @@ pub struct Band {
 }
 
 /// Прямоугольник заполненной части горизонтальной дорожки.
+///
+/// Заливка занимает всю высоту дорожки: от её левого верхнего угла до позиции
+/// значения. Внимание: брать `left_bottom()` нельзя — тогда заливка
+/// схлопывается в нулевую высоту и горизонтальный слайдер рисуется пустым.
 pub fn filled_track(track: Rect, value: f32) -> Rect {
     let value = value.clamp(0.0, 1.0);
     let width = track.width() * value;
-    Rect::from_min_max(track.left_bottom(), Pos2::new(track.left() + width, track.bottom()))
+    Rect::from_min_max(
+        track.left_top(),
+        Pos2::new(track.left() + width, track.bottom()),
+    )
 }
 
 /// Центр ползунка горизонтального слайдера.
