@@ -1142,7 +1142,7 @@ pub fn to_color32_alpha(color: Rgba, alpha: f32) -> egui::Color32 {
 ```rust
 //! Слайдеры считаются от заданных значений (docs/02-ui-spec.md, §2 P-5, §3 E-8).
 
-use egui::{Pos2, Rect, Vec2};
+use egui::{Pos2, Rect};
 use gladplayer_ui::widgets::slider::{band_fill, filled_track, knob_center};
 
 fn track() -> Rect {
@@ -1215,7 +1215,7 @@ fn negative_value_fills_below_the_middle() {
 //! Геометрия — по `docs/02-ui-spec.md`: P-5 (дорожка 3 px, ползунок r 4.2)
 //! и E-8 (дорожка 3 px, ползунок 12×5).
 
-use egui::{Color32, CornerRadius, Rect, StrokeKind, Vec2};
+use egui::{CornerRadius, Pos2, Rect, Vec2};
 
 use crate::theme::{self, Palette};
 
@@ -1322,18 +1322,6 @@ pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
     );
     painter.rect_filled(knob, CornerRadius::same(2), theme::to_color32(palette.accent));
 }
-
-/// Полужирная обводка — вспомогательное, чтобы не тянуть `Stroke` вручную.
-#[allow(dead_code)]
-fn hairline(color: Color32) -> egui::Stroke {
-    egui::Stroke::new(1.0, color)
-}
-
-/// Вид обводки, который используется для рамок кнопок.
-#[allow(dead_code)]
-fn inside() -> StrokeKind {
-    StrokeKind::Inside
-}
 ```
 
 - [ ] **Шаг 6: запустить тест — он должен пройти**
@@ -1341,11 +1329,7 @@ fn inside() -> StrokeKind {
 Запустить: `cargo test --manifest-path Cargo.toml -p gladplayer-ui --test slider`
 Ожидание: PASS, пять тестов.
 
-- [ ] **Шаг 7: убрать лишние заглушки**
-
-Функции `hairline` и `inside` в конце файла — мёртвый код: удалить их и убрать импорт `Color32` и `StrokeKind`, если после этого они не используются.
-
-- [ ] **Шаг 8: поправить заливку полосы EQ в эталонном макете**
+- [ ] **Шаг 7: поправить заливку полосы EQ в эталонном макете**
 
 Макет расходится со спецификацией: в `design/make_mockup.py` заливка полосы EQ
 считается как `blend(c["accent"], c["surface"], 0.55)`, а `blend(a, b, t) =
@@ -1369,7 +1353,7 @@ python design/make_mockup.py design
 Ожидание: `wrote .../mockup_dark.png` и `wrote .../mockup_light.png`; заливка полос
 EQ на макете теперь совпадает с кодом (55 % `accent` поверх `surface`).
 
-- [ ] **Шаг 9: закоммитить**
+- [ ] **Шаг 8: закоммитить**
 
 ```bash
 git add ui/src/widgets/slider.rs ui/src/widgets/mod.rs ui/src/theme.rs ui/tests/slider.rs design/make_mockup.py design/mockup_dark.png design/mockup_light.png
