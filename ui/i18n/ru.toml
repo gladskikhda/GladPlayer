@@ -13,3 +13,4 @@ window.restore = "Восстановить"
 
 window.player.nothing_playing = "Ничего не играет"
 window.player.error = "Не удалось открыть файл"
+window.player.codec_unknown = "—"
