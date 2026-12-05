@@ -91,7 +91,7 @@
 
 | Токен | px | Где в плеере |
 |---|---|---|
-| `captionSize` | 11 | подписи, `captionUpper` — титулы окон и шапки колонок |
+| `captionSize` | 11 | подписи, `captionUpper` — титулы окон, шапки колонок, надписи кнопок и переключателей |
 | `monoCaptionSize` | 11 | бейдж формата, счётчик, номера и длительности строк, частота, шкала дБ |
 | `footnoteSize` | 12 | исполнитель, плейсхолдер поиска, пресет EQ, «нет файла» |
 | `monoFootnoteSize` | 12 | таймкод проигрывателя |
@@ -161,7 +161,7 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 
 ## 6. Иконки
 
-Размеры: `iconSizeSmall` 12 (инлайн-стрелки), `iconSizeMedium` 16 (транспорт, тулбар),
+Размеры: `iconSizeSmall` 12 (инлайн-стрелки, иконка поиска), `iconSizeMedium` 16 (транспорт, тулбар),
 `iconSizeLarge` 18 (панельные кнопки), `iconSizeIndicator` 24 (индикатор состояния).
 
 Иконки — векторные, рисуются путями в `ui::icons`, без внешних SVG-ассетов: набор из
