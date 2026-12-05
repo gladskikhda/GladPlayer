@@ -154,7 +154,7 @@ pub fn draw_rows(
             );
             painter.rect_filled(
                 marker,
-                CornerRadius::same(1),
+                CornerRadius::same(theme::radius::TINY as u8),
                 theme::to_color32(palette.accent),
             );
         }
