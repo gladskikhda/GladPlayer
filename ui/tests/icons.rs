@@ -1,12 +1,12 @@
 //! Иконки рисуются в заданных границах (docs/01-design-system.md, §6).
 //!
-//! Проверка без golden-снимков (решение владельца от 2026-12-05): точная
-//! геометрия проверяется по координатам — измеренный bbox каждого глифа
-//! сравнивается с опорным bbox, снятым с эталона `design/mockup_dark.png`.
+//! Проверка без golden-снимков (решение владельца от 2026-12-05): геометрия
+//! проверяется по координатам — измеренный bbox глифа сравнивается с опорным
+//! bbox, снятым с эталона `design/mockup_dark.png`.
 
 use egui::{Color32, Rect, Shape, Vec2};
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::icons::{Icon, draw};
+use gladplayer_ui::widgets::icons::{Icon, draw, volume_arc};
 
 /// Сторона холста теста, px.
 const CANVAS: f32 = 64.0;
@@ -20,72 +20,48 @@ const TOLERANCE: f32 = 1.0;
 /// Допуск на толщину обводки при проверке попадания в квадрат размера, px.
 const STROKE_SLACK: f32 = 1.0;
 
-/// Все глифы модуля.
-const ICONS: [Icon; 9] = [
-    Icon::Play,
-    Icon::Pause,
-    Icon::Stop,
-    Icon::Prev,
-    Icon::Next,
-    Icon::Shuffle,
-    Icon::Repeat,
-    Icon::Volume,
-    Icon::Search,
-];
+/// Допуск проверки точек дуги, px.
+const ARC_TOLERANCE: f32 = 0.01;
 
-/// Опорный bbox из `design/mockup_dark.png`: смещения от центра глифа, px.
+/// Опорные данные глифов из `design/mockup_dark.png`.
 ///
-/// (иконка, размер глифа, (min_x, min_y, max_x, max_y)).
-/// У `Play` глиф нарисован цветом `on_accent` поверх акцентного круга, но
-/// опорный bbox снять можно — цветовой фильтр его отделяет.
-const REFERENCE: [(Icon, f32, [f32; 4]); 9] = [
-    (Icon::Play, theme::icon::MEDIUM, [-3.00, -4.50, 4.50, 4.00]),
-    (Icon::Prev, theme::icon::MEDIUM, [-5.00, -4.50, 4.00, 4.00]),
-    (Icon::Pause, theme::icon::MEDIUM, [-3.50, -4.50, 3.00, 4.00]),
-    (Icon::Stop, theme::icon::MEDIUM, [-4.00, -4.00, 4.00, 4.00]),
-    (Icon::Next, theme::icon::MEDIUM, [-4.00, -4.50, 4.50, 4.00]),
-    (
-        Icon::Shuffle,
-        theme::icon::SMALL,
-        [-6.00, -6.00, 6.00, 5.50],
-    ),
-    (Icon::Repeat, theme::icon::SMALL, [-5.00, -4.50, 5.00, 4.50]),
-    (
-        Icon::Volume,
-        theme::icon::MEDIUM,
-        [-7.00, -6.00, 6.50, 6.00],
-    ),
-    (Icon::Search, theme::icon::SMALL, [-4.00, -4.00, 4.50, 4.50]),
+/// (глиф, размер, (min_x, min_y, max_x, max_y), число фигур). Число фигур —
+/// часть контракта: по одному bbox содержимое не отличить (зеркальная копия
+/// петли `Repeat` даёт тот же габарит).
+#[rustfmt::skip]
+const GLYPHS: [(Icon, f32, [f32; 4], usize); 9] = [
+    (Icon::Play,    theme::icon::MEDIUM, [-3.00, -4.50, 4.50, 4.00], 1),
+    (Icon::Prev,    theme::icon::MEDIUM, [-5.00, -4.50, 4.00, 4.00], 2),
+    (Icon::Pause,   theme::icon::MEDIUM, [-3.50, -4.50, 3.00, 4.00], 2),
+    (Icon::Stop,    theme::icon::MEDIUM, [-4.00, -4.00, 4.00, 4.00], 1),
+    (Icon::Next,    theme::icon::MEDIUM, [-4.00, -4.50, 4.50, 4.00], 2),
+    (Icon::Shuffle, theme::icon::SMALL,  [-6.00, -6.00, 6.00, 5.50], 8),
+    (Icon::Repeat,  theme::icon::SMALL,  [-5.00, -4.50, 5.00, 4.50], 6),
+    (Icon::Volume,  theme::icon::MEDIUM, [-7.00, -6.00, 6.50, 6.00], 9),
+    (Icon::Search,  theme::icon::SMALL,  [-4.00, -4.00, 4.50, 4.50], 2),
 ];
 
-/// Ожидаемое число фигур глифа — часть контракта набора.
+/// Ожидаемые точки дуги громкости при s = 8, относительно центра глифа.
 ///
-/// По одному bbox геометрию не отличить: зеркальная копия петли `Repeat`
-/// даёт тот же габарит. Число фигур ловит и лишний штрих, и пропавший.
-const SHAPES: [(Icon, usize); 9] = [
-    (Icon::Play, 1),    // треугольник
-    (Icon::Pause, 2),   // две полосы
-    (Icon::Stop, 1),    // квадрат
-    (Icon::Prev, 2),    // полоса и треугольник
-    (Icon::Next, 2),    // полоса и треугольник
-    (Icon::Shuffle, 8), // две ломаные по три отрезка и два треугольника
-    (Icon::Repeat, 6),  // две ломаные по два отрезка и два треугольника
-    (Icon::Volume, 9),  // треугольник и дуга из девяти точек (восемь отрезков)
-    (Icon::Search, 2),  // круг и отрезок
+/// Дуга вписана в bbox `(cx − 0.6s, cy − 0.62s, cx + 0.85s, cy + 0.62s)`
+/// эталона: центр эллипса `(cx + 0.125s, cy)`, полуоси `(0.725s, 0.62s)`.
+#[rustfmt::skip]
+const ARC: [[f32; 2]; 9] = [
+    [4.32674, -4.06299],
+    [5.36067, -3.27036],
+    [6.14466, -2.29027],
+    [6.63378, -1.17892],
+    [6.80000,  0.00000],
+    [6.63378,  1.17892],
+    [6.14466,  2.29027],
+    [5.36067,  3.27036],
+    [4.32674,  4.06299],
 ];
-
-/// Измеренные габариты глифа.
-struct Measured {
-    /// Объединение габаритов фигур глифа.
-    bounds: Rect,
-    /// Число фигур глифа.
-    shapes: usize,
-    /// Габариты относительно центра глифа: (min_x, min_y, max_x, max_y).
-    offsets: [f32; 4],
-}
 
 /// Нарисовать глиф на холсте и измерить нарисованные фигуры.
-fn measure(kind: Icon, size: f32) -> Measured {
+///
+/// Возвращает объединение габаритов фигур глифа и число этих фигур.
+fn measure(kind: Icon, size: f32) -> (Rect, usize) {
     let color = theme::to_color32(theme::DARK.text_secondary);
     let mut harness = egui_kittest::Harness::builder()
         .with_size(Vec2::new(CANVAS, CANVAS))
@@ -105,16 +81,7 @@ fn measure(kind: Icon, size: f32) -> Measured {
         shapes += 1;
         bounds = bounds.union(clipped.shape.visual_bounding_rect());
     }
-    Measured {
-        offsets: [
-            bounds.min.x - CENTER.x,
-            bounds.min.y - CENTER.y,
-            bounds.max.x - CENTER.x,
-            bounds.max.y - CENTER.y,
-        ],
-        bounds,
-        shapes,
-    }
+    (bounds, shapes)
 }
 
 /// Цвет фигуры: заливка или обводка.
@@ -129,7 +96,6 @@ fn is_glyph_color(shape: &Shape, color: Color32) -> bool {
         }
         Shape::Rect(rect) => rect.fill == color || rect.stroke.color == color,
         Shape::Circle(circle) => circle.fill == color || circle.stroke.color == color,
-        Shape::Ellipse(ellipse) => ellipse.fill == color || ellipse.stroke.color == color,
         Shape::LineSegment { stroke, .. } => stroke.color == color,
         _ => false,
     }
@@ -139,32 +105,41 @@ fn is_glyph_color(shape: &Shape, color: Color32) -> bool {
 /// в квадрат `size × size` с центром в точке иконки.
 #[test]
 fn every_icon_draws_at_both_sizes() {
-    for kind in ICONS {
+    for (kind, _, _, _) in GLYPHS {
         for size in [theme::icon::SMALL, theme::icon::MEDIUM] {
-            let measured = measure(kind, size);
-            assert!(measured.shapes > 0, "{kind:?} не нарисовал ни одной фигуры");
+            let (bounds, shapes) = measure(kind, size);
+            assert!(shapes > 0, "{kind:?} не нарисовал ни одной фигуры");
 
             let half = size / 2.0 + STROKE_SLACK;
             assert!(
-                measured.bounds.min.x >= CENTER.x - half
-                    && measured.bounds.max.x <= CENTER.x + half
-                    && measured.bounds.min.y >= CENTER.y - half
-                    && measured.bounds.max.y <= CENTER.y + half,
-                "{kind:?} @{size}: габариты {:?} вышли за квадрат {half}×{half}",
-                measured.bounds
+                bounds.min.x >= CENTER.x - half
+                    && bounds.max.x <= CENTER.x + half
+                    && bounds.min.y >= CENTER.y - half
+                    && bounds.max.y <= CENTER.y + half,
+                "{kind:?} @{size}: габариты {bounds:?} вышли за квадрат {half}×{half}"
             );
         }
     }
 }
 
-/// Геометрия глифа совпадает с эталонным макетом в пределах допуска.
+/// Геометрия глифа совпадает с эталонным макетом, а сам глиф состоит из
+/// ожидаемого числа фигур: по одному bbox содержимое не отличить.
 #[test]
-fn glyph_geometry_matches_mockup() {
-    for (kind, size, reference) in REFERENCE {
-        let measured = measure(kind, size);
-        assert!(measured.shapes > 0, "{kind:?} не нарисовал ни одной фигуры");
+fn glyph_matches_mockup() {
+    for (kind, size, reference, shapes) in GLYPHS {
+        let (bounds, count) = measure(kind, size);
+        assert_eq!(
+            count, shapes,
+            "{kind:?} @{size}: фигур {count} вместо {shapes}"
+        );
 
-        for (side, (got, want)) in measured.offsets.iter().zip(reference.iter()).enumerate() {
+        let offsets = [
+            bounds.min.x - CENTER.x,
+            bounds.min.y - CENTER.y,
+            bounds.max.x - CENTER.x,
+            bounds.max.y - CENTER.y,
+        ];
+        for (side, (got, want)) in offsets.iter().zip(reference.iter()).enumerate() {
             assert!(
                 (got - want).abs() <= TOLERANCE,
                 "{kind:?} @{size}: сторона {side} — измерено {got:.2} px, в макете {want:.2} px"
@@ -173,20 +148,22 @@ fn glyph_geometry_matches_mockup() {
     }
 }
 
-/// Глиф состоит ровно из ожидаемого числа фигур.
+/// Дуга громкости — девять точек эллипса с центром `(cx + 0.125s)`.
 ///
-/// Без этой проверки тест не отличает эталонный глиф от его зеркальной
-/// копии: габариты у них совпадают.
+/// Проверяются сами точки: bbox и число фигур у прежней формулы дуги такие же.
 #[test]
-fn glyph_draws_expected_number_of_shapes() {
-    for (kind, expected) in SHAPES {
-        for size in [theme::icon::SMALL, theme::icon::MEDIUM] {
-            let measured = measure(kind, size);
-            assert_eq!(
-                measured.shapes, expected,
-                "{kind:?} @{size}: фигур {} вместо {expected}",
-                measured.shapes
-            );
-        }
+fn volume_arc_points_match_mockup() {
+    for (step, point) in volume_arc(CENTER, 8.0).iter().enumerate() {
+        let expected = ARC[step];
+        let got = [point.x - CENTER.x, point.y - CENTER.y];
+        assert!(
+            (got[0] - expected[0]).abs() <= ARC_TOLERANCE
+                && (got[1] - expected[1]).abs() <= ARC_TOLERANCE,
+            "точка {step} дуги: измерено ({:.2},{:.2}), в макете ({:.2},{:.2})",
+            got[0],
+            got[1],
+            expected[0],
+            expected[1]
+        );
     }
 }

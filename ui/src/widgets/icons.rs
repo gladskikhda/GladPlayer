@@ -173,21 +173,8 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
                     center + Vec2::new(-0.85 * s, 0.28 * s),
                 ],
             );
-            // Дуги в epaint нет — дуга рисуется ломаной из девяти точек.
-            // Эллипс и углы взяты из эталона: центр (cx + 0.125s, cy),
-            // полуоси (0.725s, 0.62s), θ от -55° до +55°.
-            let mut wave = Vec::with_capacity(9);
-            for step in 0..9 {
-                let t = -55.0 + step as f32 * (110.0 / 8.0);
-                let radians = t.to_radians();
-                wave.push(
-                    center
-                        + Vec2::new(
-                            0.125 * s + radians.cos() * 0.725 * s,
-                            radians.sin() * 0.62 * s,
-                        ),
-                );
-            }
+            // Дуга — по эталону `design/make_mockup.py` (`cv.arc`).
+            let wave = volume_arc(center, s);
             polyline(painter, color, &wave);
         }
         Icon::Search => {
@@ -206,6 +193,20 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
             );
         }
     }
+}
+
+/// Точки дуги громкости относительно центра глифа: 9 точек, θ от −55° до +55°.
+///
+/// Геометрия — как в эталоне `design/make_mockup.py` (`cv.arc`): дуга вписана
+/// в bbox `(cx − 0.6s, cy − 0.62s, cx + 0.85s, cy + 0.62s)`, то есть это
+/// эллипс с центром `(cx + 0.125s, cy)` и полуосями `(0.725s, 0.62s)`.
+pub fn volume_arc(center: Pos2, s: f32) -> [Pos2; 9] {
+    let mut arc = [Pos2::ZERO; 9];
+    for (step, point) in arc.iter_mut().enumerate() {
+        let theta = (-55.0 + step as f32 * (110.0 / 8.0)).to_radians();
+        *point = center + Vec2::new(0.125 * s + theta.cos() * 0.725 * s, theta.sin() * 0.62 * s);
+    }
+    arc
 }
 
 /// Выпуклый многоугольник.
