@@ -108,7 +108,7 @@ impl WindowFrame {
         painter.hline(
             egui::emath::Rangef::new(title_rect.left(), title_rect.right()),
             title_rect.max.y,
-            Stroke::new(1.0_f32, theme::to_color32(palette.divider)),
+            Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
         );
 
         self.draw_grip(ui, palette, title_rect);
@@ -205,7 +205,7 @@ impl WindowFrame {
             ui.painter().rect_stroke(
                 maximize,
                 CornerRadius::ZERO,
-                Stroke::new(1.0_f32, color),
+                Stroke::new(theme::stroke::HAIRLINE, color),
                 StrokeKind::Inside,
             );
             maximize_response = Some(response);
@@ -219,11 +219,11 @@ impl WindowFrame {
         };
         ui.painter().line_segment(
             [close.left_top(), close.right_bottom()],
-            Stroke::new(1.0_f32, color),
+            Stroke::new(theme::stroke::HAIRLINE, color),
         );
         ui.painter().line_segment(
             [close.right_top(), close.left_bottom()],
-            Stroke::new(1.0_f32, color),
+            Stroke::new(theme::stroke::HAIRLINE, color),
         );
 
         if close_response.clicked() {

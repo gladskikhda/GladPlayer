@@ -13,15 +13,8 @@
 //! набором отдельных `Shape::LineSegment`, поэтому на изломах стык прямой,
 //! без общего контура.
 
+use crate::theme;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
-
-/// Толщина обводки линейных глифов, px.
-///
-/// Значение взято из эталона `design/make_mockup.py` (`cv.line(..., 1.2)`).
-/// Отдельного токена толщины обводки в `design/tokens.json` нет, а добавление
-/// токена палитры — изменение дизайн-системы, которое по `AGENTS.md` §4
-/// требует ADR; поэтому константа живёт рядом с кодом (INV-2).
-const STROKE_WIDTH: f32 = 1.2;
 
 /// Глиф интерфейса.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +174,7 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
             painter.circle_stroke(
                 center + Vec2::new(-0.15 * s, -0.15 * s),
                 0.5 * s,
-                Stroke::new(STROKE_WIDTH, color),
+                Stroke::new(theme::stroke::GLYPH, color),
             );
             polyline(
                 painter,
@@ -217,6 +210,6 @@ fn polygon(painter: &Painter, color: Color32, points: &[Pos2]) {
 /// Ломаная из точек.
 fn polyline(painter: &Painter, color: Color32, points: &[Pos2]) {
     for pair in points.windows(2) {
-        painter.line_segment([pair[0], pair[1]], Stroke::new(STROKE_WIDTH, color));
+        painter.line_segment([pair[0], pair[1]], Stroke::new(theme::stroke::GLYPH, color));
     }
 }
