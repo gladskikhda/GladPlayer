@@ -27,7 +27,7 @@
 - Типографика (ADR-0011): `caption` 11, `monoCaption` 11, `footnote` 12, `monoFootnote` 12, `bodySmall` 13, `body` 14, `subheading` 16; трекинг `captionUpper` 0.6 px; иконки 12 px (shuffle, repeat, поиск) и 16 px (транспорт, громкость).
 - `captionUpper` — титулы окон, шапки колонок, надписи кнопок и переключателей. Вес по месту: титул окна — обычное начертание, шапки колонок, надписи кнопок и переключателей — полужирные (решение владельца от 2026-12-05).
 - Полужирное начертание — отдельное семейство шрифтов `system-bold`; запасной вариант — обычный шрифт.
-- Координаты в константах — **от верхнего левого угла окна**; содержимое рисуется ниже титульной полосы (`y − 29`).
+- Координаты в константах — **от верхнего левого угла окна**. Виджет содержимого рисует **в области ниже титульной полосы** (начало области — `y = 29`) и переводит координаты таблицы: `y_содержимого = y_окна − 29` (дизайн-спека, §6). Поэтому начало координат виджета — не верх окна, а верх области содержимого: `origin.y = окно.min.y + 29`, а в координатах таблицы вычитается 29.
 
 ---
 
@@ -1704,7 +1704,12 @@ pub struct PlayerView<'a> {
 
 /// Нарисовать окно проигрывателя.
 pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlayerView) {
-    let origin = ui.max_rect().min;
+    // Содержимое рисуется ниже титульной полосы: начало области содержимого —
+    // `окно.min.y + 29`, а координаты таблицы переводятся как
+    // `y_содержимого = y_окна − 29` (дизайн-спека, §6). Если взять начало
+    // координат от верха окна, весь контент уедет на 29 px на титульную полосу.
+    let window = ui.max_rect();
+    let origin = Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H);
     draw_title(ui, palette, view, origin);
     draw_codec(ui, palette, view, origin);
     draw_spectrum(ui, palette, view, origin);
@@ -2181,7 +2186,10 @@ pub struct EqView<'a> {
 
 /// Нарисовать окно эквалайзера.
 pub fn draw(ui: &egui::Ui, palette: &Palette, view: &EqView) {
-    let origin = ui.max_rect().min;
+    // Начало координат — верх области содержимого (ниже титульной полосы),
+    // см. задачу 6 и дизайн-спеку, §6.
+    let window = ui.max_rect();
+    let origin = Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H);
     draw_toggles(ui, palette, view, origin);
     draw_preset(ui, palette, view, origin);
     draw_scale(ui, palette, origin);
@@ -2662,9 +2670,12 @@ pub struct PlaylistView<'a> {
 
 /// Нарисовать окно плейлиста.
 pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) {
-    let origin = ui.max_rect().min;
-    let width = ui.max_rect().width();
-    let height = ui.max_rect().height();
+    // Начало координат — верх области содержимого (ниже титульной полосы),
+    // см. задачу 6 и дизайн-спеку, §6.
+    let window = ui.max_rect();
+    let origin = Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H);
+    let width = window.width();
+    let height = window.height();
 
     draw_search(ui, palette, view, origin);
     draw_header(ui, palette, origin, width);
