@@ -2422,7 +2422,9 @@ fn draw_grid(ui: &egui::Ui, palette: &Palette, origin: Pos2) {
     let color = theme::to_color32_alpha(palette.divider, 0.65);
     for value in [20.0_f32, 10.0, 0.0, -10.0, -20.0] {
         let y = origin.y + middle - value / 20.0 * half - theme::TITLE_BAR_H;
-        for step in 0..=10 {
+        for step in 0..10 {
+            // Точек по центру каждой полосы: полос десять (E-8, центры
+            // `x 120 … 406`), поэтому сетка не выходит за правый край окна.
             let x = origin.x + BAND_FIRST_X + step as f32 * BAND_STEP;
             painter.circle_filled(Pos2::new(x, y), 0.7, color);
         }
