@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use gladplayer_ui::Density;
-use gladplayer_ui::theme::{DARK, LIGHT, Palette, Rgba, size};
+use gladplayer_ui::theme::{DARK, LIGHT, Palette, Rgba, TypeScale, size};
 
 fn tokens_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../design/tokens.json")
@@ -140,6 +140,36 @@ fn window_sizes_match_tokens_json() {
             f64::from(value),
             expected,
             "размер {name} разошёлся с design/tokens.json"
+        );
+    }
+}
+
+#[test]
+fn type_scale_matches_tokens_json() {
+    let json = tokens();
+    let type_scale = &json["type"];
+
+    let cases = [
+        ("caption", TypeScale::caption()),
+        ("monoCaption", TypeScale::mono_caption()),
+        ("footnote", TypeScale::footnote()),
+        ("monoFootnote", TypeScale::mono_footnote()),
+        ("bodySmall", TypeScale::body_small()),
+        ("body", TypeScale::body()),
+        ("subheading", TypeScale::subheading()),
+        ("heading3", TypeScale::heading3()),
+        ("heading2", TypeScale::heading2()),
+        ("heading1", TypeScale::heading1()),
+    ];
+
+    for (name, value) in cases {
+        let expected = type_scale[name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("в type есть ключ {name}"));
+        assert_eq!(
+            f64::from(value),
+            expected,
+            "размер шрифта {name} разошёлся с design/tokens.json"
         );
     }
 }

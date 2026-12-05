@@ -149,7 +149,7 @@ impl WindowFrame {
         }
     }
 
-    /// Заголовок окна: `captionUpper`, трекинг 1 px.
+    /// Заголовок окна: `captionUpper`, трекинг 0,6 px.
     fn draw_title(&self, ui: &egui::Ui, palette: &Palette, title_rect: Rect) {
         text_tracked(
             ui,
@@ -158,7 +158,7 @@ impl WindowFrame {
             &self.title.to_uppercase(),
             TypeScale::caption(),
             theme::to_color32(palette.text_muted),
-            theme::TITLE_TRACKING,
+            theme::CAPTION_TRACKING,
         );
     }
 

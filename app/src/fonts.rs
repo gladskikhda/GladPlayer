@@ -13,16 +13,20 @@ use egui::{FontData, FontDefinitions, FontFamily};
 pub const SYSTEM_FAMILY: &str = "system";
 /// Имя моноширинного шрифта в таблице egui.
 pub const MONO_FAMILY: &str = "mono";
+/// Имя полужирного семейства в таблице egui.
+pub const BOLD_FAMILY: &str = gladplayer_ui::theme::BOLD_FAMILY;
 
-/// Кандидаты системного шрифта по платформам: (пропорциональный, моно).
-fn system_font_paths() -> (Option<PathBuf>, Option<PathBuf>) {
+/// Кандидаты системного шрифта по платформам: (пропорциональный, полужирный, моно).
+fn system_font_paths() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
     match std::env::consts::OS {
         "windows" => (
             Some(PathBuf::from(r"C:\Windows\Fonts\segoeui.ttf")),
+            Some(PathBuf::from(r"C:\Windows\Fonts\segoeuib.ttf")),
             Some(PathBuf::from(r"C:\Windows\Fonts\consola.ttf")),
         ),
         "macos" => (
             Some(PathBuf::from("/System/Library/Fonts/SFNS.ttf")),
+            Some(PathBuf::from("/System/Library/Fonts/SFNSText.ttf")),
             Some(PathBuf::from("/System/Library/Fonts/Menlo.ttc")),
         ),
         _ => (
@@ -32,6 +36,12 @@ fn system_font_paths() -> (Option<PathBuf>, Option<PathBuf>) {
                 "/usr/share/fonts/truetype/cantarell/Cantarell-Regular.ttf",
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            ]),
+            first_existing(&[
+                "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+                "/usr/share/fonts/TTF/Inter-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
             ]),
             first_existing(&[
                 "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -55,16 +65,32 @@ fn first_existing(candidates: &[&str]) -> Option<PathBuf> {
 /// интерфейс остаётся рабочим, но уже не по спецификации.
 pub fn system_fonts() -> FontDefinitions {
     let mut definitions = FontDefinitions::default();
-    let (proportional, mono) = system_font_paths();
+    let (proportional, bold, mono) = system_font_paths();
 
-    if let Some(path) = proportional
-        && let Ok(bytes) = std::fs::read(&path)
+    if let Some(path) = proportional.as_ref()
+        && let Ok(bytes) = std::fs::read(path)
     {
         definitions.font_data.insert(
             SYSTEM_FAMILY.to_owned(),
             Arc::new(FontData::from_owned(bytes)),
         );
         prepend_family(&mut definitions, FontFamily::Proportional, SYSTEM_FAMILY);
+    }
+
+    // Полужирный: если файла нет, под тем же именем регистрируется обычный —
+    // иначе семейство не существовало бы и текст не рисовался бы вовсе.
+    let bold_bytes = bold
+        .and_then(|path| std::fs::read(path).ok())
+        .or_else(|| proportional.and_then(|path| std::fs::read(path).ok()));
+    if let Some(bytes) = bold_bytes {
+        definitions.font_data.insert(
+            BOLD_FAMILY.to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        definitions.families.insert(
+            egui::FontFamily::Name(BOLD_FAMILY.into()),
+            vec![BOLD_FAMILY.into()],
+        );
     }
 
     if let Some(path) = mono
