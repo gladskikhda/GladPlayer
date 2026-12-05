@@ -28,6 +28,7 @@
 - `captionUpper` — титулы окон, шапки колонок, надписи кнопок и переключателей. Вес по месту: титул окна — обычное начертание, шапки колонок, надписи кнопок и переключателей — полужирные (решение владельца от 2026-12-05).
 - Полужирное начертание — отдельное семейство шрифтов `system-bold`; запасной вариант — обычный шрифт.
 - Координаты в константах — **от верхнего левого угла окна**. Виджет содержимого рисует **в области ниже титульной полосы** (начало области — `y = 29`) и переводит координаты таблицы: `y_содержимого = y_окна − 29` (дизайн-спека, §6). Поэтому начало координат виджета — не верх окна, а верх области содержимого: `origin.y = окно.min.y + 29`, а в координатах таблицы вычитается 29.
+- Колонки, привязанные к **правому** краю окна, задаются смещением от него, а не абсолютной координатой: плейлист ресайзится (`*_RIGHT_OFFSET`). Абсолютные координаты допустимы только для левого края и для внутренних точек.
 
 ---
 
@@ -1336,19 +1337,30 @@ pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
 Запустить: `cargo test --manifest-path Cargo.toml -p gladplayer-ui --test slider`
 Ожидание: PASS, пять тестов.
 
-- [ ] **Шаг 7: поправить заливку полосы EQ в эталонном макете**
+- [ ] **Шаг 7: поправить заливку и шкалу полос EQ в эталонном макете**
 
-Макет расходится со спецификацией: в `design/make_mockup.py` заливка полосы EQ
-считается как `blend(c["accent"], c["surface"], 0.55)`, а `blend(a, b, t) =
-(1 − t)·a + t·b` — это **45 % `accent`**, а не 55 %. Спецификация E-8
-(`docs/02-ui-spec.md`, §3) требует «заливка снизу `accent` 55 %», и код из шага 5
-рисует именно 55 % (`to_color32_alpha(palette.accent, 0.55)` — это 55 % самого
-цвета, см. шаг 1).
+Макет расходится со спецификацией в двух местах.
 
+**Заливка.** В `design/make_mockup.py` заливка полосы EQ считается как
+`blend(c["accent"], c["surface"], 0.55)`, а `blend(a, b, t) = (1 − t)·a + t·b` — это
+**45 % `accent`**, а не 55 %. Спецификация E-8 (`docs/02-ui-spec.md`, §3) требует
+«заливка снизу `accent` 55 %», и код из шага 5 рисует именно 55 %
+(`to_color32_alpha(palette.accent, 0.55)` — это 55 % самого цвета, см. шаг 1).
 Правка эталона — множитель 0.55 → 0.45:
 
 ```python
         cv.rect((cx - 1.5, ty, cx + 1.5, g_bot), fill=blend(c["accent"], c["surface"], 0.45), r=1.5)
+```
+
+**Шкала.** Полосы в макете рисуются как `ty = g_mid - (val / 20.0) * (half - 4)` —
+с запасом 4 px, то есть ±20 дБ попадают на `74` и `138`, тогда как шкала дБ и сетка
+в том же макете стоят по краям дорожки (`+20` → `70`, `0` → `106`, `−20` → `142`),
+как и требует спецификация E-5 и E-8 («0 дБ в центре дорожки, диапазон ±20 дБ»).
+Макет противоречит сам себе; код из шага 5 спецификации соответствует
+(`band_fill` при `value = ±1.0` → края дорожки). Правка эталона — убрать запас:
+
+```python
+        ty = g_mid - (val / 20.0) * half
 ```
 
 Затем перегенерировать макеты:
@@ -1358,7 +1370,11 @@ python design/make_mockup.py design
 ```
 
 Ожидание: `wrote .../mockup_dark.png` и `wrote .../mockup_light.png`; заливка полос
-EQ на макете теперь совпадает с кодом (55 % `accent` поверх `surface`).
+EQ на макете совпадает с кодом (55 % `accent` поверх `surface`), а ползунок полосы
+при ±20 дБ стоит на краях дорожки (`70` и `142`), как на шкале дБ.
+
+Проверка: попиксельный diff PNG «до/после» затрагивает только прямоугольники полос
+эквалайзера (заливка и положение ползунков); вне них изменённых пикселей нет.
 
 - [ ] **Шаг 8: закоммитить**
 
@@ -1375,6 +1391,8 @@ git commit -m "feat(ui): add seek, volume and equalizer sliders"
 - Create: `ui/src/widgets/text.rs`
 - Create: `ui/src/widgets/player.rs`
 - Modify: `ui/src/widgets/mod.rs`
+- Modify: `ui/src/widgets/frame.rs`
+- Modify: `ui/src/theme.rs` (помощники `body_font`, `bold_font`, `mono_font`, `TITLE_BAR_H`)
 - Modify: `ui/i18n/ru.toml`, `ui/i18n/en.toml`
 - Create: `ui/tests/player_geometry.rs`
 
@@ -1500,6 +1518,24 @@ pub fn draw_tracked(
 нужен тот же, а дублировать расчёт ширины в двух местах нельзя. В `frame.rs`
 остаётся вызов `text::draw_tracked` с обычным шрифтом (`theme::body_font`).
 
+В `ui/src/widgets/frame.rs` вызов в `draw_title` заменить на:
+
+```rust
+text::draw_tracked(
+    ui,
+    Pos2::new(TITLE_LEFT, title_rect.center().y),
+    Align2::LEFT_CENTER,
+    &self.title.to_uppercase(),
+    theme::body_font(TypeScale::caption()),
+    theme::to_color32(palette.text_muted),
+    theme::CAPTION_TRACKING,
+);
+```
+
+Приватную `fn text_tracked` из `frame.rs` удалить — вместе с импортами, которые
+после этого остаются неиспользуемыми: `Color32`, `FontFamily`, `FontId`. Добавить
+импорт `use crate::widgets::text;`.
+
 Подписи `captionUpper` в окнах (шапки колонок, надписи кнопок и переключателей)
 рисуются через `draw_tracked` с `theme::CAPTION_TRACKING` и
 `bold_font(TypeScale::caption())` — в задачах 7 и 8.
@@ -1586,7 +1622,37 @@ fn transport_matches_spec() {
 Запустить: `cargo test --manifest-path Cargo.toml -p gladplayer-ui --test player_geometry`
 Ожидание: ошибка компиляции — модуля `player` ещё нет.
 
-- [ ] **Шаг 5: создать `ui/src/widgets/player.rs`**
+- [ ] **Шаг 5: добавить недостающие помощники в `ui/src/theme.rs`**
+
+Шаг идёт раньше модуля проигрывателя: `player.rs` вызывает эти помощники
+(`body_font`, `bold_font`, `mono_font`, `TITLE_BAR_H`) и без них не компилируется.
+
+```rust
+/// Высота титульной полосы окна — смещение содержимого относительно окна.
+///
+/// Дублирует `widgets::frame::TITLE_HEIGHT` (обе = 29). Это осознанно:
+/// рамка рисует титульную полосу, а виджеты содержимого смещают свои
+/// координаты на ту же величину. Расхождения быть не должно — если
+/// значения разойдутся, содержимое уедет относительно рамки.
+pub const TITLE_BAR_H: f32 = 29.0;
+
+/// Шрифт заданного размера в обычном семействе.
+pub fn body_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Proportional)
+}
+
+/// Полужирный шрифт заданного размера.
+pub fn bold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, bold_family())
+}
+
+/// Моноширинный шрифт заданного размера.
+pub fn mono_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Monospace)
+}
+```
+
+- [ ] **Шаг 6: создать `ui/src/widgets/player.rs`**
 
 ```rust
 //! Окно проигрывателя: 420×170, статичная раскладка (docs/02-ui-spec.md, §2).
@@ -1640,6 +1706,14 @@ pub const SPECTRUM_BOTTOM: f32 = 102.0;
 pub const SPECTRUM_BARS: usize = 48;
 /// Ширина столбика спектра.
 pub const SPECTRUM_BAR_W: f32 = 4.0;
+/// Отступ полосы спектра от края дорожки, px.
+pub const SPECTRUM_PAD: f32 = 4.0;
+/// Внутренняя ширина полосы спектра, px.
+pub const SPECTRUM_INNER_W: f32 = 8.0;
+/// Высота базовой линии столбиков, px.
+pub const SPECTRUM_BASELINE: f32 = 3.0;
+/// Максимальная высота столбика, px.
+pub const SPECTRUM_MAX_H: f32 = 15.0;
 /// Seek: левая граница.
 pub const SEEK_LEFT: f32 = 12.0;
 /// Seek: правая граница.
@@ -1698,8 +1772,8 @@ pub struct PlayerView<'a> {
     pub loading: bool,
     /// Громкость: 0.0..=1.0.
     pub volume: f32,
-    /// Спектр: 48 значений, 0.0..=1.0.
-    pub spectrum: [f32; 48],
+    /// Спектр: `SPECTRUM_BARS` значений, 0.0..=1.0.
+    pub spectrum: [f32; SPECTRUM_BARS],
 }
 
 /// Нарисовать окно проигрывателя.
@@ -1795,13 +1869,13 @@ fn draw_spectrum(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Po
         CornerRadius::same(theme::radius::CONTROL as u8),
         theme::to_color32(palette.surface_sunken),
     );
-    let inner = rect.width() - 8.0;
+    let inner = rect.width() - SPECTRUM_INNER_W;
     let gap = (inner - SPECTRUM_BARS as f32 * SPECTRUM_BAR_W) / (SPECTRUM_BARS as f32 - 1.0);
-    let baseline = rect.bottom() - 3.0;
+    let baseline = rect.bottom() - SPECTRUM_BASELINE;
     for (index, value) in view.spectrum.iter().enumerate() {
         let value = value.clamp(0.0, 1.0);
-        let height = 3.0 + value * 15.0;
-        let x = rect.left() + 4.0 + index as f32 * (SPECTRUM_BAR_W + gap);
+        let height = SPECTRUM_BASELINE + value * SPECTRUM_MAX_H;
+        let x = rect.left() + SPECTRUM_PAD + index as f32 * (SPECTRUM_BAR_W + gap);
         let bar = Rect::from_min_max(
             Pos2::new(x, baseline - height),
             Pos2::new(x + SPECTRUM_BAR_W, baseline),
@@ -1951,33 +2025,6 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
 fn format_time(value: Duration) -> String {
     let total = value.as_secs();
     format!("{}:{:02}", total / 60, total % 60)
-}
-```
-
-- [ ] **Шаг 6: добавить недостающие помощники в `ui/src/theme.rs`**
-
-```rust
-/// Высота титульной полосы окна — смещение содержимого относительно окна.
-///
-/// Дублирует `widgets::frame::TITLE_HEIGHT` (обе = 29). Это осознанно:
-/// рамка рисует титульную полосу, а виджеты содержимого смещают свои
-/// координаты на ту же величину. Расхождения быть не должно — если
-/// значения разойдутся, содержимое уедет относительно рамки.
-pub const TITLE_BAR_H: f32 = 29.0;
-
-/// Шрифт заданного размера в обычном семействе.
-pub fn body_font(size: f32) -> egui::FontId {
-    egui::FontId::new(size, egui::FontFamily::Proportional)
-}
-
-/// Полужирный шрифт заданного размера.
-pub fn bold_font(size: f32) -> egui::FontId {
-    egui::FontId::new(size, bold_family())
-}
-
-/// Моноширинный шрифт заданного размера.
-pub fn mono_font(size: f32) -> egui::FontId {
-    egui::FontId::new(size, egui::FontFamily::Monospace)
 }
 ```
 
@@ -2161,13 +2208,29 @@ pub const FOOTER_X: f32 = 12.0;
 /// Подпись футера: центр по вертикали.
 pub const FOOTER_Y: f32 = 174.0;
 
-/// Подписи частот эквалайзера.
-pub const FREQUENCIES: [&str; BAND_COUNT] = [
-    "60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K",
+/// Ключи подписей частот эквалайзера — по порядку полос.
+///
+/// Подписи — пользовательские строки (INV-9), поэтому берутся из i18n:
+/// `i18n::t` принимает только `&str`, ключи хранятся статическим массивом.
+const FREQ_KEYS: [&str; BAND_COUNT] = [
+    "window.eq.freq.1",
+    "window.eq.freq.2",
+    "window.eq.freq.3",
+    "window.eq.freq.4",
+    "window.eq.freq.5",
+    "window.eq.freq.6",
+    "window.eq.freq.7",
+    "window.eq.freq.8",
+    "window.eq.freq.9",
+    "window.eq.freq.10",
 ];
 
-/// Подписи шкалы дБ.
-pub const SCALE_LABELS: [&str; 3] = ["+20", "0", "−20"];
+/// Ключи подписей шкалы дБ — сверху вниз.
+const SCALE_KEYS: [&str; 3] = [
+    "window.eq.scale.plus",
+    "window.eq.scale.zero",
+    "window.eq.scale.minus",
+];
 
 /// Данные окна эквалайзера.
 #[derive(Clone, Debug)]
@@ -2238,6 +2301,14 @@ fn draw_toggles(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
         origin + Vec2::new(AUTO_LEFT, TOGGLE_TOP - theme::TITLE_BAR_H),
         origin + Vec2::new(AUTO_RIGHT, TOGGLE_BOTTOM - theme::TITLE_BAR_H),
     );
+    // Спецификация E-2: выключено — рамка `border`, текст `textMuted`;
+    // включено — рамка `accent`, текст `accent`. Цвета разные, поэтому
+    // считаются отдельно.
+    let auto_border = if view.auto {
+        theme::to_color32(palette.accent)
+    } else {
+        theme::to_color32(palette.border)
+    };
     let auto_color = if view.auto {
         theme::to_color32(palette.accent)
     } else {
@@ -2246,7 +2317,7 @@ fn draw_toggles(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
     painter.rect_stroke(
         auto,
         radius,
-        egui::Stroke::new(1.0, auto_color),
+        egui::Stroke::new(1.0, auto_border),
         egui::StrokeKind::Inside,
     );
     draw_tracked(
@@ -2312,11 +2383,11 @@ fn draw_scale(ui: &egui::Ui, palette: &Palette, origin: Pos2) {
     let painter = ui.painter();
     let middle = (GRID_TOP + GRID_BOTTOM) / 2.0;
     let positions = [GRID_TOP, middle, GRID_BOTTOM];
-    for (label, y) in SCALE_LABELS.iter().zip(positions) {
+    for (key, y) in SCALE_KEYS.iter().zip(positions) {
         painter.text(
             origin + Vec2::new(SCALE_X, y - theme::TITLE_BAR_H),
             Align2::LEFT_CENTER,
-            (*label).to_owned(),
+            i18n::t(*key),
             mono_font(TypeScale::mono_caption()),
             theme::to_color32(palette.text_muted),
         );
@@ -2345,7 +2416,6 @@ fn draw_grid(ui: &egui::Ui, palette: &Palette, origin: Pos2) {
 /// Preamp и десять полос.
 fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
     let painter = ui.painter();
-    let height = GRID_BOTTOM - GRID_TOP;
 
     let divider = Rect::from_min_max(
         origin + Vec2::new(DIVIDER_X, GRID_TOP - theme::TITLE_BAR_H - 4.0),
@@ -2367,7 +2437,6 @@ fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
         );
         slider::draw_band(ui, palette, &Band { track, value: *value });
     }
-    let _ = height;
 }
 
 /// Подписи частот, PRE и футера.
@@ -2375,12 +2444,12 @@ fn draw_labels(ui: &egui::Ui, palette: &Palette, origin: Pos2) {
     let painter = ui.painter();
     let font = mono_font(TypeScale::mono_caption());
 
-    for (index, label) in FREQUENCIES.iter().enumerate() {
+    for (index, key) in FREQ_KEYS.iter().enumerate() {
         let center = origin.x + BAND_FIRST_X + index as f32 * BAND_STEP;
         painter.text(
             Pos2::new(center, origin.y + FREQUENCY_Y - theme::TITLE_BAR_H),
             Align2::CENTER_CENTER,
-            (*label).to_owned(),
+            i18n::t(*key),
             font.clone(),
             theme::to_color32(palette.text_muted),
         );
@@ -2407,11 +2476,7 @@ fn draw_labels(ui: &egui::Ui, palette: &Palette, origin: Pos2) {
 }
 ```
 
-- [ ] **Шаг 5: убрать лишнюю переменную**
-
-В `draw_bands` удалить строку `let height = GRID_BOTTOM - GRID_TOP;` и строку `let _ = height;` — переменная не используется, а `clippy` за неё ругается.
-
-- [ ] **Шаг 6: добавить строки в `ui/i18n/ru.toml` и `ui/i18n/en.toml`**
+- [ ] **Шаг 5: добавить строки в `ui/i18n/ru.toml` и `ui/i18n/en.toml`**
 
 В `ru.toml`:
 
@@ -2421,6 +2486,19 @@ window.eq.auto = "AUTO"
 window.eq.reset = "СБРОС"
 window.eq.preamp = "PRE"
 window.eq.footer = "10 полос · ±20 дБ · 44.1 кГц"
+window.eq.scale.plus = "+20"
+window.eq.scale.zero = "0"
+window.eq.scale.minus = "−20"
+window.eq.freq.1 = "60"
+window.eq.freq.2 = "170"
+window.eq.freq.3 = "310"
+window.eq.freq.4 = "600"
+window.eq.freq.5 = "1K"
+window.eq.freq.6 = "3K"
+window.eq.freq.7 = "6K"
+window.eq.freq.8 = "12K"
+window.eq.freq.9 = "14K"
+window.eq.freq.10 = "16K"
 ```
 
 В `en.toml`:
@@ -2431,14 +2509,31 @@ window.eq.auto = "AUTO"
 window.eq.reset = "RESET"
 window.eq.preamp = "PRE"
 window.eq.footer = "10 bands · ±20 dB · 44.1 kHz"
+window.eq.scale.plus = "+20"
+window.eq.scale.zero = "0"
+window.eq.scale.minus = "−20"
+window.eq.freq.1 = "60"
+window.eq.freq.2 = "170"
+window.eq.freq.3 = "310"
+window.eq.freq.4 = "600"
+window.eq.freq.5 = "1K"
+window.eq.freq.6 = "3K"
+window.eq.freq.7 = "6K"
+window.eq.freq.8 = "12K"
+window.eq.freq.9 = "14K"
+window.eq.freq.10 = "16K"
 ```
 
-- [ ] **Шаг 7: запустить тесты**
+Подписи частот и шкалы дБ — пользовательские строки, поэтому они в i18n
+(INV-9). Числовые значения в ru и en совпадают, но наборы ключей должны
+совпадать полностью — это проверяет тест i18n.
+
+- [ ] **Шаг 6: запустить тесты**
 
 Запустить: `cargo test --manifest-path Cargo.toml --workspace`
 Ожидание: зелёные, включая `eq_geometry` (пять тестов).
 
-- [ ] **Шаг 8: закоммитить**
+- [ ] **Шаг 7: закоммитить**
 
 ```bash
 git add ui/src/widgets/eq.rs ui/src/widgets/mod.rs ui/i18n/ru.toml ui/i18n/en.toml ui/tests/eq_geometry.rs
@@ -2488,7 +2583,11 @@ fn search_and_counter_match_spec() {
     assert_eq!(playlist::SEARCH_BOTTOM, 61.0, "нижняя граница поиска");
     assert_eq!(playlist::SEARCH_ICON_X, 24.0, "иконка поиска");
     assert_eq!(playlist::SEARCH_TEXT_X, 36.0, "плейсхолдер поиска");
-    assert_eq!(playlist::COUNTER_X, 408.0, "правый край счётчика");
+    assert_eq!(
+        playlist::COUNTER_RIGHT_OFFSET,
+        12.0,
+        "отступ счётчика от правого края окна"
+    );
     assert_eq!(playlist::COUNTER_Y, 49.0, "центр счётчика");
 }
 
@@ -2498,7 +2597,11 @@ fn header_matches_spec() {
     assert_eq!(playlist::HEADER_DIVIDER_Y, 86.0, "разделитель шапки");
     assert_eq!(playlist::HEADER_NUMBER_X, 12.0, "x колонки номера");
     assert_eq!(playlist::HEADER_TITLE_X, 48.0, "x колонки названия");
-    assert_eq!(playlist::HEADER_DURATION_X, 408.0, "правый край колонки длительности");
+    assert_eq!(
+        playlist::HEADER_DURATION_RIGHT_OFFSET,
+        12.0,
+        "отступ колонки длительности от правого края окна"
+    );
 }
 
 #[test]
@@ -2508,7 +2611,11 @@ fn rows_match_spec() {
     assert_eq!(playlist::ROW_MARKER_RIGHT, 8.0, "метка играющего");
     assert_eq!(playlist::ROW_NUMBER_X, 30.0, "правый край номера");
     assert_eq!(playlist::ROW_TITLE_X, 48.0, "x названия");
-    assert_eq!(playlist::ROW_DURATION_X, 406.0, "правый край длительности");
+    assert_eq!(
+        playlist::ROW_DURATION_RIGHT_OFFSET,
+        14.0,
+        "отступ длительности строки от правого края окна"
+    );
 }
 
 #[test]
@@ -2522,9 +2629,49 @@ fn footer_matches_spec() {
     assert_eq!(playlist::BUTTON_ADD_W, 62.0, "ширина «+ ФАЙЛ»");
     assert_eq!(playlist::BUTTON_REMOVE_W, 62.0, "ширина «− ФАЙЛ»");
     assert_eq!(playlist::BUTTON_ALL_W, 44.0, "ширина «ВСЕ»");
-    assert_eq!(playlist::TIME_X, 380.0, "правый край таймкода");
-    assert_eq!(playlist::PLAY_X, 400.0, "центр кнопки play");
+    assert_eq!(
+        playlist::TIME_RIGHT_OFFSET,
+        40.0,
+        "отступ таймкода от правого края окна"
+    );
+    assert_eq!(
+        playlist::PLAY_RIGHT_OFFSET,
+        20.0,
+        "отступ кнопки play от правого края окна"
+    );
     assert_eq!(playlist::PLAY_RADIUS, 10.0, "радиус кнопки play");
+}
+
+#[test]
+fn right_columns_follow_window_width() {
+    // Правые колонки считаются от ширины окна: при ширине 420 получаются
+    // координаты макета, при другой ширине — сдвинутые от правого края.
+    let width = 420.0;
+    assert_eq!(
+        width - playlist::COUNTER_RIGHT_OFFSET,
+        408.0,
+        "правый край счётчика при ширине 420"
+    );
+    assert_eq!(
+        width - playlist::HEADER_DURATION_RIGHT_OFFSET,
+        408.0,
+        "правый край колонки длительности при ширине 420"
+    );
+    assert_eq!(
+        width - playlist::ROW_DURATION_RIGHT_OFFSET,
+        406.0,
+        "правый край длительности строки при ширине 420"
+    );
+    assert_eq!(
+        width - playlist::TIME_RIGHT_OFFSET,
+        380.0,
+        "правый край таймкода при ширине 420"
+    );
+    assert_eq!(
+        width - playlist::PLAY_RIGHT_OFFSET,
+        400.0,
+        "центр кнопки play при ширине 420"
+    );
 }
 ```
 
@@ -2568,8 +2715,8 @@ pub const SEARCH_BOTTOM: f32 = 61.0;
 pub const SEARCH_ICON_X: f32 = 24.0;
 /// Плейсхолдер поиска: x.
 pub const SEARCH_TEXT_X: f32 = 36.0;
-/// Счётчик: правый край.
-pub const COUNTER_X: f32 = 408.0;
+/// Счётчик: отступ от правого края окна.
+pub const COUNTER_RIGHT_OFFSET: f32 = 12.0;
 /// Счётчик: центр по вертикали.
 pub const COUNTER_Y: f32 = 49.0;
 /// Шапка колонок: центр по вертикали.
@@ -2580,8 +2727,8 @@ pub const HEADER_DIVIDER_Y: f32 = 86.0;
 pub const HEADER_NUMBER_X: f32 = 12.0;
 /// Колонка названия: x.
 pub const HEADER_TITLE_X: f32 = 48.0;
-/// Колонка длительности: правый край.
-pub const HEADER_DURATION_X: f32 = 408.0;
+/// Колонка длительности: отступ от правого края окна.
+pub const HEADER_DURATION_RIGHT_OFFSET: f32 = 12.0;
 /// Строки: верх первой строки.
 pub const ROWS_TOP: f32 = 88.0;
 /// Метка играющего: левая граница.
@@ -2592,8 +2739,8 @@ pub const ROW_MARKER_RIGHT: f32 = 8.0;
 pub const ROW_NUMBER_X: f32 = 30.0;
 /// Название строки: x.
 pub const ROW_TITLE_X: f32 = 48.0;
-/// Длительность строки: правый край.
-pub const ROW_DURATION_X: f32 = 406.0;
+/// Длительность строки: отступ от правого края окна.
+pub const ROW_DURATION_RIGHT_OFFSET: f32 = 14.0;
 /// Разделитель футера: смещение от низа окна.
 pub const FOOTER_DIVIDER_OFFSET: f32 = 36.0;
 /// Верх кнопок футера: смещение от низа окна.
@@ -2612,10 +2759,10 @@ pub const BUTTON_ADD_W: f32 = 62.0;
 pub const BUTTON_REMOVE_W: f32 = 62.0;
 /// Кнопка «ВСЕ»: ширина.
 pub const BUTTON_ALL_W: f32 = 44.0;
-/// Таймкод футера: правый край.
-pub const TIME_X: f32 = 380.0;
-/// Кнопка play: центр по горизонтали.
-pub const PLAY_X: f32 = 400.0;
+/// Таймкод футера: отступ от правого края окна.
+pub const TIME_RIGHT_OFFSET: f32 = 40.0;
+/// Кнопка play: отступ от правого края окна.
+pub const PLAY_RIGHT_OFFSET: f32 = 20.0;
 /// Радиус кнопки play.
 pub const PLAY_RADIUS: f32 = 10.0;
 
@@ -2629,6 +2776,9 @@ pub const ROW_OVERSCAN: usize = 2;
 /// Чистая функция — её проверяет тест на большом списке. INV-10 запрещает
 /// цикл «по всем трекам» в отрисовке, поэтому виджет рисует только строки,
 /// попадающие в область списка, а остальное обрезается по клип-ректу.
+///
+/// Смещения прокрутки нет: в M0-5 рисуется фиксированный набор (дизайн-спека,
+/// §10.7); виртуализация по прокрутке — задача M1.
 pub fn visible_range(rows: usize, row_height: f32, list_height: f32) -> Range<usize> {
     if rows == 0 || row_height <= 0.0 || list_height <= 0.0 {
         return 0..0;
@@ -2658,7 +2808,8 @@ pub struct PlaylistRow {
 pub struct PlaylistView<'a> {
     /// Текст в поле поиска.
     pub query: &'a str,
-    /// Счётчик: «128 треков · 8:42:19».
+    /// Счётчик: «128 треков · 8:42:19» — данные, а не переводимая строка
+    /// (INV-9): это число треков и суммарное время, они не переводятся.
     pub counter: &'a str,
     /// Строки списка.
     pub rows: &'a [PlaylistRow],
@@ -2666,6 +2817,8 @@ pub struct PlaylistView<'a> {
     pub empty: bool,
     /// Плотность строк.
     pub density: Density,
+    /// Таймкод футера: позиция и длительность трека.
+    pub footer_time: &'a str,
 }
 
 /// Нарисовать окно плейлиста.
@@ -2677,14 +2830,20 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) {
     let width = window.width();
     let height = window.height();
 
-    draw_search(ui, palette, view, origin);
+    draw_search(ui, palette, view, origin, width);
     draw_header(ui, palette, origin, width);
     draw_rows(ui, palette, view, origin, width, height);
-    draw_footer(ui, palette, origin, width, height);
+    draw_footer(ui, palette, view, origin, width, height);
 }
 
 /// Поле поиска и счётчик.
-fn draw_search(ui: &egui::Ui, palette: &Palette, view: &PlaylistView, origin: Pos2) {
+fn draw_search(
+    ui: &egui::Ui,
+    palette: &Palette,
+    view: &PlaylistView,
+    origin: Pos2,
+    width: f32,
+) {
     let painter = ui.painter();
     let field = Rect::from_min_max(
         origin + Vec2::new(SEARCH_LEFT, SEARCH_TOP - theme::TITLE_BAR_H),
@@ -2716,7 +2875,10 @@ fn draw_search(ui: &egui::Ui, palette: &Palette, view: &PlaylistView, origin: Po
         theme::to_color32(palette.text_muted),
     );
     painter.text(
-        origin + Vec2::new(COUNTER_X, COUNTER_Y - theme::TITLE_BAR_H),
+        Pos2::new(
+            origin.x + width - COUNTER_RIGHT_OFFSET,
+            origin.y + COUNTER_Y - theme::TITLE_BAR_H,
+        ),
         Align2::RIGHT_CENTER,
         view.counter.to_owned(),
         mono_font(TypeScale::mono_caption()),
@@ -2729,16 +2891,31 @@ fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
     let painter = ui.painter();
     let y = origin.y + HEADER_Y - theme::TITLE_BAR_H;
     let font = bold_font(TypeScale::caption());
+    // Правая колонка привязана к правому краю окна: окно ресайзится,
+    // поэтому колонка считается от ширины, а не от абсолютного `x`.
+    let duration_x = origin.x + width - HEADER_DURATION_RIGHT_OFFSET;
     for (x, key, anchor) in [
-        (HEADER_NUMBER_X, "window.playlist.column.number", Align2::LEFT_CENTER),
-        (HEADER_TITLE_X, "window.playlist.column.title", Align2::LEFT_CENTER),
-        (HEADER_DURATION_X, "window.playlist.column.duration", Align2::RIGHT_CENTER),
+        (
+            origin.x + HEADER_NUMBER_X,
+            "window.playlist.column.number",
+            Align2::LEFT_CENTER,
+        ),
+        (
+            origin.x + HEADER_TITLE_X,
+            "window.playlist.column.title",
+            Align2::LEFT_CENTER,
+        ),
+        (
+            duration_x,
+            "window.playlist.column.duration",
+            Align2::RIGHT_CENTER,
+        ),
     ] {
         // Шапка колонок — `captionUpper`: верхний регистр, трекинг 0.6 px,
         // полужирное начертание.
         draw_tracked(
             ui,
-            Pos2::new(origin.x + x, y),
+            Pos2::new(x, y),
             anchor,
             &i18n::t(key),
             font.clone(),
@@ -2764,8 +2941,13 @@ fn draw_rows(
     height: f32,
 ) {
     let painter = ui.painter();
+    let list_top = origin.y + ROWS_TOP - theme::TITLE_BAR_H;
+    let list_bottom = origin.y + height - FOOTER_DIVIDER_OFFSET - theme::TITLE_BAR_H;
+
     if view.empty {
-        let center = Pos2::new(origin.x + width / 2.0, origin.y + 150.0 - theme::TITLE_BAR_H);
+        // Пустое состояние — по центру области списка (`docs/02-ui-spec.md`,
+        // §4.2: «по центру `surface` область»).
+        let center = Pos2::new(origin.x + width / 2.0, (list_top + list_bottom) / 2.0);
         // Пустое состояние — `captionSize` 11 обычным начертанием: строка
         // записана строчными, трекинга нет (`docs/02-ui-spec.md`, §4.2).
         painter.text(
@@ -2786,8 +2968,6 @@ fn draw_rows(
     }
 
     let row_height = theme::size::list_row_height(view.density);
-    let list_top = origin.y + ROWS_TOP - theme::TITLE_BAR_H;
-    let list_bottom = origin.y + height - FOOTER_DIVIDER_OFFSET - theme::TITLE_BAR_H;
 
     // INV-10: рисуются только видимые строки (плюс запас). Диапазон считает
     // чистая функция `visible_range`, лишнее обрезается по клип-ректу.
@@ -2797,6 +2977,10 @@ fn draw_rows(
         Pos2::new(origin.x + width, list_bottom),
     );
     let painter = painter.with_clip_rect(clip);
+
+    // Колонка длительности привязана к правому краю окна: ширина меняется
+    // при ресайзе, поэтому координата считается от ширины.
+    let duration_x = origin.x + width - ROW_DURATION_RIGHT_OFFSET;
 
     for index in range {
         let row = &view.rows[index];
@@ -2855,7 +3039,7 @@ fn draw_rows(
         match &row.duration {
             Some(duration) => {
                 painter.text(
-                    Pos2::new(origin.x + ROW_DURATION_X, center.y),
+                    Pos2::new(duration_x, center.y),
                     Align2::RIGHT_CENTER,
                     duration.clone(),
                     mono_font(TypeScale::mono_caption()),
@@ -2864,7 +3048,7 @@ fn draw_rows(
             }
             None => {
                 painter.text(
-                    Pos2::new(origin.x + ROW_DURATION_X, center.y),
+                    Pos2::new(duration_x, center.y),
                     Align2::RIGHT_CENTER,
                     i18n::t("window.playlist.missing"),
                     body_font(TypeScale::caption()),
@@ -2879,6 +3063,7 @@ fn draw_rows(
 fn draw_footer(
     ui: &egui::Ui,
     palette: &Palette,
+    view: &PlaylistView,
     origin: Pos2,
     width: f32,
     height: f32,
@@ -2922,15 +3107,17 @@ fn draw_footer(
     }
 
     let center_y = (top + bottom) / 2.0;
+    // Таймкод — данные (`view.footer_time`), а не переводимая строка:
+    // это позиция и длительность трека, они не переводятся.
     painter.text(
-        Pos2::new(origin.x + TIME_X, center_y),
+        Pos2::new(origin.x + width - TIME_RIGHT_OFFSET, center_y),
         Align2::RIGHT_CENTER,
-        i18n::t("window.playlist.footer_time"),
+        view.footer_time.to_owned(),
         mono_font(TypeScale::mono_caption()),
         theme::to_color32(palette.text_muted),
     );
 
-    let play_center = Pos2::new(origin.x + PLAY_X, center_y);
+    let play_center = Pos2::new(origin.x + width - PLAY_RIGHT_OFFSET, center_y);
     painter.circle_filled(
         play_center,
         PLAY_RADIUS,
@@ -2961,7 +3148,6 @@ window.playlist.all = "ВСЕ"
 window.playlist.missing = "нет файла"
 window.playlist.empty = "плейлист пуст"
 window.playlist.empty_hint = "Перетащите файлы или нажмите + ФАЙЛ"
-window.playlist.footer_time = "1:42 / 4:07"
 ```
 
 В `en.toml`:
@@ -2977,13 +3163,16 @@ window.playlist.all = "ALL"
 window.playlist.missing = "no file"
 window.playlist.empty = "playlist is empty"
 window.playlist.empty_hint = "Drop files or press + FILE"
-window.playlist.footer_time = "1:42 / 4:07"
 ```
+
+Ключа `window.playlist.footer_time` в таблицах нет: таймкод футера — это данные
+(позиция и длительность трека), он приходит полем `PlaylistView::footer_time`, а
+не переводится (INV-9).
 
 - [ ] **Шаг 6: запустить тесты**
 
 Запустить: `cargo test --manifest-path Cargo.toml --workspace`
-Ожидание: зелёные, включая `playlist_geometry` (пять тестов).
+Ожидание: зелёные, включая `playlist_geometry` (шесть тестов).
 
 - [ ] **Шаг 7: закоммитить**
 
@@ -3051,10 +3240,14 @@ pub fn equalizer() -> EqView<'static> {
 pub fn playlist() -> PlaylistView<'static> {
     PlaylistView {
         query: "",
+        // Счётчик и таймкод — данные, а не переводимые строки (INV-9):
+        // это числа (счётчик треков, позиция и длительность), их подставляет
+        // вызывающий.
         counter: "128 треков · 8:42:19",
         rows: &ROWS,
         empty: false,
         density: Density::Dense,
+        footer_time: "1:42 / 4:07",
     }
 }
 
@@ -3195,6 +3388,8 @@ git commit -m "feat(app): show static window content with demo data"
 - Create: `ui/tests/snapshots.rs`
 - Create: `ui/tests/snapshots/*.png`
 - Modify: `.github/workflows/ci.yml`
+- Modify: `.gitignore`
+- Modify: `docs/08-quality.md`
 - Modify: `docs/09-roadmap.md`
 
 **Интерфейсы:**
@@ -3308,6 +3503,21 @@ fn player_view(playing: bool) -> PlayerView<'static> {
     }
 }
 
+/// Данные пустого окна проигрывателя: ничего не открыто.
+fn player_view_empty() -> PlayerView<'static> {
+    PlayerView {
+        title: "",
+        subtitle: "",
+        codec: "",
+        position: Duration::ZERO,
+        duration: Duration::ZERO,
+        playing: false,
+        loading: false,
+        volume: 0.68,
+        spectrum: [0.0_f32; 48],
+    }
+}
+
 /// Данные окна эквалайзера.
 fn eq_view(enabled: bool) -> EqView<'static> {
     EqView {
@@ -3388,10 +3598,13 @@ fn playlist_view(empty: bool) -> PlaylistView<'static> {
     ];
     PlaylistView {
         query: "",
+        // Счётчик и таймкод — данные, а не переводимые строки (INV-9):
+        // это числа, их подставляет вызывающий.
         counter: "128 треков · 8:42:19",
         rows: if empty { &[] } else { &ROWS },
         empty,
         density: Density::Dense,
+        footer_time: "1:42 / 4:07",
     }
 }
 
@@ -3465,7 +3678,7 @@ fn windows_match_golden_snapshots() {
             Vec2::new(420.0, 170.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.player.title")).show(ui, palette);
-                gladplayer_ui::widgets::player::draw(ui, palette, &player_view(false));
+                gladplayer_ui::widgets::player::draw(ui, palette, &player_view_empty());
             },
         );
         snapshot(
@@ -3554,9 +3767,9 @@ cargo test --manifest-path Cargo.toml -p gladplayer-ui --features snapshot --tes
 ```
 
 На Windows снимки складываются в `ui/tests/snapshots/local/` (каталог выбирает
-`snapshot_dir()`), эталон CI в `ui/tests/snapshots/` не затрагивается. Каталог `local/`
-добавить в `.gitignore`; коммитить нужно только файлы `ui/tests/snapshots/*.png` —
-ровно двенадцать.
+`snapshot_dir()`), эталон CI в `ui/tests/snapshots/` не затрагивается. В
+`.gitignore` добавить строку `/ui/tests/snapshots/local/`; коммитить нужно только
+файлы `ui/tests/snapshots/*.png` — ровно двенадцать.
 
 Проверка: `Get-ChildItem ui/tests/snapshots -Filter *.png` — двенадцать файлов, имена `player_empty_dark`, `player_playing_dark`, `player_empty_light`, `player_playing_light`, `eq_on_dark`, `eq_off_dark`, `eq_on_light`, `eq_off_light`, `playlist_rows_dark`, `playlist_empty_dark`, `playlist_rows_light`, `playlist_empty_light`.
 
@@ -3620,12 +3833,30 @@ mesa/Vulkan) — переснять эталон через `snapshots-bless` и
 ```markdown
 **M0-5 — статичный макет.** Все элементы из `02-ui-spec.md` отрисованы с фиктивными данными
 (без логики).
-AC: golden-снимки совпадают с `design/mockup_*.png` по геометрии ±1 px.
+AC: golden-снимки зафиксированы (12 шт., CI `ubuntu-latest`); геометрия сверяется с `design/mockup_*.png` тестами координат `ui/tests/{player,eq,playlist}_geometry.rs` (±1 px).
 Статус: закрыто (`feat/m0-5-snapshots`); содержимое окон — в `ui/src/widgets/`,
 фиктивные данные — в `app/src/demo.rs`, геометрия проверяется тестами координат.
 ```
 
-- [ ] **Шаг 8: запустить полный набор проверок**
+- [ ] **Шаг 8: уточнить допуск в `docs/08-quality.md`, §2**
+
+В §2 «Golden-рендер» заменить строку про допуск:
+
+Было:
+
+```markdown
+- Допуск сравнения: 0 пикселей (полное совпадение). Шрифты в CI фиксированы (vendored DejaVu),
+```
+
+Стало:
+
+```markdown
+- Допуск: 0 отличающихся пикселей; цветовой порог — по умолчанию egui_kittest (0.6). Шрифты в CI фиксированы (vendored DejaVu),
+```
+
+Остальной текст пункта не меняется.
+
+- [ ] **Шаг 9: запустить полный набор проверок**
 
 ```bash
 cargo fmt --all --check
@@ -3637,10 +3868,10 @@ cargo deny check
 
 Ожидание: всё зелёное.
 
-- [ ] **Шаг 9: закоммитить**
+- [ ] **Шаг 10: закоммитить**
 
 ```bash
-git add ui/Cargo.toml ui/tests/snapshots.rs ui/tests/snapshots .github/workflows/ci.yml docs/09-roadmap.md .gitignore
+git add ui/Cargo.toml ui/tests/snapshots.rs ui/tests/snapshots .github/workflows/ci.yml docs/08-quality.md docs/09-roadmap.md .gitignore
 git commit -m "test(ui): add golden snapshots and CI job"
 ```
 
@@ -3672,13 +3903,18 @@ git commit -m "test(ui): add golden snapshots and CI job"
 **Проверка на заглушки:** в плане нет «TBD», «TODO» и «по аналогии с задачей N» — каждый
 шаг содержит конкретный код, конкретную команду и ожидаемый результат.
 
-**Проверка согласованности имён:** `mono_caption` / `mono_footnote` / `bold_font` /
-`body_font` / `mono_font` / `TITLE_BAR_H` / `BOLD_FAMILY` / `to_color32_alpha` вводятся
-задачей 2 и используются в задачах 5–8; `Slider` / `Band` / `draw` / `draw_band`
-вводятся задачей 5 и используются в задачах 6–7; `Icon` / `draw` вводятся задачей 4 и
-используются в задачах 6, 8; `PlayerView` / `EqView` / `PlaylistView` / `PlaylistRow`
-вводятся задачами 6–8 и используются задачей 9; `demo::player` / `demo::equalizer` /
-`demo::playlist` вводятся задачей 9 и используются в задаче 10.
+**Проверка согласованности имён:** `mono_caption` / `mono_footnote` / `BOLD_FAMILY` /
+`bold_family` вводятся задачей 2 и используются в задачах 5–8; `to_color32_alpha`
+вводится задачей 5 и используется в задачах 6, 7; `body_font` / `bold_font` /
+`mono_font` / `TITLE_BAR_H` вводятся задачей 6 и используются в задачах 6–8;
+`SPECTRUM_BARS` вводится задачей 6; `draw_tracked` / `text::draw_tracked` вводятся
+задачей 6 (модуль `ui/src/widgets/text.rs`) и используются в задачах 6–8;
+`slider::band_fill` вводится задачей 5 и проверяется её тестом; `Slider` / `Band` /
+`draw` / `draw_band` вводятся задачей 5 и используются в задачах 6–7; `Icon` / `draw`
+вводятся задачей 4 и используются в задачах 6, 8; `PlayerView` / `EqView` /
+`PlaylistView` / `PlaylistRow` вводятся задачами 6–8 и используются задачей 9;
+`demo::player` / `demo::equalizer` / `demo::playlist` вводятся задачей 9 и
+используются задачей 10.
 
 **Известные отклонения от документации, оформленные в задачах:**
 
