@@ -141,13 +141,15 @@ class CV:
             # С трекингом текст рисуется по глифам, поэтому якорь применяем
             # вручную: иначе подписи, выровненные по центру или правому
             # краю, наезжают на соседние элементы.
-            width = sum(self.d.textlength(ch, font=f) for ch in s) / S + tracking * (len(s) - 1)
-            if anchor.startswith("m"):
+            h_anchor = anchor[0]
+            v_anchor = anchor[1] if len(anchor) > 1 else "m"
+            width = sum(self.d.textlength(ch, font=f) for ch in s) / S + tracking * max(0, len(s) - 1)
+            if h_anchor == "m":
                 x -= width / 2
-            elif anchor.startswith("r"):
+            elif h_anchor == "r":
                 x -= width
             for ch in s:
-                self.d.text((x * S, y * S), ch, font=f, fill=fill, anchor="lm")
+                self.d.text((x * S, y * S), ch, font=f, fill=fill, anchor="l" + v_anchor)
                 x += self.d.textlength(ch, font=f) / S + tracking
         else:
             self.d.text((xy[0] * S, xy[1] * S), s, font=f, fill=fill, anchor=anchor)
@@ -341,7 +343,7 @@ def draw_playlist(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ПЛЕЙЛИСТ")
     # search + counter
     cv.rect((x + 12, y + 37, x + 192, y + 61), fill=c["surface_sunken"], r=3)
-    i_search(cv, x + 24, y + 49, 8, c["text_muted"])
+    i_search(cv, x + 24, y + 49, 6, c["text_muted"])
     cv.text((x + 36, y + 49), "Поиск", font("regular", 12), c["text_muted"], "lm")
     cv.text((x + w - 12, y + 49), "128 треков · 8:42:19", font("mono", 11), c["text_muted"], "rm")
 

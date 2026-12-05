@@ -33,18 +33,18 @@
 | P-1 | название трека | `x 12`, центр `y 44`, ширина до 268 | `subheadingSize` 16 bold, `textPrimary` |
 | P-2 | исполнитель · альбом | `x 12`, центр `y 63`, ширина до 268 | `footnoteSize` 12, `textSecondary` |
 | P-3 | бейдж формата | `x 292..408`, `y 36..54`, радиус 3 | фон `surfaceSunken`, `monoCaptionSize` 11, `textMuted` |
-| P-4 | полоса спектра | `x 12..408`, `y 76..102`, радиус 3 | фон `surfaceSunken`, столбики `accent` |
+| P-4 | полоса спектра | `x 12..408`, `y 76..102`, радиус 3 | фон `surfaceSunken`, столбики `accent` (высокие пики — 100 %, низкие — 55 % `accent` на фоне) |
 | P-5 | seek | дорожка `x 12..408`, центр `y 114`, высота 3 | незаполненное `divider`, заполненное `accent`, ползунок — круг r 4.2 `accent` с точкой `surface` |
 | P-6 | время проигрывания | `x 12`, центр `y 126` | `monoFootnoteSize` 12, `textSecondary` |
 | P-7 | длительность | `x 408` (по правому краю), центр `y 126` | `monoFootnoteSize` 12, `textMuted` |
-| P-8 | shuffle | центр `(18, 148)`, иконка 12 | `iconSizeSmall` 12, `textMuted` |
-| P-9 | repeat | центр `(42, 148)` | `iconSizeSmall` 12, `textMuted` |
-| P-10 | prev | центр `(144, 148)`, иконка 16 | `iconSizeMedium` 16, `textSecondary` |
+| P-8 | shuffle | центр `(18, 148)`, иконка 12 | `iconSizeSmall` 12, `textMuted`; активно — `accent` + точка 2 px снизу |
+| P-9 | repeat | центр `(42, 148)` | `iconSizeSmall` 12, `textMuted`; `repeat-all` — `accent`; `repeat-one` — `accent` + «1» в углу |
+| P-10 | prev | центр `(144, 148)`, иконка 16 | `iconSizeMedium` 16, `textSecondary`, hover `textPrimary` |
 | P-11 | play/pause | круг r 14, центр `(178, 148)` | круг r 14, заливка `accent`, глиф `on_accent` |
-| P-12 | pause | центр `(212, 148)` | `iconSizeMedium` 16, `textSecondary` |
-| P-13 | stop | центр `(244, 148)` | `iconSizeMedium` 16, `textSecondary` |
+| P-12 | pause | центр `(212, 148)` | `iconSizeMedium` 16, `textSecondary`; скрыт, пока играет — там же P-11 показывает pause |
+| P-13 | stop | центр `(244, 148)` | `iconSizeMedium` 16, `textSecondary`; disabled, если ничего не загружено |
 | P-14 | next | центр `(276, 148)`, иконка 16 | `iconSizeMedium` 16, `textSecondary` |
-| P-15 | volume | иконка `(306, 148)` 16; дорожка `320..408` | иконка `iconSizeMedium` 16; дорожка `320..408` |
+| P-15 | volume | иконка `(306, 148)` 16; дорожка `320..408` | `iconSizeMedium` 16; дорожка `320..408` — как P-5, заполнение 0.68 по умолчанию |
 
 Замечания:
 
@@ -72,10 +72,10 @@
 
 | ID | Элемент | Геометрия | Токены |
 |---|---|---|---|
-| E-1 | тумблер `ON` | `x 12..52`, `y 31..51`, радиус 3 | `captionSize` 11, вкл: фон `accent`, текст `on_accent` |
-| E-2 | тумблер `AUTO` | `x 58..110` | `captionSize` 11, активное состояние — рамка `accent` + текст `accent` |
+| E-1 | тумблер `ON` | `x 12..52`, `y 31..51`, радиус 3 | `captionUpper` 11, вкл: фон `accent`, текст `on_accent`; выкл: рамка `border`, текст `textMuted` |
+| E-2 | тумблер `AUTO` | `x 58..110` | `captionUpper` 11, как E-1, но активное состояние — рамка `accent` + текст `accent` |
 | E-3 | селектор пресета | `x 118..238`, высота 20 | фон `surfaceSunken`, текст `footnoteSize` 12 `textPrimary`, шеврон справа |
-| E-4 | «СБРОС» | правый край `x 408`, по центру `y 41` | `captionSize` 11, `textMuted` |
+| E-4 | «СБРОС» | правый край `x 408`, по центру `y 41` | `captionUpper` 11, `textMuted`; hover `textPrimary` |
 | E-5 | шкала дБ | `x 14`, `y +20/0/−20 = 70 / 106 / 142` | `monoCaptionSize` 11, `textMuted` |
 | E-6 | сетка | горизонтали на +20/+10/0/−10/−20 | точки 1.4 px, `divider` смешанный с `surface` (35 %) |
 | E-7 | preamp вертикаль | центр `x 64` | как E-8, значение 0 дБ |
@@ -104,13 +104,13 @@
 
 | ID | Элемент | Геометрия | Токены |
 |---|---|---|---|
-| L-1 | поле поиска | `x 12..192`, `y 37..61`, радиус 3 | фон `surfaceSunken`, плейсхолдер `Поиск` `footnoteSize` 12 `textMuted`, иконка-лупа слева |
+| L-1 | поле поиска | `x 12..192`, `y 37..61`, радиус 3 | фон `surfaceSunken`, плейсхолдер `Поиск` `footnoteSize` 12 `textMuted`, иконка `iconSizeSmall` 12 слева |
 | L-2 | счётчик | правый край `x 408`, центр `y 49` | `monoCaptionSize` 11, `textMuted`: `128 треков · 8:42:19` |
-| L-3 | шапка колонок | `y 74` | `captionSize` 11, `textMuted`: `#` / `НАЗВАНИЕ` / `ДЛИТ.` |
+| L-3 | шапка колонок | `y 74` | `captionUpper` 11, `textMuted`: `#` / `НАЗВАНИЕ` / `ДЛИТ.` |
 | L-4 | разделитель шапки | `y 86` | `divider` 1 px |
 | L-5 | строки | с `y 88`, высота 24 (плотно) / 28 (обычно) / 32 (свободно) | см. §4.1 |
 | L-6 | подвал-разделитель | `y = h-36` | `divider` |
-| L-7 | кнопки `+ ФАЙЛ` / `− ФАЙЛ` / `ВСЕ` | `y = h-30 … h-10`, ширины 62/62/44, x 12/80/148 | рамка `border`, r 3, `captionSize` 11, `textSecondary` |
+| L-7 | кнопки `+ ФАЙЛ` / `− ФАЙЛ` / `ВСЕ` | `y = h-30 … h-10`, ширины 62/62/44, x 12/80/148 | рамка `border`, r 3, `captionUpper` 11, `textSecondary` |
 | L-8 | таймкод строки-футера | правый край `x 380`, центр `y = h-20` | `monoCaptionSize` 11, `textMuted` |
 | L-9 | кнопка play | круг r 10, `x 400`, `y = h-20` | заливка `accent`, глиф `on_accent` |
 | L-10 | скроллбар | правый край, ширина 3, без трека, только ползунок | ползунок `border`, hover `textMuted`, мин. длина 24 |
