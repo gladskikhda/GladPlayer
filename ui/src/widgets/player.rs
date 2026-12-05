@@ -185,7 +185,7 @@ fn draw_codec(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2)
         theme::to_color32(palette.surface_sunken),
     );
     let text = if view.codec.is_empty() {
-        i18n::t("window.player.codec_unknown")
+        i18n::t("window.player.placeholder_dash")
     } else {
         view.codec.to_owned()
     };
@@ -264,9 +264,9 @@ fn draw_times(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2)
     );
 
     let duration = if view.loading {
-        "…".to_owned()
+        i18n::t("window.player.loading")
     } else if view.duration.is_zero() {
-        i18n::t("window.player.codec_unknown")
+        i18n::t("window.player.placeholder_dash")
     } else {
         format_time(view.duration)
     };
