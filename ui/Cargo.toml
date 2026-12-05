@@ -19,6 +19,14 @@ toml = "1.2.3"
 [features]
 snapshot = ["egui_kittest/snapshot", "egui_kittest/wgpu"]
 
+# Цель теста объявлена явно: golden-снимки требуют фичи `snapshot`
+# (`egui_kittest/wgpu`), а без неё обычная сборка `cargo test --workspace`
+# упала бы с ошибкой компиляции.
+[[test]]
+name = "snapshots"
+path = "tests/snapshots.rs"
+required-features = ["snapshot"]
+
 [lints]
 workspace = true
 
