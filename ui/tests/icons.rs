@@ -36,8 +36,10 @@ const ICONS: [Icon; 9] = [
 /// Опорный bbox из `design/mockup_dark.png`: смещения от центра глифа, px.
 ///
 /// (иконка, размер глифа, (min_x, min_y, max_x, max_y)).
-/// У `Play` опорного bbox нет: в макете он нарисован поверх акцентного круга.
-const REFERENCE: [(Icon, f32, [f32; 4]); 8] = [
+/// У `Play` глиф нарисован цветом `on_accent` поверх акцентного круга, но
+/// опорный bbox снять можно — цветовой фильтр его отделяет.
+const REFERENCE: [(Icon, f32, [f32; 4]); 9] = [
+    (Icon::Play, theme::icon::MEDIUM, [-3.00, -4.50, 4.50, 4.00]),
     (Icon::Prev, theme::icon::MEDIUM, [-5.00, -4.50, 4.00, 4.00]),
     (Icon::Pause, theme::icon::MEDIUM, [-3.50, -4.50, 3.00, 4.00]),
     (Icon::Stop, theme::icon::MEDIUM, [-4.00, -4.00, 4.00, 4.00]),
@@ -54,6 +56,22 @@ const REFERENCE: [(Icon, f32, [f32; 4]); 8] = [
         [-7.00, -6.00, 6.50, 6.00],
     ),
     (Icon::Search, theme::icon::SMALL, [-4.00, -4.00, 4.50, 4.50]),
+];
+
+/// Ожидаемое число фигур глифа — часть контракта набора.
+///
+/// По одному bbox геометрию не отличить: зеркальная копия петли `Repeat`
+/// даёт тот же габарит. Число фигур ловит и лишний штрих, и пропавший.
+const SHAPES: [(Icon, usize); 9] = [
+    (Icon::Play, 1),    // треугольник
+    (Icon::Pause, 2),   // две полосы
+    (Icon::Stop, 1),    // квадрат
+    (Icon::Prev, 2),    // полоса и треугольник
+    (Icon::Next, 2),    // полоса и треугольник
+    (Icon::Shuffle, 8), // две ломаные по три отрезка и два треугольника
+    (Icon::Repeat, 6),  // две ломаные по два отрезка и два треугольника
+    (Icon::Volume, 9),  // треугольник и дуга из девяти точек (восемь отрезков)
+    (Icon::Search, 2),  // круг и отрезок
 ];
 
 /// Измеренные габариты глифа.
@@ -150,6 +168,24 @@ fn glyph_geometry_matches_mockup() {
             assert!(
                 (got - want).abs() <= TOLERANCE,
                 "{kind:?} @{size}: сторона {side} — измерено {got:.2} px, в макете {want:.2} px"
+            );
+        }
+    }
+}
+
+/// Глиф состоит ровно из ожидаемого числа фигур.
+///
+/// Без этой проверки тест не отличает эталонный глиф от его зеркальной
+/// копии: габариты у них совпадают.
+#[test]
+fn glyph_draws_expected_number_of_shapes() {
+    for (kind, expected) in SHAPES {
+        for size in [theme::icon::SMALL, theme::icon::MEDIUM] {
+            let measured = measure(kind, size);
+            assert_eq!(
+                measured.shapes, expected,
+                "{kind:?} @{size}: фигур {} вместо {expected}",
+                measured.shapes
             );
         }
     }

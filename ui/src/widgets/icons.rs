@@ -7,6 +7,11 @@
 //! Размер глифа — полная высота в px: `theme::icon::SMALL` (12) или
 //! `theme::icon::MEDIUM` (16). Цвет приходит аргументом: палитра — только
 //! через `ui::theme::Palette` (INV-1).
+//!
+//! Оговорка к рисованию: egui 0.32 не умеет круглых наконечников
+//! (`StrokeKind` — только `Inside | Middle | Outside`), а ломаная рисуется
+//! набором отдельных `Shape::LineSegment`, поэтому на изломах стык прямой,
+//! без общего контура.
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
@@ -126,34 +131,34 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
             }
         }
         Icon::Repeat => {
-            for sign in [1.0_f32, -1.0_f32] {
-                let a = center + Vec2::new(-0.75 * s, sign * 0.35 * s);
-                let b = center + Vec2::new(-0.75 * s, -sign * 0.10 * s);
-                let c = center + Vec2::new(-0.20 * s, -sign * 0.50 * s);
-                polyline(painter, color, &[a, b, c]);
-                polygon(
-                    painter,
-                    color,
-                    &[
-                        center + Vec2::new(-0.45 * s, -sign * 0.75 * s),
-                        center + Vec2::new(-0.10 * s, -sign * 0.50 * s),
-                        center + Vec2::new(-0.45 * s, -sign * 0.20 * s),
-                    ],
-                );
-                let a = center + Vec2::new(0.75 * s, -sign * 0.35 * s);
-                let b = center + Vec2::new(0.75 * s, sign * 0.10 * s);
-                let c = center + Vec2::new(0.20 * s, sign * 0.50 * s);
-                polyline(painter, color, &[a, b, c]);
-                polygon(
-                    painter,
-                    color,
-                    &[
-                        center + Vec2::new(0.45 * s, sign * 0.75 * s),
-                        center + Vec2::new(0.10 * s, sign * 0.50 * s),
-                        center + Vec2::new(0.45 * s, sign * 0.20 * s),
-                    ],
-                );
-            }
+            // Одно направление петли — как в эталоне `i_repeat`: левая
+            // ломаная с наконечником вниз, правая — с наконечником вверх.
+            let a = center + Vec2::new(-0.75 * s, 0.35 * s);
+            let b = center + Vec2::new(-0.75 * s, -0.10 * s);
+            let c = center + Vec2::new(-0.20 * s, -0.50 * s);
+            polyline(painter, color, &[a, b, c]);
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.45 * s, -0.75 * s),
+                    center + Vec2::new(-0.10 * s, -0.50 * s),
+                    center + Vec2::new(-0.45 * s, -0.20 * s),
+                ],
+            );
+            let a = center + Vec2::new(0.75 * s, -0.35 * s);
+            let b = center + Vec2::new(0.75 * s, 0.10 * s);
+            let c = center + Vec2::new(0.20 * s, 0.50 * s);
+            polyline(painter, color, &[a, b, c]);
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.45 * s, 0.75 * s),
+                    center + Vec2::new(0.10 * s, 0.50 * s),
+                    center + Vec2::new(0.45 * s, 0.20 * s),
+                ],
+            );
         }
         Icon::Volume => {
             polygon(
@@ -168,12 +173,20 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
                     center + Vec2::new(-0.85 * s, 0.28 * s),
                 ],
             );
-            // Дуги в epaint нет — волна рисуется ломаной из девяти точек.
+            // Дуги в epaint нет — дуга рисуется ломаной из девяти точек.
+            // Эллипс и углы взяты из эталона: центр (cx + 0.125s, cy),
+            // полуоси (0.725s, 0.62s), θ от -55° до +55°.
             let mut wave = Vec::with_capacity(9);
             for step in 0..9 {
                 let t = -55.0 + step as f32 * (110.0 / 8.0);
                 let radians = t.to_radians();
-                wave.push(center + Vec2::new(radians.cos() * 0.85 * s, radians.sin() * 0.62 * s));
+                wave.push(
+                    center
+                        + Vec2::new(
+                            0.125 * s + radians.cos() * 0.725 * s,
+                            radians.sin() * 0.62 * s,
+                        ),
+                );
             }
             polyline(painter, color, &wave);
         }
