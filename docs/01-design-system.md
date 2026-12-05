@@ -144,6 +144,10 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 Радиусы: `radius` 4 — окна и панели; `dialogRadius` 6 — диалоги и меню;
 `controlRadius` 3 — кнопки, поля, бейджи. Ползунки — радиус = половине высоты (капсула).
 
+Толщины обводки: `strokeHairline` 1 — разделители, рамки, точки сетки;
+`strokeGlyph` 1.2 — штрихи иконок и шевронов. Других толщин нет: обводка — часть
+дизайн-системы, а не значение виджета.
+
 ## 5. Размеры контролов
 
 | Токен | px | Применение |
@@ -167,7 +171,7 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 Иконки — векторные, рисуются путями в `ui::widgets::icons`, без внешних SVG-ассетов: набор из
 ~20 глифов (play, pause, stop, prev, next, shuffle, repeat, volume, search, plus, minus,
 close, minimize, maximize, chevron, eq, list, clock, warning, folder). Толщина штриха —
-1.2 px, торцы прямые (круглых наконечников egui 0.32 не поддерживает). Иконки наследуют цвет текста: `textSecondary`
+`strokeGlyph` 1.2 px, торцы прямые (круглых наконечников egui 0.32 не поддерживает). Иконки наследуют цвет текста: `textSecondary`
 в покое, `textPrimary` при наведении, `accent` при активном состоянии.
 
 Эмодзи в интерфейсе запрещены: они рендерятся по-разному на трёх ОС и ломают сетку.
@@ -179,7 +183,7 @@ close, minimize, maximize, chevron, eq, list, clock, warning, folder). Толщ�
 | default | фон `surface`/прозрачный, текст `textSecondary` |
 | hover | фон `cardSurface` (тёмная) / `selected` (светлая), текст `textPrimary`, переход 0 мс |
 | active/pressed | фон `selected`, без смещения и без тени |
-| focus (клавиатура) | рамка 1 px `textPrimary` с отступом 2 px от контрола; **только** при навигации с клавиатуры |
+| focus (клавиатура) | рамка `strokeHairline` 1 px `textPrimary` с отступом 2 px от контрола; **только** при навигации с клавиатуры |
 | disabled | текст `textMuted`, иконка `textMuted`, реакций нет |
 | playing | вертикальная полоска `accent` 2 px слева + номер строки `textPrimary` |
 
