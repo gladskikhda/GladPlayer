@@ -1,0 +1,13 @@
+//! GladPlayer: окна, состояние и раскладка.
+//!
+//! Крейт собирается и как библиотека, и как бинарь: `main.rs` — тонкая
+//! обёртка над запуском eframe, а логика доступна интеграционным тестам
+//! в `app/tests`.
+
+pub mod brand;
+pub mod draw;
+pub mod fonts;
+pub mod layout;
+pub mod state;
+pub mod window;
+pub mod windows;

@@ -330,6 +330,30 @@ pub enum ThemeMode {
     Light,
 }
 
+impl ThemeMode {
+    /// Разбор кода темы из конфигурации: `system` / `dark` / `light`.
+    ///
+    /// Неизвестный код — `None`: вызывающий берёт значение по умолчанию
+    /// (INV-5: политика вне разбора).
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(Self::System),
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+
+    /// Код режима для записи в конфигурацию.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
 /// Тема: режим и палитра.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
@@ -337,6 +361,8 @@ pub struct Theme {
     pub mode: ThemeMode,
     /// Палитра темы.
     pub palette: &'static Palette,
+    /// Тёмная ли разрешённая тема (для `Visuals::dark_mode`).
+    pub dark: bool,
 }
 
 impl Theme {
@@ -350,8 +376,55 @@ impl Theme {
         Self {
             mode,
             palette: if dark { &DARK } else { &LIGHT },
+            dark,
         }
     }
+}
+
+/// Приведение токена цвета к `egui::Color32`.
+pub fn to_color32(color: Rgba) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(color.0, color.1, color.2, color.3)
+}
+
+/// Визуальный стиль egui по теме.
+pub fn visuals(theme: &Theme) -> egui::Visuals {
+    let palette = theme.palette;
+    egui::Visuals {
+        dark_mode: theme.dark,
+        panel_fill: to_color32(palette.surface),
+        window_fill: to_color32(palette.surface),
+        ..Default::default()
+    }
+}
+
+/// Применяет тему к egui-контексту: цвета и шкала текста.
+///
+/// Размеры шрифтов берутся из [`TypeScale`] — литералов в разметке нет (INV-2).
+pub fn apply(ctx: &egui::Context, theme: &Theme) {
+    ctx.set_visuals(visuals(theme));
+
+    let mut style = (*ctx.style()).clone();
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new(TypeScale::caption(), egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(TypeScale::body(), egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(TypeScale::body(), egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new(TypeScale::subheading(), egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::new(TypeScale::body_small(), egui::FontFamily::Monospace),
+    );
+    ctx.set_style(style);
 }
 
 /// Единственная точка приведения к пиксельной сетке.

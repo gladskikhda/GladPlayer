@@ -1,0 +1,290 @@
+//! Три окна приложения: проигрыватель, эквалайзер, плейлист.
+//!
+//! Корневой вьюпорт — проигрыватель; эквалайзер и плейлист — отложенные
+//! вьюпорты egui (`Context::show_viewport_deferred`). Общее состояние —
+//! `SharedState` (INV-5): колбэки вьюпортов требуют `Send + Sync`, а три
+//! окна должны видеть одно состояние.
+//!
+//! Тема и шрифты применяются один раз при старте: контекст egui общий для
+//! всех вьюпортов, стиль в нём тоже один.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Pos2, ViewportBuilder, ViewportId};
+use eframe::{App, CreationContext, NativeOptions};
+
+use gladplayer_store::{Config, WindowConfig};
+use gladplayer_ui::theme;
+
+use crate::brand;
+use crate::draw::{self, draw_window};
+use crate::fonts;
+use crate::layout::{self, WindowKind};
+use crate::state::{AppState, SharedState, lock};
+use crate::windows;
+
+/// Как часто сохраняется геометрия.
+const SAVE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Приложение: корневое окно проигрывателя и дочерние окна.
+#[derive(Debug)]
+pub struct PlayerApp {
+    /// Общее состояние трёх окон.
+    state: SharedState,
+    /// Конфигурация: в неё пишется геометрия.
+    config: Config,
+    /// Путь к файлу конфигурации.
+    config_path: Option<PathBuf>,
+    /// Момент последней записи конфигурации.
+    last_save: Instant,
+    /// Позиция проигрывателя уже проверена на экране.
+    position_checked: bool,
+}
+
+impl PlayerApp {
+    /// Создаёт приложение из конфигурации.
+    pub fn new(cc: &CreationContext<'_>, config: Config, config_path: Option<PathBuf>) -> Self {
+        let mut state = AppState::from_config(&config);
+        state.apply_environment();
+        state.system_dark = draw::system_dark(&cc.egui_ctx);
+
+        let theme = gladplayer_ui::theme::Theme::resolve(state.theme, state.system_dark);
+        draw::apply_theme(&cc.egui_ctx, &theme);
+        cc.egui_ctx.set_fonts(fonts::system_fonts());
+
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            config,
+            config_path,
+            last_save: Instant::now(),
+            position_checked: false,
+        }
+    }
+
+    /// Объявить видимые дочерние окна.
+    ///
+    /// Скрытое окно не объявляется — egui закрывает его в конце прохода.
+    /// Объявлять нужно каждый проход, иначе egui сочтёт вьюпорт неиспользованным.
+    fn declare_children(&mut self, ctx: &egui::Context) {
+        let (show_eq, show_playlist, geometry) = {
+            let state = lock(&self.state);
+            (state.show_eq, state.show_playlist, state.geometry)
+        };
+        let area = draw::monitor_area(ctx);
+        let positions = layout::positions(&geometry, area);
+
+        for spec in [windows::EQUALIZER, windows::PLAYLIST] {
+            let visible = match spec.kind {
+                WindowKind::Equalizer => show_eq,
+                WindowKind::Playlist => show_playlist,
+                WindowKind::Player => true,
+            };
+            if !visible {
+                continue;
+            }
+            let position = positions
+                .iter()
+                .find(|(kind, _)| *kind == spec.kind)
+                .map(|(_, position)| *position)
+                .unwrap_or(Pos2::ZERO);
+            let mut builder = ViewportBuilder::default()
+                .with_title(gladplayer_ui::i18n::t(spec.title_key))
+                .with_inner_size(layout::window_size(spec.kind, &geometry))
+                .with_decorations(false)
+                .with_resizable(spec.resizable)
+                .with_position(position);
+            if let Some(minimum) = spec.minimum {
+                builder = builder.with_min_inner_size(minimum);
+            }
+            let state = Arc::clone(&self.state);
+            ctx.show_viewport_deferred(spec.viewport_id(), builder, move |ctx, _class| {
+                draw_window(ctx, spec, &state);
+                track_geometry(ctx, spec.kind, &state);
+            });
+        }
+    }
+
+    /// Поставить проигрыватель на место.
+    ///
+    /// Если сохранённой позиции нет или она осталась на отключённом
+    /// мониторе, окно встаёт в дефолтный стек. Проверка одна: дальше окно
+    /// живёт так, как пользователь его поставил.
+    fn ensure_on_screen(&mut self, ctx: &egui::Context) {
+        if self.position_checked {
+            return;
+        }
+        self.position_checked = true;
+        // Размер монитора неизвестен — позицию не проверяем и не меняем.
+        if ctx.input(|input| input.viewport().monitor_size.is_none()) {
+            return;
+        }
+        let area = draw::monitor_area(ctx);
+        let saved = lock(&self.state).geometry.player;
+        if saved.is_some() {
+            let Some(outer) = ctx.input(|input| input.viewport().outer_rect) else {
+                return;
+            };
+            if area.contains(outer.min) {
+                return;
+            }
+        }
+        if let Some((_, position)) = layout::stack_layout(area).first() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(*position));
+        }
+    }
+
+    /// Сохранить конфигурацию, если она изменилась и прошло достаточно времени.
+    ///
+    /// Если время ещё не пришло, планируем перерисовку: без неё приложение
+    /// перестанет обновляться и запись не случится.
+    fn save_if_needed(&mut self, ctx: &egui::Context) {
+        if !is_dirty(&self.state) {
+            return;
+        }
+        let elapsed = self.last_save.elapsed();
+        if elapsed < SAVE_INTERVAL {
+            ctx.request_repaint_after(SAVE_INTERVAL - elapsed);
+            return;
+        }
+        take_dirty(&self.state);
+        self.write_config();
+        self.last_save = Instant::now();
+    }
+
+    /// Перенести состояние в конфигурацию и записать её на диск.
+    fn write_config(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let (geometry, show_eq, show_playlist) = {
+            let state = lock(&self.state);
+            (state.geometry, state.show_eq, state.show_playlist)
+        };
+        self.config.ui.show_eq = show_eq;
+        self.config.ui.show_playlist = show_playlist;
+        self.config.windows.player = window_config(geometry.player, None, None);
+        self.config.windows.equalizer = window_config(geometry.equalizer, None, None);
+        self.config.windows.playlist = window_config(
+            geometry.playlist,
+            geometry.playlist_size.map(|size| size.x),
+            geometry.playlist_size.map(|size| size.y),
+        );
+        if let Err(error) = self.config.save(&path) {
+            tracing::warn!(%error, "не удалось сохранить конфигурацию");
+        }
+    }
+}
+
+impl App for PlayerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.declare_children(ctx);
+        draw_window(ctx, windows::PLAYER, &self.state);
+        self.ensure_on_screen(ctx);
+        track_geometry(ctx, WindowKind::Player, &self.state);
+        self.save_if_needed(ctx);
+    }
+}
+
+impl Drop for PlayerApp {
+    fn drop(&mut self) {
+        // Последняя запись геометрии при выходе из приложения.
+        if take_dirty(&self.state) {
+            self.write_config();
+        }
+    }
+}
+
+/// Запомнить положение окна, если оно изменилось.
+fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
+    let (position, size) = ctx.input(|input| {
+        let viewport = input.viewport();
+        (
+            viewport.outer_rect.map(|rect| rect.min),
+            viewport.inner_rect.map(|rect| rect.size()),
+        )
+    });
+    let Some(position) = position else {
+        return;
+    };
+    let changed = {
+        let mut state = lock(state);
+        let changed = {
+            let geometry = &mut state.geometry;
+            match kind {
+                WindowKind::Player => set_position(&mut geometry.player, position),
+                WindowKind::Equalizer => set_position(&mut geometry.equalizer, position),
+                WindowKind::Playlist => {
+                    let moved = set_position(&mut geometry.playlist, position);
+                    let resized = match (geometry.playlist_size, size) {
+                        (Some(current), Some(size)) => current != size,
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
+                    if resized {
+                        geometry.playlist_size = size;
+                    }
+                    moved || resized
+                }
+            }
+        };
+        if changed {
+            state.dirty = true;
+        }
+        changed
+    };
+    if changed {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
+/// Запомнить позицию окна; `true`, если она изменилась.
+fn set_position(slot: &mut Option<Pos2>, position: Pos2) -> bool {
+    if *slot == Some(position) {
+        return false;
+    }
+    *slot = Some(position);
+    true
+}
+
+/// Забрать признак несохранённого состояния.
+fn take_dirty(state: &SharedState) -> bool {
+    let mut state = lock(state);
+    let dirty = state.dirty;
+    state.dirty = false;
+    dirty
+}
+
+/// Есть ли несохранённые изменения состояния.
+fn is_dirty(state: &SharedState) -> bool {
+    lock(state).dirty
+}
+
+/// Конфигурация окна из сохранённой геометрии.
+fn window_config(position: Option<Pos2>, width: Option<f32>, height: Option<f32>) -> WindowConfig {
+    WindowConfig {
+        x: position.map(|position| position.x),
+        y: position.map(|position| position.y),
+        w: width,
+        h: height,
+    }
+}
+
+/// Параметры нативного окна: без декора, фиксированный размер.
+///
+/// Сохранённая позиция подставляется сразу: конфиг читается до `run_native`.
+pub fn native_options(player: WindowConfig) -> NativeOptions {
+    let mut viewport = ViewportBuilder::default()
+        .with_title(brand::APP_NAME)
+        .with_inner_size([theme::size::PLAYER_W, theme::size::PLAYER_H])
+        .with_decorations(false)
+        .with_resizable(false);
+    if let (Some(x), Some(y)) = (player.x, player.y) {
+        viewport = viewport.with_position(Pos2::new(x, y));
+    }
+    NativeOptions {
+        viewport,
+        ..Default::default()
+    }
+}

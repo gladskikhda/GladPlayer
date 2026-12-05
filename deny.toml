@@ -29,6 +29,9 @@ allow = [
     # OFL-1.1 и Ubuntu-font-1.0: шрифты egui (epaint_default_fonts).
     "OFL-1.1",
     "Ubuntu-font-1.0",
+    # MPL-2.0: option-ext (dirs-sys → directories) — слой конфигурации.
+    # Копилефт на уровне файла, совместим с GPL-3.0-or-later — ADR-0009.
+    "MPL-2.0",
 ]
 confidence-threshold = 0.9
 exceptions = []

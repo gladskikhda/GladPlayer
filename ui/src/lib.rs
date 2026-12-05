@@ -3,7 +3,9 @@
 //! Крейт — единственный, кто знает про `egui`: остальные слои работают
 //! с абстракциями отсюда (см. `docs/03-architecture.md`, §1).
 
+pub mod i18n;
 pub mod theme;
+pub mod widgets;
 
 /// Плотность строк списка: `dense` / `cozy` / `comfortable`.
 ///
@@ -18,4 +20,28 @@ pub enum Density {
     Cozy,
     /// Свободный список: 32 px на строку.
     Comfortable,
+}
+
+impl Density {
+    /// Разбор кода плотности из конфигурации:
+    /// `dense` / `cozy` / `comfortable`.
+    ///
+    /// Неизвестный код — `None`: вызывающий берёт значение по умолчанию.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "dense" => Some(Self::Dense),
+            "cozy" => Some(Self::Cozy),
+            "comfortable" => Some(Self::Comfortable),
+            _ => None,
+        }
+    }
+
+    /// Код плотности для записи в конфигурацию.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Cozy => "cozy",
+            Self::Comfortable => "comfortable",
+        }
+    }
 }
