@@ -391,7 +391,10 @@ $archive.Dispose()
 В `frame()` заменить строку заголовка:
 
 ```python
-    cv.text((x + 30, y + 15), title, font("bold", 11), c["text_muted"], "lm", tracking=0.6)
+    # Титул окна рисуется обычным начертанием — так же, как в рамке
+    # приложения (ui/src/widgets/frame.rs); полужирным идут подписи
+    # колонок, кнопок и название трека.
+    cv.text((x + 30, y + 15), title, font("regular", 11), c["text_muted"], "lm", tracking=0.6)
 ```
 
 В `draw_player()`:
