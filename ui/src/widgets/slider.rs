@@ -109,7 +109,7 @@ pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
     );
     painter.rect_filled(
         knob,
-        CornerRadius::same(2),
+        CornerRadius::same(theme::radius::SMALL as u8),
         theme::to_color32(palette.accent),
     );
 }

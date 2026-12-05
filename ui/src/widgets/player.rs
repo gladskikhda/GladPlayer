@@ -58,7 +58,7 @@ pub const SPECTRUM_BASELINE: f32 = theme::radius::CONTROL;
 /// Максимальная высота столбика, px.
 pub const SPECTRUM_MAX_H: f32 = 15.0;
 /// Радиус столбика спектра, px.
-pub const SPECTRUM_BAR_RADIUS: u8 = 1;
+pub const SPECTRUM_BAR_RADIUS: u8 = theme::radius::TINY as u8;
 /// Seek: левая граница.
 pub const SEEK_LEFT: f32 = 12.0;
 /// Seek: правая граница.
