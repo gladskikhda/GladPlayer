@@ -36,6 +36,7 @@ window.eq.freq.9 = "14K"
 window.eq.freq.10 = "16K"
 
 window.playlist.search = "Поиск"
+window.playlist.tracks = "треков"
 window.playlist.column.number = "#"
 window.playlist.column.title = "НАЗВАНИЕ"
 window.playlist.column.duration = "ДЛИТ."

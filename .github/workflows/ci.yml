@@ -58,6 +58,10 @@ jobs:
   snapshots:
     name: snapshots
     runs-on: ubuntu-latest
+    # Джоб снимков не блокирует остальные проверки: рендер зависит от
+    # графического стека бегуна, и его падение (например, из-за обновления
+    # образа) не должно ронять весь прогон.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

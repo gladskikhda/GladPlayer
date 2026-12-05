@@ -56,7 +56,11 @@ fn draw_content(ui: &mut egui::Ui, palette: &theme::Palette, spec: WindowSpec) {
     match spec.kind {
         WindowKind::Player => player::draw(ui, palette, &demo::player()),
         WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
-        WindowKind::Playlist => playlist::draw(ui, palette, &demo::playlist()),
+        WindowKind::Playlist => {
+            // Счётчик собирается здесь: слово «треков» переводимо (INV-9).
+            let counter = demo::playlist_counter();
+            playlist::draw(ui, palette, &demo::playlist(&counter));
+        }
     }
 }
 

@@ -10,7 +10,7 @@
 //! поэтому вне Linux он складывается в отдельный каталог (`snapshot_dir`) и
 //! эталон CI не затирает. Точную гарантию геометрии дают тесты координат.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use egui::{FontData, Vec2};
@@ -137,13 +137,20 @@ static ROWS: LazyLock<Vec<PlaylistRow>> = LazyLock::new(|| {
     .collect()
 });
 
+/// Счётчик плейлиста — как в приложении: числа и слово «треков» из i18n
+/// (INV-9: слово переводимо, числа — данные).
+fn counter() -> &'static str {
+    static COUNTER: OnceLock<String> = OnceLock::new();
+    COUNTER
+        .get_or_init(|| format!("128 {} · 8:42:19", i18n::t("window.playlist.tracks")))
+        .as_str()
+}
+
 /// Данные окна плейлиста.
 fn playlist_view(empty: bool) -> PlaylistView<'static> {
     PlaylistView {
         query: "",
-        // Счётчик и таймкод — данные, а не переводимые строки (INV-9):
-        // это числа, их подставляет вызывающий.
-        counter: "128 треков · 8:42:19",
+        counter: counter(),
         rows: if empty { &[] } else { &ROWS[..] },
         empty,
         density: Density::Dense,

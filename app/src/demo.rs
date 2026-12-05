@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use gladplayer_ui::Density;
+use gladplayer_ui::i18n;
 use gladplayer_ui::widgets::eq::{BAND_COUNT, EqView};
 use gladplayer_ui::widgets::player::{PlayerView, SPECTRUM_BARS};
 use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
@@ -48,13 +49,13 @@ pub fn equalizer() -> EqView<'static> {
 }
 
 /// Данные окна плейлиста.
-pub fn playlist() -> PlaylistView<'static> {
+///
+/// Счётчик приходит извне: слово «треков» переводимо, поэтому его собирает
+/// вызывающий (INV-9), а виджет получает готовую строку.
+pub fn playlist(counter: &str) -> PlaylistView<'_> {
     PlaylistView {
         query: "",
-        // Счётчик и таймкод — данные, а не переводимые строки (INV-9):
-        // это числа (счётчик треков, позиция и длительность), их подставляет
-        // вызывающий.
-        counter: "128 треков · 8:42:19",
+        counter,
         rows: ROWS.as_slice(),
         empty: false,
         // Плотность `Dense`: в макете строки идут через 24 px
@@ -62,6 +63,14 @@ pub fn playlist() -> PlaylistView<'static> {
         density: Density::Dense,
         footer_time: "1:42 / 4:07",
     }
+}
+
+/// Счётчик плейлиста: «128 треков · 8:42:19».
+///
+/// Числа — данные, слово — из i18n (INV-9): в английской локали счётчик
+/// остаётся осмысленным.
+pub fn playlist_counter() -> String {
+    format!("128 {} · 8:42:19", i18n::t("window.playlist.tracks"))
 }
 
 /// Спектр: значения из макета — две синусоиды с долями 0,55 и 0,45 и

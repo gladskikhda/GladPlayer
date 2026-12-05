@@ -31,7 +31,7 @@ pub const FOOTER_RESERVE: f32 = 36.0;
 pub const ROW_OVERSCAN: usize = 2;
 
 /// Внутренний отступ фона выделенной строки, px.
-const ROW_INSET: f32 = 2.0;
+const ROW_INSET: f32 = theme::space::TINY;
 /// Половина высоты метки играющего трека, px (высота 14, §4.1).
 const MARKER_HALF_H: f32 = 7.0;
 /// Смещение подсказки пустого состояния от центра области, px.
