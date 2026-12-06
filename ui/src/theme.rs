@@ -404,6 +404,20 @@ pub fn to_color32(color: Rgba) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.0, color.1, color.2, color.3)
 }
 
+/// Цвет токена с заданной прозрачностью.
+///
+/// Нужен для приглушённых заливок: полоса EQ заполнена `accent` на 55 %
+/// поверх `surface` (docs/02-ui-spec.md, §3, E-8).
+///
+/// **Ловушка.** `alpha` — это доля САМОГО цвета, а не доля фона: `0.55`
+/// означает «55 % `accent` поверх фона», а не «45 % `accent` поверх фона».
+/// Именно из-за этого в задачах 6 и 7 путались значения (`0.45` вместо
+/// `0.55`) — сверяться надо со спецификацией, а не с ощущением.
+pub fn to_color32_alpha(color: Rgba, alpha: f32) -> egui::Color32 {
+    let alpha = (f32::from(color.3) * alpha.clamp(0.0, 1.0)).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(color.0, color.1, color.2, alpha)
+}
+
 /// Визуальный стиль egui по теме.
 pub fn visuals(theme: &Theme) -> egui::Visuals {
     let palette = theme.palette;
