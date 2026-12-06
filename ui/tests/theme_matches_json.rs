@@ -234,6 +234,21 @@ fn stroke_widths_match_tokens_json() {
             "толщина обводки {name} разошлась с design/tokens.json"
         );
     }
+
+    // Обратная проверка: ключ в `stroke` без токена в коде — расхождение.
+    let object = widths
+        .as_object()
+        .unwrap_or_else(|| panic!("в tokens.json есть раздел stroke"));
+    let mut extra: Vec<&str> = object
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !cases.iter().any(|(case, _)| case == name))
+        .collect();
+    extra.sort_unstable();
+    assert!(
+        extra.is_empty(),
+        "в stroke есть ключи без токена в ui::theme::stroke: {extra:?}"
+    );
 }
 
 #[test]
@@ -257,5 +272,26 @@ fn radius_scale_matches_tokens_json() {
             value, expected as f32,
             "радиус {name} разошёлся с design/tokens.json"
         );
+        // В коде радиус идёт в `CornerRadius::same(... as u8)`, а приведение
+        // усекает: дробное значение в шкале молча разошлось бы с рендером.
+        assert_eq!(
+            value as u8 as f32, value,
+            "радиус {name} не целый — приведение `as u8` усечёт его"
+        );
     }
+
+    // Обратная проверка: ключ в `radius` без шага шкалы в коде — расхождение.
+    let object = radii
+        .as_object()
+        .unwrap_or_else(|| panic!("в tokens.json есть раздел radius"));
+    let mut extra: Vec<&str> = object
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !cases.iter().any(|(case, _)| case == name))
+        .collect();
+    extra.sort_unstable();
+    assert!(
+        extra.is_empty(),
+        "в radius есть ключи без шага шкалы в ui::theme::radius: {extra:?}"
+    );
 }
