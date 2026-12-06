@@ -15,6 +15,9 @@
 .DS_Store
 Thumbs.db
 
+# Python (генератор макетов design/make_mockup.py)
+__pycache__/
+
 # Локальные golden-снимки (снимаются вне Linux, в репозиторий не попадают)
 /ui/tests/snapshots/local/
 
