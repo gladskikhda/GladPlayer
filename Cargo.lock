@@ -1397,6 +1397,7 @@ dependencies = [
  "crossbeam-channel",
  "gladplayer-store",
  "rtrb",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
