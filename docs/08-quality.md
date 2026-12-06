@@ -16,8 +16,12 @@
 ## 2. Golden-рендер
 
 - Эталонные PNG лежат в `ui/tests/snapshots/`, генерируются командой
-  `cargo test -p ui -- --features snapshot --bless`.
-- Допуск сравнения: 0 пикселей (полное совпадение). Шрифты в CI фиксированы (vendored DejaVu),
+  `cargo test -p gladplayer-ui --features snapshot --test snapshots -- --ignored`
+  (переснять эталоны — с переменной окружения `UPDATE_SNAPSHOTS=1`).
+- Эталон снимается и сравнивается в одном окружении — `ubuntu-latest`: растеризация
+  Direct3D, Vulkan и Metal расходится, а допуск нулевой. Локальный прогон вне Linux
+  складывает снимки в `ui/tests/snapshots/local/` и не трогает эталон.
+- Допуск: 0 отличающихся пикселей; цветовой порог — по умолчанию egui_kittest (0.6). Шрифты в CI фиксированы (vendored DejaVu),
   поэтому рендер детерминирован. На машинах разработчиков тест может отличаться — помечается
   `#[ignore]` и запускается только в CI-джобе `snapshots`.
 - Обязательные состояния: player empty / playing; eq on / off; playlist 8 строк / пусто;

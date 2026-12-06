@@ -13,6 +13,20 @@ egui = "0.32.3"
 gladplayer-library = { workspace = true }
 toml = "1.2.3"
 
+# Golden-снимки интерфейса (бюджет docs/08-quality.md, §2) — фича выключена
+# по умолчанию: обычная сборка и `cargo test --workspace` не тянут wgpu/naga.
+# Включается только в задаче снимков: `cargo test -p gladplayer-ui --features snapshot`.
+[features]
+snapshot = ["egui_kittest/snapshot", "egui_kittest/wgpu"]
+
+# Цель теста объявлена явно: golden-снимки требуют фичи `snapshot`
+# (`egui_kittest/wgpu`), а без неё обычная сборка `cargo test --workspace`
+# упала бы с ошибкой компиляции.
+[[test]]
+name = "snapshots"
+path = "tests/snapshots.rs"
+required-features = ["snapshot"]
+
 [lints]
 workspace = true
 

@@ -4,11 +4,10 @@
 //! (ADR-0005), поэтому титул рисуется здесь и одновременно служит зоной
 //! перетаскивания окна.
 
-use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
-};
+use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::theme::{self, Palette, TypeScale};
+use crate::widgets::text;
 
 /// Высота титульной полосы окна.
 pub const TITLE_HEIGHT: f32 = 29.0;
@@ -109,7 +108,7 @@ impl WindowFrame {
         painter.hline(
             egui::emath::Rangef::new(title_rect.left(), title_rect.right()),
             title_rect.max.y,
-            Stroke::new(1.0_f32, theme::to_color32(palette.divider)),
+            Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
         );
 
         self.draw_grip(ui, palette, title_rect);
@@ -149,16 +148,16 @@ impl WindowFrame {
         }
     }
 
-    /// Заголовок окна: `captionUpper`, трекинг 1 px.
+    /// Заголовок окна: `captionUpper`, трекинг 0,6 px.
     fn draw_title(&self, ui: &egui::Ui, palette: &Palette, title_rect: Rect) {
-        text_tracked(
+        text::draw_tracked(
             ui,
-            TITLE_LEFT,
-            title_rect.center().y,
+            Pos2::new(TITLE_LEFT, title_rect.center().y),
+            Align2::LEFT_CENTER,
             &self.title.to_uppercase(),
-            TypeScale::caption(),
+            theme::body_font(TypeScale::caption()),
             theme::to_color32(palette.text_muted),
-            theme::TITLE_TRACKING,
+            theme::CAPTION_TRACKING,
         );
     }
 
@@ -206,7 +205,7 @@ impl WindowFrame {
             ui.painter().rect_stroke(
                 maximize,
                 CornerRadius::ZERO,
-                Stroke::new(1.0_f32, color),
+                Stroke::new(theme::stroke::HAIRLINE, color),
                 StrokeKind::Inside,
             );
             maximize_response = Some(response);
@@ -220,11 +219,11 @@ impl WindowFrame {
         };
         ui.painter().line_segment(
             [close.left_top(), close.right_bottom()],
-            Stroke::new(1.0_f32, color),
+            Stroke::new(theme::stroke::HAIRLINE, color),
         );
         ui.painter().line_segment(
             [close.right_top(), close.left_bottom()],
-            Stroke::new(1.0_f32, color),
+            Stroke::new(theme::stroke::HAIRLINE, color),
         );
 
         if close_response.clicked() {
@@ -248,36 +247,4 @@ impl WindowFrame {
 /// Уникальный идентификатор виджета внутри окна.
 fn id_salt(ui: &egui::Ui, name: &str) -> egui::Id {
     ui.id().with(name)
-}
-
-/// Текст с дополнительным трекингом: egui не умеет межбуквенный интервал,
-/// поэтому глифы ставятся вручную.
-fn text_tracked(
-    ui: &egui::Ui,
-    x: f32,
-    center_y: f32,
-    text: &str,
-    size: f32,
-    color: Color32,
-    tracking: f32,
-) {
-    let font = FontId::new(size, FontFamily::Proportional);
-    let mut widths = Vec::with_capacity(text.chars().count());
-    ui.ctx().fonts(|fonts| {
-        for ch in text.chars() {
-            widths.push(fonts.glyph_width(&font, ch));
-        }
-    });
-
-    let mut cursor = x;
-    for (ch, width) in text.chars().zip(widths) {
-        ui.painter().text(
-            Pos2::new(cursor, center_y),
-            Align2::LEFT_CENTER,
-            ch.to_string(),
-            font.clone(),
-            color,
-        );
-        cursor += width + tracking;
-    }
 }
