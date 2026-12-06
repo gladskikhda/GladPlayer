@@ -24,7 +24,7 @@ slate/
         │  winit event loop + egui update/draw        │
         │  владеет AppState, отдаёт команды в audio   │
         └───────┬───────────────────────▲─────────────┘
-                │ Command (SPSC, bounded)│ Event (SPSC, bounded)
+                │ Command (crossbeam, 64)│ Event (crossbeam, 256)
                 ▼                        │
         ┌──────────── decoder thread ────┴─────────────┐
         │  symphonia → f32 → resample → ring buffer    │
