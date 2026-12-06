@@ -273,8 +273,16 @@ impl TypeScale {
     pub fn caption() -> f32 {
         px(11.0)
     }
+    /// Моноширинная подпись: таймкоды, номера строк, счётчики, частоты.
+    pub fn mono_caption() -> f32 {
+        px(11.0)
+    }
     /// Подзаголовки, подсказки, бейдж «нет файла».
     pub fn footnote() -> f32 {
+        px(12.0)
+    }
+    /// Моноширинный таймкод проигрывателя — на шаг крупнее подписи.
+    pub fn mono_footnote() -> f32 {
         px(12.0)
     }
     /// Строки плейлиста, вторичный текст.
@@ -305,8 +313,18 @@ impl TypeScale {
 
 /// Трекинг подписей колонок, px.
 pub const CAPTION_TRACKING: f32 = 0.6;
-/// Трекинг титулов окон, px.
-pub const TITLE_TRACKING: f32 = 1.0;
+
+/// Имя полужирного семейства в таблице egui.
+pub const BOLD_FAMILY: &str = "system-bold";
+
+/// Полужирное семейство: используется для титулов и заглавных подписей.
+///
+/// Семейство `system-bold` регистрируется всегда: под этим именем лежит
+/// полужирный шрифт, а если его нет в системе — обычный системный или
+/// встроенный шрифт egui. Текст остаётся видимым в любом случае.
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name(BOLD_FAMILY.into())
+}
 
 /// Моноширинный шрифт платформы.
 pub fn mono_family() -> &'static str {
@@ -422,7 +440,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     );
     style.text_styles.insert(
         egui::TextStyle::Monospace,
-        egui::FontId::new(TypeScale::body_small(), egui::FontFamily::Monospace),
+        egui::FontId::new(TypeScale::mono_caption(), egui::FontFamily::Monospace),
     );
     ctx.set_style(style);
 }
