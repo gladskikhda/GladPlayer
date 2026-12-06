@@ -4,6 +4,9 @@
 акцент). Изменять значения можно только через ADR. Ниже — как эти токены **применяются**
 в плеере; исходный набор был написан для другого приложения, и часть ролей переопределена.
 
+Шкала типографики дополнена двумя моно-шагами (`monoCaptionSize` 11, `monoFootnoteSize` 12) —
+см. ADR-0011.
+
 ## 1. Почему палитра нейтральная, а не «винампавская»
 
 Референс — скевоморфный Winamp 2.x: фаски, градиенты, объёмные кнопки, спрайтовые скины.
@@ -88,8 +91,10 @@
 
 | Токен | px | Где в плеере |
 |---|---|---|
-| `captionSize` | 11 | подписи колонок, формат файла, частоты EQ, счётчик треков |
-| `footnoteSize` | 12 | подзаголовки, подсказки, бейдж «нет файла» |
+| `captionSize` | 11 | подписи, `captionUpper` — титулы окон и шапки колонок |
+| `monoCaptionSize` | 11 | бейдж формата, счётчик, номера и длительности строк, частота, шкала дБ |
+| `footnoteSize` | 12 | исполнитель, плейсхолдер поиска, пресет EQ, «нет файла» |
+| `monoFootnoteSize` | 12 | таймкод проигрывателя |
 | `bodySmallSize` | 13 | строки плейлиста, вторичный текст |
 | `bodySize` | 14 | кнопки, поля, меню, тело текста |
 | `subheadingSize` | 16 | название трека в проигрывателе (полужирное) |
@@ -97,13 +102,24 @@
 | `headingSize2` | 20 | — (резерв) |
 | `headingSize1` | 24 | — (резерв) |
 
+Имена шагов в этом документе — `captionSize`, `monoCaptionSize`, `footnoteSize`,
+`monoFootnoteSize`, `bodySmallSize`, `bodySize`, `subheadingSize`, `headingSize3`,
+`headingSize2`, `headingSize1` (и `iconSizeSmall` / `iconSizeMedium` в §6); в
+`design/tokens.json` — те же без суффикса `Size`: `caption`, `monoCaption`, `footnote`,
+`monoFootnote`, `bodySmall`, `body`, `subheading`, `heading3`, `heading2`, `heading1`
+(и `icon.small` / `icon.medium`); в коде — `ui::theme::TypeScale::{caption, mono_caption,
+footnote, mono_footnote, body_small, body, subheading, heading3, heading2, heading1}`
+и `ui::theme::icon::{SMALL, MEDIUM, LARGE, INDICATOR}`.
+
 Правила:
 
 - `captionUpper` (11 px, `ALL UPPERCASE`, трекинг 0.6 px) — только для **титулов окон** и
-  **шапок колонок**. Трекинг не увеличивать: на 11 px всё выше 1.0 px рассыпается.
+  **шапок колонок**. Полужирное начертание. Трекинг не увеличивать: на 11 px всё выше
+  1.0 px рассыпается.
 - Моноширинный (`monoFamily`: Menlo / Consolas / DejaVu Sans Mono) — всё, что меняется
   во времени и должно не дёргаться: таймкоды, номера треков, кГц, счётчики, версии.
   Правило: **если значение обновляется чаще раза в секунду — оно моно**.
+  Размеры моно — те же шаги шкалы: `monoCaptionSize` 11 px и `monoFootnoteSize` 12 px.
 - Числа в UI — табличные, выравнивание по правому краю, кроме номеров строк (по центру).
 - Максимум две начертания в одном окне: regular и bold. Курсива нет.
 
