@@ -5,6 +5,7 @@
 //! в `app/tests`.
 
 pub mod brand;
+pub mod demo;
 pub mod draw;
 pub mod fonts;
 pub mod layout;

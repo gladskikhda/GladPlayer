@@ -8,7 +8,9 @@ use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{FrameAction, WindowFrame};
+use gladplayer_ui::widgets::{eq, player, playlist};
 
+use crate::demo;
 use crate::layout::{self, WindowKind};
 use crate::state::{SharedState, WindowBox, lock};
 use crate::windows::{self, WindowOutcome, WindowSpec};
@@ -39,10 +41,23 @@ pub fn draw_window(ctx: &egui::Context, spec: WindowSpec, state: &SharedState) {
                 .with_maximize(spec.kind == WindowKind::Playlist)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
+            draw_content(ui, palette, spec);
             if spec.resizable {
                 resize_handles(ui, ctx, spec);
             }
         });
+}
+
+/// Содержимое окна: в M0-5 это фиктивные данные (`crate::demo`).
+///
+/// Что показывать, решает вызывающий (INV-5): виджет содержимого только
+/// рисует переданные данные.
+fn draw_content(ui: &mut egui::Ui, palette: &theme::Palette, spec: WindowSpec) {
+    match spec.kind {
+        WindowKind::Player => player::draw(ui, palette, &demo::player()),
+        WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
+        WindowKind::Playlist => playlist::draw(ui, palette, &demo::playlist()),
+    }
 }
 
 /// Применить действие кнопок окна: политику решает крейт `app` (INV-5).
