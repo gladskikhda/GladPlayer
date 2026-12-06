@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use gladplayer_ui::Density;
-use gladplayer_ui::theme::{CAPTION_TRACKING, DARK, LIGHT, Palette, Rgba, TypeScale, size, stroke};
+use gladplayer_ui::theme::{
+    CAPTION_TRACKING, DARK, LIGHT, Palette, Rgba, TypeScale, radius, size, stroke,
+};
 
 /// Ключи раздела `type`, которые не являются размером шрифта: масштабы,
 /// трекинг и имя моноширинного семейства.
@@ -230,6 +232,30 @@ fn stroke_widths_match_tokens_json() {
         assert_eq!(
             value, expected as f32,
             "толщина обводки {name} разошлась с design/tokens.json"
+        );
+    }
+}
+
+#[test]
+fn radius_scale_matches_tokens_json() {
+    let json = tokens();
+    let radii = &json["radius"];
+
+    let cases = [
+        ("tiny", radius::TINY),
+        ("small", radius::SMALL),
+        ("control", radius::CONTROL),
+        ("panel", radius::PANEL),
+        ("dialog", radius::DIALOG),
+    ];
+
+    for (name, value) in cases {
+        let expected = radii[name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("в radius есть ключ {name}"));
+        assert_eq!(
+            value, expected as f32,
+            "радиус {name} разошёлся с design/tokens.json"
         );
     }
 }
