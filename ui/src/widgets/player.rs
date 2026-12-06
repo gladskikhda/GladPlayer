@@ -356,9 +356,14 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
         theme::to_color32(palette.text_muted),
     );
 
+    // Дорожка громкости (P-15) — на линии транспорта, как и остальные
+    // элементы строки. Здесь координата содержимого, а не окна: `origin`
+    // уже содержит смещение титульной полосы, поэтому абсолютная координата
+    // окна (`y`) прибавлялась бы второй раз и увозила дорожку за окно.
+    let half = slider::TRACK_HEIGHT / 2.0;
     let track = Rect::from_min_max(
-        origin + Vec2::new(VOLUME_TRACK_LEFT, y - slider::TRACK_HEIGHT / 2.0),
-        origin + Vec2::new(VOLUME_TRACK_RIGHT, y + slider::TRACK_HEIGHT / 2.0),
+        origin + Vec2::new(VOLUME_TRACK_LEFT, TRANSPORT_Y - theme::TITLE_BAR_H - half),
+        origin + Vec2::new(VOLUME_TRACK_RIGHT, TRANSPORT_Y - theme::TITLE_BAR_H + half),
     );
     slider::draw(
         ui,
