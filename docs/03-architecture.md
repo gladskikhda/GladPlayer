@@ -30,6 +30,7 @@ slate/
         │  symphonia → f32 → resample → ring buffer    │
         └───────┬──────────────────────────────────────┘
                 │ lock-free ring (rtrb, capacity = 4096 frames)
+                │ + pre-roll ring (rtrb, capacity = 4096 frames)
                 ▼
         ┌──────────── audio callback (RT) ─────────────┐
         │  pull frames, EQ, volume, метрики → device    │
@@ -54,6 +55,8 @@ slate/
 // app → audio, через rtrb::Producer<Command>
 pub enum Command {
     Load { source: TrackSource, position: Duration },
+    /// Подготовить следующий трек (pre-roll). Текущий не прерывается.
+    Prefetch { source: TrackSource },
     Play, Pause, Stop,
     Seek { position: Duration },
     SetVolume(f32),          // 0.0..=1.0
@@ -67,7 +70,7 @@ pub enum Event {
     Position(Duration),      // 20 Гц
     StateChanged(Transport),
     TrackEnded { reason: EndReason },
-    Loaded { duration: Duration, sample_rate: u32, channels: u8, codec: &'static str },
+    Loaded { duration: Option<Duration>, sample_rate: u32, channels: u8, codec: &'static str },
     Underrun { count: u64 },
     DeviceLost,
     Error(AudioError),
