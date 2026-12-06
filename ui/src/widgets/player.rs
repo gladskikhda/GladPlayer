@@ -50,11 +50,11 @@ pub const SPECTRUM_BARS: usize = 48;
 /// Ширина столбика спектра.
 pub const SPECTRUM_BAR_W: f32 = 4.0;
 /// Отступ полосы спектра от края дорожки, px.
-pub const SPECTRUM_PAD: f32 = 4.0;
+pub const SPECTRUM_PAD: f32 = theme::space::SMALL;
 /// Внутренняя ширина полосы спектра, px.
-pub const SPECTRUM_INNER_W: f32 = 8.0;
+pub const SPECTRUM_INNER_W: f32 = theme::space::BASE;
 /// Высота базовой линии столбиков, px.
-pub const SPECTRUM_BASELINE: f32 = 3.0;
+pub const SPECTRUM_BASELINE: f32 = theme::radius::CONTROL;
 /// Максимальная высота столбика, px.
 pub const SPECTRUM_MAX_H: f32 = 15.0;
 /// Радиус столбика спектра, px.

@@ -31,6 +31,8 @@ pub fn draw_truncated(
         return;
     }
 
+    // Многоточие — типографский знак, а не переводимая строка: в обоих
+    // языках оно одно и то же, поэтому ключ в i18n ему не нужен (INV-9).
     let ellipsis = "…";
     let ellipsis_width = ctx.fonts(|f| {
         f.layout_no_wrap(ellipsis.to_owned(), font.clone(), color)

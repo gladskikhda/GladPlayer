@@ -22,9 +22,9 @@ pub use crate::widgets::playlist_rows::{
 };
 
 /// Ширина окна, px.
-pub const WIDTH: f32 = 420.0;
+pub const WIDTH: f32 = theme::size::PLAYLIST_W;
 /// Высота окна, px.
-pub const HEIGHT: f32 = 292.0;
+pub const HEIGHT: f32 = theme::size::PLAYLIST_H;
 /// Поле поиска: левая граница (L-1).
 pub const SEARCH_LEFT: f32 = 12.0;
 /// Поле поиска: правая граница (L-1).
@@ -82,7 +82,7 @@ pub const PLAY_RADIUS: f32 = 10.0;
 /// Толщина линии в 1 px: разделители шапки и подвала.
 const HAIRLINE: f32 = 1.0;
 /// Отступ разделителей от краёв окна, px.
-const DIVIDER_INSET: f32 = 12.0;
+const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 
 /// Данные окна плейлиста.
 #[derive(Clone, Debug)]

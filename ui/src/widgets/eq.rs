@@ -76,7 +76,7 @@ const PRESET_TEXT_PAD: f32 = 10.0;
 /// Радиус точки сетки, px (диаметр 1.4 px — спецификация E-6).
 const GRID_DOT_R: f32 = 0.7;
 /// Отступ разделителя от краёв дорожек, px (E-9: `y 66..146`).
-const DIVIDER_PAD: f32 = 4.0;
+const DIVIDER_PAD: f32 = theme::space::SMALL;
 /// Полный размах шкалы дБ, дБ (сетка: от −20 до +20).
 const DB_RANGE: f32 = 20.0;
 /// Якорь подписи по центру.
