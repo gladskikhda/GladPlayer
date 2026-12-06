@@ -79,8 +79,6 @@ pub const PLAY_RIGHT_OFFSET: f32 = 20.0;
 /// Кнопка play: радиус (L-9).
 pub const PLAY_RADIUS: f32 = 10.0;
 
-/// Толщина линии в 1 px: разделители шапки и подвала.
-const HAIRLINE: f32 = 1.0;
 /// Отступ разделителей от краёв окна, px.
 const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 
@@ -216,7 +214,7 @@ fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
     painter.hline(
         egui::emath::Rangef::new(origin.x + DIVIDER_INSET, origin.x + width - DIVIDER_INSET),
         divider_y,
-        egui::Stroke::new(HAIRLINE, theme::to_color32(palette.divider)),
+        egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
     );
 }
 
@@ -234,7 +232,7 @@ fn draw_footer(
     painter.hline(
         egui::emath::Rangef::new(origin.x + DIVIDER_INSET, origin.x + width - DIVIDER_INSET),
         divider_y,
-        egui::Stroke::new(HAIRLINE, theme::to_color32(palette.divider)),
+        egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
     );
 
     let top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
@@ -251,7 +249,7 @@ fn draw_footer(
         painter.rect_stroke(
             button,
             CornerRadius::same(theme::radius::CONTROL as u8),
-            egui::Stroke::new(HAIRLINE, theme::to_color32(palette.border)),
+            egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
             egui::StrokeKind::Inside,
         );
         // Надписи кнопок — `captionUpper`: верхний регистр, трекинг 0,6 px,

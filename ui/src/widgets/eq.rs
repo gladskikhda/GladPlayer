@@ -61,10 +61,6 @@ pub const FOOTER_X: f32 = 12.0;
 /// Подпись футера: центр по вертикали.
 pub const FOOTER_Y: f32 = 174.0;
 
-/// Толщина линии в 1 px: рамки тумблеров и разделитель preamp.
-const HAIRLINE: f32 = 1.0;
-/// Толщина обводки шеврона пресета, px (эталон `cv.line(..., 1.2)`).
-const CHEVRON_STROKE: f32 = 1.2;
 /// Отступ шеврона от правого края селектора, px.
 const CHEVRON_RIGHT_OFFSET: f32 = 14.0;
 /// Шаг между точками шеврона по горизонтали, px.
@@ -156,7 +152,7 @@ fn draw_toggles(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
         painter.rect_stroke(
             on,
             radius,
-            egui::Stroke::new(HAIRLINE, theme::to_color32(palette.border)),
+            egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
             egui::StrokeKind::Inside,
         );
     }
@@ -185,7 +181,7 @@ fn draw_toggles(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
     painter.rect_stroke(
         auto,
         radius,
-        egui::Stroke::new(HAIRLINE, auto_border),
+        egui::Stroke::new(theme::stroke::HAIRLINE, auto_border),
         egui::StrokeKind::Inside,
     );
     draw_caption(ui, auto.center(), CENTER, "window.eq.auto", auto_color);
@@ -221,7 +217,10 @@ fn draw_preset(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
         tip + Vec2::new(CHEVRON_STEP, -CHEVRON_HALF_H),
     ];
     for pair in chevron.windows(2) {
-        painter.line_segment([pair[0], pair[1]], egui::Stroke::new(CHEVRON_STROKE, muted));
+        painter.line_segment(
+            [pair[0], pair[1]],
+            egui::Stroke::new(theme::stroke::GLYPH, muted),
+        );
     }
 
     let reset = origin + Vec2::new(RESET_X, RESET_Y - theme::TITLE_BAR_H);
@@ -271,7 +270,7 @@ fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
 
     let divider = Rect::from_min_max(
         origin + Vec2::new(DIVIDER_X, top - DIVIDER_PAD),
-        origin + Vec2::new(DIVIDER_X + HAIRLINE, bottom + DIVIDER_PAD),
+        origin + Vec2::new(DIVIDER_X + theme::stroke::HAIRLINE, bottom + DIVIDER_PAD),
     );
     painter.rect_filled(
         divider,

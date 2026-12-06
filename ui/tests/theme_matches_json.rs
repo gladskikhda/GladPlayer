@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use gladplayer_ui::Density;
-use gladplayer_ui::theme::{CAPTION_TRACKING, DARK, LIGHT, Palette, Rgba, TypeScale, size};
+use gladplayer_ui::theme::{CAPTION_TRACKING, DARK, LIGHT, Palette, Rgba, TypeScale, size, stroke};
 
 /// Ключи раздела `type`, которые не являются размером шрифта: масштабы,
 /// трекинг и имя моноширинного семейства.
@@ -214,4 +214,22 @@ fn caption_tracking_matches_tokens_json() {
         CAPTION_TRACKING, expected as f32,
         "трекинг подписей разошёлся с design/tokens.json"
     );
+}
+
+#[test]
+fn stroke_widths_match_tokens_json() {
+    let json = tokens();
+    let widths = &json["stroke"];
+
+    let cases = [("hairline", stroke::HAIRLINE), ("glyph", stroke::GLYPH)];
+
+    for (name, value) in cases {
+        let expected = widths[name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("в stroke есть ключ {name}"));
+        assert_eq!(
+            value, expected as f32,
+            "толщина обводки {name} разошлась с design/tokens.json"
+        );
+    }
 }
