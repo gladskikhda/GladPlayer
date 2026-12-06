@@ -1,0 +1,222 @@
+//! Векторные иконки интерфейса.
+//!
+//! Глифы рисуются путями, без внешних SVG-ассетов (docs/01-design-system.md, §6).
+//! Геометрия перенесена из `design/make_mockup.py`: там она уже посчитана в
+//! координатах, так что макет и интерфейс рисуют одну и ту же фигуру.
+//!
+//! Размер глифа — полная высота в px: `theme::icon::SMALL` (12) или
+//! `theme::icon::MEDIUM` (16). Цвет приходит аргументом: палитра — только
+//! через `ui::theme::Palette` (INV-1).
+//!
+//! Оговорка к рисованию: egui 0.32 не умеет круглых наконечников
+//! (`StrokeKind` — только `Inside | Middle | Outside`), а ломаная рисуется
+//! набором отдельных `Shape::LineSegment`, поэтому на изломах стык прямой,
+//! без общего контура.
+
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+
+/// Толщина обводки линейных глифов, px.
+///
+/// Значение взято из эталона `design/make_mockup.py` (`cv.line(..., 1.2)`).
+/// Отдельного токена толщины обводки в `design/tokens.json` нет, а добавление
+/// токена палитры — изменение дизайн-системы, которое по `AGENTS.md` §4
+/// требует ADR; поэтому константа живёт рядом с кодом (INV-2).
+const STROKE_WIDTH: f32 = 1.2;
+
+/// Глиф интерфейса.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    /// Треугольник вправо.
+    Play,
+    /// Две вертикальные черты.
+    Pause,
+    /// Квадрат.
+    Stop,
+    /// Стрелка влево.
+    Prev,
+    /// Стрелка вправо.
+    Next,
+    /// Перемешивание.
+    Shuffle,
+    /// Повтор.
+    Repeat,
+    /// Динамик с волной.
+    Volume,
+    /// Лупа.
+    Search,
+}
+
+/// Нарисовать глиф в точке `center`.
+///
+/// `size` — полная высота глифа: геометрия считается от её половины.
+pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) {
+    let painter = ui.painter();
+    let s = size / 2.0;
+    match icon {
+        Icon::Play => {
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.32 * s, -0.55 * s),
+                    center + Vec2::new(-0.32 * s, 0.55 * s),
+                    center + Vec2::new(0.60 * s, 0.0),
+                ],
+            );
+        }
+        Icon::Pause => {
+            let bar = Rect::from_center_size(
+                center + Vec2::new(-0.27 * s, 0.0),
+                Vec2::new(0.30 * s, 1.10 * s),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::ZERO, color);
+            let bar = Rect::from_center_size(
+                center + Vec2::new(0.27 * s, 0.0),
+                Vec2::new(0.30 * s, 1.10 * s),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::ZERO, color);
+        }
+        Icon::Stop => {
+            let square = Rect::from_center_size(center, Vec2::splat(s));
+            painter.rect_filled(square, egui::CornerRadius::ZERO, color);
+        }
+        Icon::Prev => {
+            let bar = Rect::from_center_size(
+                center + Vec2::new(-0.535 * s, 0.0),
+                Vec2::new(0.17 * s, 1.10 * s),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::ZERO, color);
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.50 * s, -0.55 * s),
+                    center + Vec2::new(0.50 * s, 0.55 * s),
+                    center + Vec2::new(-0.40 * s, 0.0),
+                ],
+            );
+        }
+        Icon::Next => {
+            let bar = Rect::from_center_size(
+                center + Vec2::new(0.535 * s, 0.0),
+                Vec2::new(0.17 * s, 1.10 * s),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::ZERO, color);
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.50 * s, -0.55 * s),
+                    center + Vec2::new(-0.50 * s, 0.55 * s),
+                    center + Vec2::new(0.40 * s, 0.0),
+                ],
+            );
+        }
+        Icon::Shuffle => {
+            for sign in [1.0_f32, -1.0_f32] {
+                let a = center + Vec2::new(-s, -sign * 0.55 * s);
+                let b = center + Vec2::new(-0.4 * s, -sign * 0.55 * s);
+                let c = center + Vec2::new(0.3 * s, sign * 0.55 * s);
+                let d = center + Vec2::new(0.6 * s, sign * 0.55 * s);
+                polyline(painter, color, &[a, b, c, d]);
+                polygon(
+                    painter,
+                    color,
+                    &[
+                        center + Vec2::new(0.55 * s, sign * 0.15 * s),
+                        center + Vec2::new(1.0 * s, sign * 0.55 * s),
+                        center + Vec2::new(0.55 * s, sign * 0.95 * s),
+                    ],
+                );
+            }
+        }
+        Icon::Repeat => {
+            // Одно направление петли — как в эталоне `i_repeat`: левая
+            // ломаная с наконечником вниз, правая — с наконечником вверх.
+            let a = center + Vec2::new(-0.75 * s, 0.35 * s);
+            let b = center + Vec2::new(-0.75 * s, -0.10 * s);
+            let c = center + Vec2::new(-0.20 * s, -0.50 * s);
+            polyline(painter, color, &[a, b, c]);
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.45 * s, -0.75 * s),
+                    center + Vec2::new(-0.10 * s, -0.50 * s),
+                    center + Vec2::new(-0.45 * s, -0.20 * s),
+                ],
+            );
+            let a = center + Vec2::new(0.75 * s, -0.35 * s);
+            let b = center + Vec2::new(0.75 * s, 0.10 * s);
+            let c = center + Vec2::new(0.20 * s, 0.50 * s);
+            polyline(painter, color, &[a, b, c]);
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.45 * s, 0.75 * s),
+                    center + Vec2::new(0.10 * s, 0.50 * s),
+                    center + Vec2::new(0.45 * s, 0.20 * s),
+                ],
+            );
+        }
+        Icon::Volume => {
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.85 * s, -0.28 * s),
+                    center + Vec2::new(-0.45 * s, -0.28 * s),
+                    center + Vec2::new(0.10 * s, -0.75 * s),
+                    center + Vec2::new(0.10 * s, 0.75 * s),
+                    center + Vec2::new(-0.45 * s, 0.28 * s),
+                    center + Vec2::new(-0.85 * s, 0.28 * s),
+                ],
+            );
+            // Дуга — по эталону `design/make_mockup.py` (`cv.arc`).
+            let wave = volume_arc(center, s);
+            polyline(painter, color, &wave);
+        }
+        Icon::Search => {
+            painter.circle_stroke(
+                center + Vec2::new(-0.15 * s, -0.15 * s),
+                0.5 * s,
+                Stroke::new(STROKE_WIDTH, color),
+            );
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.22 * s, 0.22 * s),
+                    center + Vec2::new(0.70 * s, 0.70 * s),
+                ],
+            );
+        }
+    }
+}
+
+/// Точки дуги громкости относительно центра глифа: 9 точек, θ от −55° до +55°.
+///
+/// Геометрия — как в эталоне `design/make_mockup.py` (`cv.arc`): дуга вписана
+/// в bbox `(cx − 0.6s, cy − 0.62s, cx + 0.85s, cy + 0.62s)`, то есть это
+/// эллипс с центром `(cx + 0.125s, cy)` и полуосями `(0.725s, 0.62s)`.
+pub fn volume_arc(center: Pos2, s: f32) -> [Pos2; 9] {
+    let mut arc = [Pos2::ZERO; 9];
+    for (step, point) in arc.iter_mut().enumerate() {
+        let theta = (-55.0 + step as f32 * (110.0 / 8.0)).to_radians();
+        *point = center + Vec2::new(0.125 * s + theta.cos() * 0.725 * s, theta.sin() * 0.62 * s);
+    }
+    arc
+}
+
+/// Выпуклый многоугольник.
+fn polygon(painter: &Painter, color: Color32, points: &[Pos2]) {
+    painter.add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
+}
+
+/// Ломаная из точек.
+fn polyline(painter: &Painter, color: Color32, points: &[Pos2]) {
+    for pair in points.windows(2) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new(STROKE_WIDTH, color));
+    }
+}

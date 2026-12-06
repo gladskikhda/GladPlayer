@@ -164,10 +164,10 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 Размеры: `iconSizeSmall` 12 (инлайн-стрелки, иконка поиска), `iconSizeMedium` 16 (транспорт, тулбар),
 `iconSizeLarge` 18 (панельные кнопки), `iconSizeIndicator` 24 (индикатор состояния).
 
-Иконки — векторные, рисуются путями в `ui::icons`, без внешних SVG-ассетов: набор из
+Иконки — векторные, рисуются путями в `ui::widgets::icons`, без внешних SVG-ассетов: набор из
 ~20 глифов (play, pause, stop, prev, next, shuffle, repeat, volume, search, plus, minus,
 close, minimize, maximize, chevron, eq, list, clock, warning, folder). Толщина штриха —
-1.5 px при 16 px, скругления на концах. Иконки наследуют цвет текста: `textSecondary`
+1.2 px, торцы прямые (круглых наконечников egui 0.32 не поддерживает). Иконки наследуют цвет текста: `textSecondary`
 в покое, `textPrimary` при наведении, `accent` при активном состоянии.
 
 Эмодзи в интерфейсе запрещены: они рендерятся по-разному на трёх ОС и ломают сетку.
