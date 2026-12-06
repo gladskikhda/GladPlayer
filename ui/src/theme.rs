@@ -175,12 +175,26 @@ pub mod space {
 
 /// Шкала радиусов.
 pub mod radius {
+    /// Почти прямой угол: столбики спектра, метка играющего трека.
+    pub const TINY: f32 = 1.0;
+    /// Слегка скруглённый угол: ручка полосы EQ.
+    pub const SMALL: f32 = 2.0;
     /// Окна и панели.
     pub const PANEL: f32 = 4.0;
     /// Диалоги и меню.
     pub const DIALOG: f32 = 6.0;
     /// Кнопки, поля, бейджи.
     pub const CONTROL: f32 = 3.0;
+}
+
+/// Шкала толщин обводки.
+///
+/// Значения совпадают с `design/tokens.json`, раздел `stroke`.
+pub mod stroke {
+    /// Тонкая линия: разделители, рамки.
+    pub const HAIRLINE: f32 = 1.0;
+    /// Штрих глифа: иконки, шевроны.
+    pub const GLYPH: f32 = 1.2;
 }
 
 /// Размеры контролов и окон.
@@ -273,8 +287,16 @@ impl TypeScale {
     pub fn caption() -> f32 {
         px(11.0)
     }
+    /// Моноширинная подпись: таймкоды, номера строк, счётчики, частоты.
+    pub fn mono_caption() -> f32 {
+        px(11.0)
+    }
     /// Подзаголовки, подсказки, бейдж «нет файла».
     pub fn footnote() -> f32 {
+        px(12.0)
+    }
+    /// Моноширинный таймкод проигрывателя — на шаг крупнее подписи.
+    pub fn mono_footnote() -> f32 {
         px(12.0)
     }
     /// Строки плейлиста, вторичный текст.
@@ -305,8 +327,18 @@ impl TypeScale {
 
 /// Трекинг подписей колонок, px.
 pub const CAPTION_TRACKING: f32 = 0.6;
-/// Трекинг титулов окон, px.
-pub const TITLE_TRACKING: f32 = 1.0;
+
+/// Имя полужирного семейства в таблице egui.
+pub const BOLD_FAMILY: &str = "system-bold";
+
+/// Полужирное семейство: используется для титулов и заглавных подписей.
+///
+/// Семейство `system-bold` регистрируется всегда: под этим именем лежит
+/// полужирный шрифт, а если его нет в системе — обычный системный или
+/// встроенный шрифт egui. Текст остаётся видимым в любом случае.
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name(BOLD_FAMILY.into())
+}
 
 /// Моноширинный шрифт платформы.
 pub fn mono_family() -> &'static str {
@@ -315,6 +347,29 @@ pub fn mono_family() -> &'static str {
         "windows" => "Consolas",
         _ => "DejaVu Sans Mono",
     }
+}
+
+/// Высота титульной полосы окна — смещение содержимого относительно окна.
+///
+/// Дублирует `widgets::frame::TITLE_HEIGHT` (обе = 29). Это осознанно:
+/// рамка рисует титульную полосу, а виджеты содержимого смещают свои
+/// координаты на ту же величину. Расхождения быть не должно — если
+/// значения разойдутся, содержимое уедет относительно рамки.
+pub const TITLE_BAR_H: f32 = 29.0;
+
+/// Шрифт заданного размера в обычном семействе.
+pub fn body_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Proportional)
+}
+
+/// Полужирный шрифт заданного размера.
+pub fn bold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, bold_family())
+}
+
+/// Моноширинный шрифт заданного размера.
+pub fn mono_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Monospace)
 }
 
 // ------------------------------------------------------------------ тема
@@ -386,6 +441,20 @@ pub fn to_color32(color: Rgba) -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(color.0, color.1, color.2, color.3)
 }
 
+/// Цвет токена с заданной прозрачностью.
+///
+/// Нужен для приглушённых заливок: полоса EQ заполнена `accent` на 55 %
+/// поверх `surface` (docs/02-ui-spec.md, §3, E-8).
+///
+/// **Ловушка.** `alpha` — это доля САМОГО цвета, а не доля фона: `0.55`
+/// означает «55 % `accent` поверх фона», а не «45 % `accent` поверх фона».
+/// Именно из-за этого в задачах 6 и 7 путались значения (`0.45` вместо
+/// `0.55`) — сверяться надо со спецификацией, а не с ощущением.
+pub fn to_color32_alpha(color: Rgba, alpha: f32) -> egui::Color32 {
+    let alpha = (f32::from(color.3) * alpha.clamp(0.0, 1.0)).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(color.0, color.1, color.2, alpha)
+}
+
 /// Визуальный стиль egui по теме.
 pub fn visuals(theme: &Theme) -> egui::Visuals {
     let palette = theme.palette;
@@ -422,7 +491,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     );
     style.text_styles.insert(
         egui::TextStyle::Monospace,
-        egui::FontId::new(TypeScale::body_small(), egui::FontFamily::Monospace),
+        egui::FontId::new(TypeScale::mono_caption(), egui::FontFamily::Monospace),
     );
     ctx.set_style(style);
 }

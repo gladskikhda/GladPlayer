@@ -4,6 +4,9 @@
 акцент). Изменять значения можно только через ADR. Ниже — как эти токены **применяются**
 в плеере; исходный набор был написан для другого приложения, и часть ролей переопределена.
 
+Шкала типографики дополнена двумя моно-шагами (`monoCaptionSize` 11, `monoFootnoteSize` 12) —
+см. ADR-0011.
+
 ## 1. Почему палитра нейтральная, а не «винампавская»
 
 Референс — скевоморфный Winamp 2.x: фаски, градиенты, объёмные кнопки, спрайтовые скины.
@@ -88,8 +91,10 @@
 
 | Токен | px | Где в плеере |
 |---|---|---|
-| `captionSize` | 11 | подписи колонок, формат файла, частоты EQ, счётчик треков |
-| `footnoteSize` | 12 | подзаголовки, подсказки, бейдж «нет файла» |
+| `captionSize` | 11 | подписи, `captionUpper` — титулы окон, шапки колонок, надписи кнопок и переключателей |
+| `monoCaptionSize` | 11 | бейдж формата, счётчик, номера и длительности строк, частота, шкала дБ |
+| `footnoteSize` | 12 | исполнитель, плейсхолдер поиска, пресет EQ, «нет файла» |
+| `monoFootnoteSize` | 12 | таймкод проигрывателя |
 | `bodySmallSize` | 13 | строки плейлиста, вторичный текст |
 | `bodySize` | 14 | кнопки, поля, меню, тело текста |
 | `subheadingSize` | 16 | название трека в проигрывателе (полужирное) |
@@ -97,13 +102,26 @@
 | `headingSize2` | 20 | — (резерв) |
 | `headingSize1` | 24 | — (резерв) |
 
+Имена шагов в этом документе — `captionSize`, `monoCaptionSize`, `footnoteSize`,
+`monoFootnoteSize`, `bodySmallSize`, `bodySize`, `subheadingSize`, `headingSize3`,
+`headingSize2`, `headingSize1` (и `iconSizeSmall` / `iconSizeMedium` в §6); в
+`design/tokens.json` — те же без суффикса `Size`: `caption`, `monoCaption`, `footnote`,
+`monoFootnote`, `bodySmall`, `body`, `subheading`, `heading3`, `heading2`, `heading1`
+(и `icon.small` / `icon.medium`); в коде — `ui::theme::TypeScale::{caption, mono_caption,
+footnote, mono_footnote, body_small, body, subheading, heading3, heading2, heading1}`
+и `ui::theme::icon::{SMALL, MEDIUM, LARGE, INDICATOR}`.
+
 Правила:
 
-- `captionUpper` (11 px, `ALL UPPERCASE`, трекинг 0.6 px) — только для **титулов окон** и
-  **шапок колонок**. Трекинг не увеличивать: на 11 px всё выше 1.0 px рассыпается.
+- `captionUpper` (11 px, `ALL UPPERCASE`, трекинг 0.6 px) — только для **титулов окон**,
+  **шапок колонок** и **надписей кнопок и переключателей**. Вес по месту: титул окна —
+  обычное начертание, шапки колонок, надписи кнопок и переключателей — полужирные
+  (решение владельца от 2026-12-05). Трекинг не увеличивать: на 11 px всё выше 1.0 px
+  рассыпается.
 - Моноширинный (`monoFamily`: Menlo / Consolas / DejaVu Sans Mono) — всё, что меняется
   во времени и должно не дёргаться: таймкоды, номера треков, кГц, счётчики, версии.
   Правило: **если значение обновляется чаще раза в секунду — оно моно**.
+  Размеры моно — те же шаги шкалы: `monoCaptionSize` 11 px и `monoFootnoteSize` 12 px.
 - Числа в UI — табличные, выравнивание по правому краю, кроме номеров строк (по центру).
 - Максимум две начертания в одном окне: regular и bold. Курсива нет.
 
@@ -111,7 +129,7 @@
 применяется через `theme::px(n)`. Прямое умножение на `DPI` в виджетах запрещено: DPI
 обрабатывает `winit`, а `uiScale` — это ручная подстройка под оптику ОС.
 
-## 4. Шкала отступов и радиусов
+## 4. Шкала отступов, радиусов и толщин обводки
 
 | Токен | px | Где |
 |---|---|---|
@@ -123,8 +141,21 @@
 | `spacingXLarge` | 24 | секции в настройках |
 | `paddingWindow` | 24 | внешние поля окна настроек |
 
-Радиусы: `radius` 4 — окна и панели; `dialogRadius` 6 — диалоги и меню;
-`controlRadius` 3 — кнопки, поля, бейджи. Ползунки — радиус = половине высоты (капсула).
+Радиусы: `radiusTiny` 1 — почти прямой угол (столбики спектра, метка играющего
+трека); `radiusSmall` 2 — слегка скруглённый (ручка полосы EQ); `controlRadius` 3 —
+кнопки, поля, бейджи; `radius` 4 — окна и панели; `dialogRadius` 6 — диалоги и меню.
+Ползунки — радиус = половине высоты (капсула).
+
+Толщины обводки: `strokeHairline` 1 — разделители, рамки;
+`strokeGlyph` 1.2 — штрихи иконок и шевронов. Других толщин нет: обводка — часть
+дизайн-системы, а не значение виджета.
+
+Имена токенов в этом разделе расходятся по стилю, поэтому карта одна на весь
+раздел: в документе — `radiusTiny`, `radiusSmall`, `controlRadius`, `radius`,
+`dialogRadius`, `strokeHairline`, `strokeGlyph`; в `design/tokens.json` —
+`radius.tiny`, `radius.small`, `radius.control`, `radius.panel`, `radius.dialog`,
+`stroke.hairline`, `stroke.glyph`; в коде — `ui::theme::radius::{TINY, SMALL,
+CONTROL, PANEL, DIALOG}` и `ui::theme::stroke::{HAIRLINE, GLYPH}`.
 
 ## 5. Размеры контролов
 
@@ -143,13 +174,13 @@
 
 ## 6. Иконки
 
-Размеры: `iconSizeSmall` 12 (инлайн-стрелки), `iconSizeMedium` 16 (транспорт, тулбар),
+Размеры: `iconSizeSmall` 12 (инлайн-стрелки, иконка поиска), `iconSizeMedium` 16 (транспорт, тулбар),
 `iconSizeLarge` 18 (панельные кнопки), `iconSizeIndicator` 24 (индикатор состояния).
 
-Иконки — векторные, рисуются путями в `ui::icons`, без внешних SVG-ассетов: набор из
+Иконки — векторные, рисуются путями в `ui::widgets::icons`, без внешних SVG-ассетов: набор из
 ~20 глифов (play, pause, stop, prev, next, shuffle, repeat, volume, search, plus, minus,
 close, minimize, maximize, chevron, eq, list, clock, warning, folder). Толщина штриха —
-1.5 px при 16 px, скругления на концах. Иконки наследуют цвет текста: `textSecondary`
+`strokeGlyph` 1.2 px, торцы прямые (круглых наконечников egui 0.32 не поддерживает). Иконки наследуют цвет текста: `textSecondary`
 в покое, `textPrimary` при наведении, `accent` при активном состоянии.
 
 Эмодзи в интерфейсе запрещены: они рендерятся по-разному на трёх ОС и ломают сетку.
@@ -161,7 +192,7 @@ close, minimize, maximize, chevron, eq, list, clock, warning, folder). Толщ�
 | default | фон `surface`/прозрачный, текст `textSecondary` |
 | hover | фон `cardSurface` (тёмная) / `selected` (светлая), текст `textPrimary`, переход 0 мс |
 | active/pressed | фон `selected`, без смещения и без тени |
-| focus (клавиатура) | рамка 1 px `textPrimary` с отступом 2 px от контрола; **только** при навигации с клавиатуры |
+| focus (клавиатура) | рамка `strokeHairline` 1 px `textPrimary` с отступом 2 px от контрола; **только** при навигации с клавиатуры |
 | disabled | текст `textMuted`, иконка `textMuted`, реакций нет |
 | playing | вертикальная полоска `accent` 2 px слева + номер строки `textPrimary` |
 

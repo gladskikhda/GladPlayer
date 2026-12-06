@@ -55,6 +55,53 @@ jobs:
         if: matrix.profile == 'release'
         run: cargo test --workspace --all-targets --release
 
+  snapshots:
+    name: snapshots
+    runs-on: ubuntu-latest
+    # Джоб снимков не блокирует остальные проверки: рендер зависит от
+    # графического стека бегуна, и его падение (например, из-за обновления
+    # образа) не должно ронять весь прогон.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev mesa-vulkan-drivers
+      - name: golden snapshots
+        run: cargo test -p gladplayer-ui --features snapshot --test snapshots -- --ignored
+
+  snapshots-bless:
+    name: snapshots (переснять эталоны)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev mesa-vulkan-drivers
+      - name: re-render the references
+        env:
+          UPDATE_SNAPSHOTS: '1'
+        run: cargo test -p gladplayer-ui --features snapshot --test snapshots -- --ignored
+      - name: upload the references
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshots-linux
+          # В артефакт идут только эталоны: egui_kittest рядом с ними пишет
+          # служебные .new.png (каждый прогон), .diff.png (расхождение)
+          # и .old.png (прежняя версия эталона при пересъёме).
+          path: |
+            ui/tests/snapshots/*.png
+            !ui/tests/snapshots/*.new.png
+            !ui/tests/snapshots/*.diff.png
+            !ui/tests/snapshots/*.old.png
+
   bench:
     name: bench
     runs-on: ubuntu-latest

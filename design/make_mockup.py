@@ -138,8 +138,18 @@ class CV:
     def text(self, xy, s, f, fill, anchor="lm", tracking=0.0):
         if tracking:
             x, y = xy
+            # С трекингом текст рисуется по глифам, поэтому якорь применяем
+            # вручную: иначе подписи, выровненные по центру или правому
+            # краю, наезжают на соседние элементы.
+            h_anchor = anchor[0]
+            v_anchor = anchor[1] if len(anchor) > 1 else "m"
+            width = sum(self.d.textlength(ch, font=f) for ch in s) / S + tracking * max(0, len(s) - 1)
+            if h_anchor == "m":
+                x -= width / 2
+            elif h_anchor == "r":
+                x -= width
             for ch in s:
-                self.d.text((x * S, y * S), ch, font=f, fill=fill, anchor="lm")
+                self.d.text((x * S, y * S), ch, font=f, fill=fill, anchor="l" + v_anchor)
                 x += self.d.textlength(ch, font=f) / S + tracking
         else:
             self.d.text((xy[0] * S, xy[1] * S), s, font=f, fill=fill, anchor=anchor)
@@ -206,7 +216,10 @@ def frame(cv, c, x, y, w, h, title):
     for i in range(3):
         for j in range(2):
             cv.circle(x + 12 + i * 4, y + 12 + j * 5, 0.9, fill=c["text_muted"])
-    cv.text((x + 30, y + 15), title, font("bold", 9.5), c["text_muted"], "lm", tracking=1.0)
+    # Титул окна рисуется обычным начертанием — так же, как в рамке
+    # приложения (ui/src/widgets/frame.rs); полужирным идут подписи
+    # колонок, кнопок и название трека.
+    cv.text((x + 30, y + 15), title, font("regular", 11), c["text_muted"], "lm", tracking=0.6)
     # window buttons
     cv.line([(x + w - 56, y + 15), (x + w - 46, y + 15)], c["text_muted"], 1.2)
     cv.rect((x + w - 36, y + 10.5, x + w - 27, y + 19.5), outline=c["text_muted"], w=1.2, r=1)
@@ -227,10 +240,10 @@ def slider(cv, c, x0, x1, y, pos, h=3):
 def draw_player(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ПЛЕЕР")
     # now playing
-    cv.text((x + 12, y + 44), "Sultans of Swing", font("bold", 15), c["text_primary"], "lm")
-    cv.text((x + 12, y + 63), "Dire Straits — Alchemy Live", font("regular", 11.5), c["text_secondary"], "lm")
+    cv.text((x + 12, y + 44), "Sultans of Swing", font("bold", 16), c["text_primary"], "lm")
+    cv.text((x + 12, y + 63), "Dire Straits — Alchemy Live", font("regular", 12), c["text_secondary"], "lm")
     cv.rect((x + w - 128, y + 36, x + w - 12, y + 54), fill=c["surface_sunken"], r=3)
-    cv.text((x + w - 70, y + 45), "FLAC 44.1 · 2ch", font("mono", 9), c["text_muted"], "mm")
+    cv.text((x + w - 70, y + 45), "FLAC 44.1 · 2ch", font("mono", 11), c["text_muted"], "mm")
 
     # spectrum strip
     bx0, bx1 = x + 12, x + w - 12
@@ -252,20 +265,20 @@ def draw_player(cv, c, x, y, w, h):
     # seek
     sy = y + 114
     slider(cv, c, x + 12, x + w - 12, sy, 0.42)
-    cv.text((x + 12, y + 126), "1:42", font("mono", 9.5), c["text_secondary"], "lm")
-    cv.text((x + w - 12, y + 126), "4:07", font("mono", 9.5), c["text_muted"], "rm")
+    cv.text((x + 12, y + 126), "1:42", font("mono", 12), c["text_secondary"], "lm")
+    cv.text((x + w - 12, y + 126), "4:07", font("mono", 12), c["text_muted"], "rm")
 
     # transport
     my = y + 148
     i_shuffle(cv, x + 18, my, 6, c["text_muted"])
     i_repeat(cv, x + 42, my, 6, c["accent"])
-    i_prev(cv, x + 144, my, 7, c["text_secondary"])
+    i_prev(cv, x + 144, my, 8, c["text_secondary"])
     cv.circle(x + 178, my, 14, fill=c["accent"])
     i_play(cv, x + 178, my, 8, c["on_accent"])
-    i_pause(cv, x + 212, my, 6.5, c["text_secondary"])
-    i_stop(cv, x + 244, my, 6, c["text_secondary"])
-    i_next(cv, x + 276, my, 7, c["text_secondary"])
-    i_volume(cv, x + 306, my, 7, c["text_muted"])
+    i_pause(cv, x + 212, my, 8, c["text_secondary"])
+    i_stop(cv, x + 244, my, 8, c["text_secondary"])
+    i_next(cv, x + 276, my, 8, c["text_secondary"])
+    i_volume(cv, x + 306, my, 8, c["text_muted"])
     slider(cv, c, x + 320, x + w - 12, my, 0.68)
 
 
@@ -273,24 +286,24 @@ def draw_eq(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ЭКВАЛАЙЗЕР")
     oy = y + 41
     cv.rect((x + 12, oy - 10, x + 52, oy + 10), fill=c["accent"], r=3)
-    cv.text((x + 32, oy), "ON", font("bold", 9), c["on_accent"], "mm", tracking=0.8)
+    cv.text((x + 32, oy), "ON", font("bold", 11), c["on_accent"], "mm", tracking=0.6)
     cv.rect((x + 58, oy - 10, x + 110, oy + 10), outline=c["border"], r=3)
-    cv.text((x + 84, oy), "AUTO", font("bold", 9), c["text_muted"], "mm", tracking=0.8)
+    cv.text((x + 84, oy), "AUTO", font("bold", 11), c["text_muted"], "mm", tracking=0.6)
     cv.rect((x + 118, oy - 10, x + 238, oy + 10), fill=c["surface_sunken"], r=3)
-    cv.text((x + 128, oy), "Flat", font("regular", 11.5), c["text_primary"], "lm")
+    cv.text((x + 128, oy), "Flat", font("regular", 12), c["text_primary"], "lm")
     cv.line([(x + 220, oy - 2), (x + 224, oy + 2), (x + 228, oy - 2)], c["text_muted"], 1.2)
-    cv.text((x + w - 12, oy), "СБРОС", font("bold", 8.5), c["text_muted"], "rm", tracking=0.9)
+    cv.text((x + w - 12, oy), "СБРОС", font("bold", 11), c["text_muted"], "rm", tracking=0.6)
 
     g_top, g_bot = y + 70, y + 142
     g_mid = (g_top + g_bot) / 2
     half = (g_bot - g_top) / 2
     # dB ladder
     for lbl, dy in (("+20", g_top), ("0", g_mid), ("−20", g_bot)):
-        cv.text((x + 14, dy), lbl, font("mono", 8.5), c["text_muted"], "lm")
+        cv.text((x + 14, dy), lbl, font("mono", 11), c["text_muted"], "lm")
     # grid
     for v in (20, 10, 0, -10, -20):
         gy = g_mid - v / 20 * half
-        for k in range(0, 11):
+        for k in range(0, 10):
             gx = x + 120 + k * 31.8
             cv.circle(gx, gy, 0.7, fill=blend(c["divider"], c["surface"], 0.35))
 
@@ -298,21 +311,21 @@ def draw_eq(cv, c, x, y, w, h):
     cv.line([(x + 96, g_top - 4), (x + 96, g_bot + 4)], c["divider"], 1)
 
     def band(cx, val):
-        ty = g_mid - (val / 20.0) * (half - 4)
+        ty = g_mid - (val / 20.0) * half
         cv.rect((cx - 1.5, g_top, cx + 1.5, g_bot), fill=c["divider"], r=1.5)
-        cv.rect((cx - 1.5, ty, cx + 1.5, g_bot), fill=blend(c["accent"], c["surface"], 0.55), r=1.5)
+        cv.rect((cx - 1.5, ty, cx + 1.5, g_bot), fill=blend(c["accent"], c["surface"], 0.45), r=1.5)
         cv.rect((cx - 6, ty - 2.5, cx + 6, ty + 2.5), fill=c["accent"], r=2)
 
     band(pre_x, 0)
-    cv.text((pre_x, y + 152), "PRE", font("mono", 7.5), c["text_muted"], "mm")
+    cv.text((pre_x, y + 152), "PRE", font("mono", 11), c["text_muted"], "mm")
     freqs = ["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"]
     vals = [-1, 3, 5.5, 4, 1, -1.5, 1.5, 4.5, 6, 2.5]
     for i, (f, v) in enumerate(zip(freqs, vals)):
         cx = x + 120 + i * 31.8
         band(cx, v)
-        cv.text((cx, y + 152), f, font("mono", 8.5), c["text_muted"], "mm")
+        cv.text((cx, y + 152), f, font("mono", 11), c["text_muted"], "mm")
 
-    cv.text((x + 12, y + 174), "10 полос · ±20 дБ · 44.1 кГц", font("regular", 9.5), c["text_muted"], "lm")
+    cv.text((x + 12, y + 174), "10 полос · ±20 дБ · 44.1 кГц", font("regular", 11), c["text_muted"], "lm")
 
 
 PLAYLIST_ROWS = [
@@ -330,15 +343,15 @@ def draw_playlist(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ПЛЕЙЛИСТ")
     # search + counter
     cv.rect((x + 12, y + 37, x + 192, y + 61), fill=c["surface_sunken"], r=3)
-    i_search(cv, x + 24, y + 49, 8, c["text_muted"])
-    cv.text((x + 36, y + 49), "Поиск", font("regular", 11), c["text_muted"], "lm")
-    cv.text((x + w - 12, y + 49), "128 треков · 8:42:19", font("mono", 9), c["text_muted"], "rm")
+    i_search(cv, x + 24, y + 49, 6, c["text_muted"])
+    cv.text((x + 36, y + 49), "Поиск", font("regular", 12), c["text_muted"], "lm")
+    cv.text((x + w - 12, y + 49), "128 треков · 8:42:19", font("mono", 11), c["text_muted"], "rm")
 
     # header
     hy = y + 74
-    cv.text((x + 12, hy), "#", font("bold", 8.5), c["text_muted"], "lm", tracking=0.9)
-    cv.text((x + 48, hy), "НАЗВАНИЕ", font("bold", 8.5), c["text_muted"], "lm", tracking=0.9)
-    cv.text((x + w - 12, hy), "ДЛИТ.", font("bold", 8.5), c["text_muted"], "rm", tracking=0.9)
+    cv.text((x + 12, hy), "#", font("bold", 11), c["text_muted"], "lm", tracking=0.6)
+    cv.text((x + 48, hy), "НАЗВАНИЕ", font("bold", 11), c["text_muted"], "lm", tracking=0.6)
+    cv.text((x + w - 12, hy), "ДЛИТ.", font("bold", 11), c["text_muted"], "rm", tracking=0.6)
     cv.line([(x + 12, y + 86), (x + w - 12, y + 86)], c["divider"], 1)
 
     # rows
@@ -351,22 +364,22 @@ def draw_playlist(cv, c, x, y, w, h):
             num_col, title_col = c["text_primary"], c["text_primary"]
         else:
             num_col, title_col = c["text_muted"], c["text_secondary"]
-        cv.text((x + 30, cy), num, font("mono", 9), num_col, "rm")
+        cv.text((x + 30, cy), num, font("mono", 11), num_col, "rm")
         if i == 6:
-            cv.text((x + 48, cy), title, font("regular", 12), c["text_muted"], "lm")
-            cv.text((x + w - 14, cy), "нет файла", font("regular", 9.5), c["attention"], "rm")
+            cv.text((x + 48, cy), title, font("regular", 13), c["text_muted"], "lm")
+            cv.text((x + w - 14, cy), "нет файла", font("regular", 11), c["attention"], "rm")
         else:
-            cv.text((x + 48, cy), title, font("regular", 12), title_col, "lm")
-            cv.text((x + w - 14, cy), dur, font("mono", 9), c["text_muted"], "rm")
+            cv.text((x + 48, cy), title, font("regular", 13), title_col, "lm")
+            cv.text((x + w - 14, cy), dur, font("mono", 11), c["text_muted"], "rm")
 
     # footer
     fy = y + h - 30
     cv.line([(x + 12, fy - 6), (x + w - 12, fy - 6)], c["divider"], 1)
     for label, bx, bw in (("+ ФАЙЛ", x + 12, 62), ("− ФАЙЛ", x + 80, 62), ("ВСЕ", x + 148, 44)):
         cv.rect((bx, fy, bx + bw, fy + 20), outline=c["border"], r=3)
-        cv.text((bx + bw / 2, fy + 10), label, font("bold", 8.5), c["text_secondary"], "mm", tracking=0.7)
+        cv.text((bx + bw / 2, fy + 10), label, font("bold", 11), c["text_secondary"], "mm", tracking=0.6)
 
-    cv.text((x + w - 40, fy + 10), "1:42 / 4:07", font("mono", 9), c["text_muted"], "rm")
+    cv.text((x + w - 40, fy + 10), "1:42 / 4:07", font("mono", 11), c["text_muted"], "rm")
     cv.circle(x + w - 20, fy + 10, 10, fill=c["accent"])
     i_play(cv, x + w - 20, fy + 10, 5.5, c["on_accent"])
 

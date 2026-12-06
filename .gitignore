@@ -17,3 +17,12 @@ Thumbs.db
 
 # Python (генератор макетов design/make_mockup.py)
 __pycache__/
+
+# Локальные golden-снимки (снимаются вне Linux, в репозиторий не попадают)
+/ui/tests/snapshots/local/
+
+# Служебные файлы golden-снимков: egui_kittest пишет .new.png при каждом
+# прогоне, .diff.png — при расхождении, .old.png — при пересъёме эталона.
+/ui/tests/snapshots/*.new.png
+/ui/tests/snapshots/*.diff.png
+/ui/tests/snapshots/*.old.png
