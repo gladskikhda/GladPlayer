@@ -30,6 +30,7 @@ slate/
         │  symphonia → f32 → resample → ring buffer    │
         └───────┬──────────────────────────────────────┘
                 │ lock-free ring (rtrb, capacity = 4096 frames)
+                │ + pre-roll ring (rtrb, capacity = 4096 frames)
                 ▼
         ┌──────────── audio callback (RT) ─────────────┐
         │  pull frames, EQ, volume, метрики → device    │
@@ -41,8 +42,11 @@ slate/
 ```
 
 - **main** — единственный, кто трогает `egui` и окна. Никакого блокирующего I/O.
-- **decoder** — один поток на воспроизведение. Декодирует вперёд, пока ring не полон,
-  спит на condvar. Именно он сообщает позицию и границы трека.
+- **decoder** — один поток на воспроизведение, два набора состояний декодера: текущий
+  трек и следующий (pre-roll). Декодирует вперёд, пока основное кольцо не полон, спит на
+  condvar. Ведёт два кольца: основное (текущий трек) и pre-roll (следующий трек);
+  pre-roll наполняется заранее, пока играет текущий. Именно он сообщает позицию и границы
+  трека.
 - **callback** — вызывается драйвером, бюджет 5.6 мс при 512 сэмплах/44.1 кГц. Ничего,
   кроме чтения из ring, DSP и записи в буфер устройства.
 - **io pool** — rayon с 2 потоками: теги, размеры, кэш. Результаты возвращаются через
@@ -51,13 +55,17 @@ slate/
 ## 3. Обмен
 
 ```rust
-// app → audio, через rtrb::Producer<Command>
+// app → audio, через crossbeam_channel::Sender<Command> (bounded 64)
 pub enum Command {
     Load { source: TrackSource, position: Duration },
+    /// Подготовить следующий трек (pre-roll). Текущий не прерывается.
+    Prefetch { source: TrackSource },
     Play, Pause, Stop,
     Seek { position: Duration },
     SetVolume(f32),          // 0.0..=1.0
     SetEq { enabled: bool, bands: EqBands },
+    // Next/Prev в M1 приложением не используются: порядок воспроизведения знает `app`,
+    // следующий трек присылается через `Prefetch`. Команды остаются под медиа-клавиши M5-2.
     Next, Prev,
     SetOutput { device: Option<String> },
 }
@@ -67,7 +75,7 @@ pub enum Event {
     Position(Duration),      // 20 Гц
     StateChanged(Transport),
     TrackEnded { reason: EndReason },
-    Loaded { duration: Duration, sample_rate: u32, channels: u8, codec: &'static str },
+    Loaded { duration: Option<Duration>, sample_rate: u32, channels: u8, codec: &'static str },
     Underrun { count: u64 },
     DeviceLost,
     Error(AudioError),
