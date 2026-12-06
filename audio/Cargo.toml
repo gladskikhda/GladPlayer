@@ -10,6 +10,7 @@ description = "Аудио-движок GladPlayer: декодер, ресемп�
 
 [dependencies]
 gladplayer-store = { workspace = true }
+cpal = { workspace = true }
 
 [lints]
 workspace = true

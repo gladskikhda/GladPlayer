@@ -20,6 +20,9 @@ gladplayer-audio = { path = "audio", version = "0.1.0" }
 gladplayer-library = { path = "library", version = "0.1.0" }
 gladplayer-store = { path = "store", version = "0.1.0" }
 
+# Аудио-стек M1 — обоснование по каждому крейту в ADR-0015 (INV-7).
+cpal = "0.15.3"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
