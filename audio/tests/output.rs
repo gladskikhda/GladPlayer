@@ -12,6 +12,10 @@ use gladplayer_audio::output::{OutputBackend, RenderFn, StreamSpec};
 /// Сколько ждём, пока поток отработает несколько блоков.
 const WAIT: Duration = Duration::from_millis(150);
 
+/// Окно сторожа частоты: при частоте 0 блок должен укладываться в него
+/// (частота ограничена снизу 8 кГц — блок 64 мс).
+const ZERO_RATE_WAIT: Duration = Duration::from_millis(300);
+
 /// Кадров за один вызов колбэка — размер блока null-бэкенда.
 const BLOCK_FRAMES: usize = 512;
 
@@ -215,11 +219,17 @@ fn null_backend_limits_zero_sample_rate() {
             probe.render(),
         )
         .expect("null-бэкенд открывается");
-    sleep(Duration::from_millis(100));
-    assert!(probe.calls() >= 1, "поток должен работать и при частоте 0");
-    // Частота ограничена снизу, поэтому закрытие не ждёт длинный блок.
-    let started = Instant::now();
+    sleep(ZERO_RATE_WAIT);
+    // Сторож смотрит на темп ДО остановки потока: `join()` ждёт конца
+    // текущего блока, а без ограничения частоты снизу блок длился бы сотни
+    // секунд — отказ должен быть быстрым, а не многосекундным зависанием.
+    let calls = probe.calls();
+    if calls < 2 {
+        // Ручку не сбрасываем: `Drop` тоже ждёт конца блока, и сброс
+        // превратил бы быстрый отказ в многосекундное зависание. Поток
+        // завершится вместе с процессом.
+        Box::leak(Box::new(handle));
+        panic!("частота 0 не ограничена снизу: {calls} вызовов за {ZERO_RATE_WAIT:?}");
+    }
     handle.stop();
-    let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_secs(1), "stop завис: {elapsed:?}");
 }

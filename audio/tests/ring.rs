@@ -1,7 +1,10 @@
 //! Кольцо и микшер: порядок каналов, громкость, лимитер, сведение в моно.
 
-use gladplayer_audio::mixer::Mixer;
-use gladplayer_audio::ring::{RingFull, RingProducer, UnderrunCounter};
+use gladplayer_audio::mixer::{LIMIT, Mixer};
+use gladplayer_audio::ring::{
+    MAX_CHANNELS, PREFILL_FRAMES, RING_FRAMES, RING_WRITE_FRAMES, RingFull, RingProducer,
+    UnderrunCounter,
+};
 
 #[test]
 fn ring_roundtrip_keeps_channel_order() {
@@ -51,22 +54,46 @@ fn ring_flush_drops_old_frames() {
 }
 
 #[test]
+#[should_panic(expected = "кольцо умеет от 1 до 2 каналов")]
+fn ring_rejects_zero_channels() {
+    let _ = RingProducer::new(0);
+}
+
+#[test]
+#[should_panic(expected = "кольцо умеет от 1 до 2 каналов")]
+fn ring_rejects_more_than_two_channels() {
+    let _ = RingProducer::new(3);
+}
+
+#[test]
+fn ring_constants_match_the_spec() {
+    // Ёмкость кольца — 4096 кадров, prefill — половина ёмкости, блок записи —
+    // четверть (docs/04-audio.md, §5).
+    assert_eq!(RING_FRAMES, 4096);
+    assert_eq!(PREFILL_FRAMES, 2048);
+    assert_eq!(RING_WRITE_FRAMES, 1024);
+    assert_eq!(MAX_CHANNELS, 2);
+}
+
+#[test]
 fn ring_full_does_not_write_block_partially() {
     let (mut producer, mut consumer) = RingProducer::new(2);
-    // Заполняем кольцо целиком: 4096 кадров по 2 сэмпла — 8192 сэмплов.
-    let block = vec![0.5_f32; 8192];
+    // Заполняем кольцо так, чтобы остался ровно один свободный кадр:
+    // 4095 кадров по 2 сэмпла — 8190 сэмплов из 8192.
+    let block = vec![0.5_f32; 8190];
     producer.push_frames(&block).expect("кольцо пусто");
-    assert_eq!(producer.slots_free(), 0);
-    assert_eq!(producer.frames_used(), 4096);
-    // Места нет: блок не пишется целиком, вызывающий код сохранит его и
-    // запишет позже (docs/04-audio.md, §5).
-    let full = producer.push_frames(&[0.25, 0.25]).unwrap_err();
+    assert_eq!(producer.slots_free(), 1);
+    assert_eq!(producer.frames_used(), 4095);
+    // Блок из двух кадров не помещается в один свободный кадр: не пишется
+    // ничего целиком, ошибка возвращается вызывающему (docs/04-audio.md, §5).
+    let full = producer.push_frames(&[0.25, 0.25, 0.25, 0.25]).unwrap_err();
     assert_eq!(full, RingFull);
-    // Частичной записи нет: в кольце остались прежние данные.
+    // Частичной записи нет: свободный кадр на месте, данные прежние.
+    assert_eq!(producer.slots_free(), 1);
+    assert_eq!(producer.frames_used(), 4095);
     let mut interleaved = vec![0.0_f32; 2];
     assert_eq!(consumer.read_frames(&mut interleaved), 1);
     assert_eq!(interleaved, vec![0.5, 0.5]);
-    assert_eq!(producer.frames_used(), 4095);
 }
 
 #[test]
@@ -186,6 +213,24 @@ fn mixer_rejects_more_than_two_channels() {
 #[should_panic(expected = "микшер умеет от 1 до 2 каналов")]
 fn mixer_rejects_zero_channels() {
     let _mixer = Mixer::new(0);
+}
+
+#[test]
+fn mixer_limit_threshold_is_public_constant() {
+    let mixer = Mixer::new(2);
+    let mut out = vec![0.0_f32; 2];
+    // Ровно на пороге лимитер — тождество: превышения ещё нет.
+    mixer.mix(&[LIMIT, LIMIT], 1, &mut out);
+    assert!(
+        (out[0] - LIMIT).abs() < 1e-6,
+        "на пороге лимитер — тождество: {}",
+        out[0]
+    );
+    // Чуть выше порога — мягкое смягчение, но не ноль и не жёсткий срез.
+    let above = LIMIT * 1.01;
+    mixer.mix(&[above, above], 1, &mut out);
+    assert!(out[0] < above, "выше порога лимитер смягчает: {}", out[0]);
+    assert!(out[0] > 0.7, "выше порога лимитер смягчает: {}", out[0]);
 }
 
 #[test]

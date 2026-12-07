@@ -173,3 +173,46 @@ impl RingConsumer {
         &self.underruns
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RingProducer;
+
+    /// Положить в кольцо произвольные сэмплы — мимо `push_frames`.
+    ///
+    /// `push_frames` требует кратности `channels` (в debug — жёсткой
+    /// проверкой), а неполный кадр в кольце — ровно тот случай, который
+    /// закрывает перенос хвоста кадра.
+    fn push_raw(producer: &mut RingProducer, samples: &[f32]) {
+        assert!(
+            producer.producer.push_entire_slice(samples).is_ok(),
+            "в кольце есть место"
+        );
+    }
+
+    #[test]
+    fn partial_frame_is_carried_into_next_read() {
+        let (mut producer, mut consumer) = RingProducer::new(2);
+        // Кадр (1.0, 2.0) и половина следующего кадра (3.0).
+        push_raw(&mut producer, &[1.0, 2.0, 3.0]);
+
+        let mut interleaved = vec![0.0_f32; 4];
+        // Первые два сэмпла — целый кадр, третий уходит в остаток.
+        assert_eq!(consumer.read_frames(&mut interleaved), 1);
+        assert_eq!(interleaved[..2], [1.0, 2.0]);
+        assert_eq!(consumer.carry_len, 1);
+        assert_eq!(consumer.carry[0], 3.0);
+
+        // Кольцо пусто: остаток кадра ждёт следующего сэмпла и не теряется.
+        assert_eq!(consumer.read_frames(&mut interleaved), 0);
+        assert_eq!(consumer.carry_len, 1);
+        assert_eq!(consumer.carry[0], 3.0);
+
+        // Докладываем правый канал: хвост собирает кадр, каналы не
+        // разъезжаются (docs/04-audio.md, §5).
+        push_raw(&mut producer, &[4.0]);
+        assert_eq!(consumer.read_frames(&mut interleaved), 1);
+        assert_eq!(interleaved[..2], [3.0, 4.0]);
+        assert_eq!(consumer.carry_len, 0);
+    }
+}
