@@ -94,9 +94,48 @@ fn clean_plan() -> String {
     )
 }
 
+/// Код файла очереди: им заполняется и репозиторий, и план.
+fn queue_code() -> String {
+    "pub fn new() -> Self\n{\n    Self::default()\n}\n".to_owned()
+}
+
+/// План с одной секцией и файлом крейта `library`.
+fn library_plan() -> String {
+    format!(
+        "# План\n\
+         \n\
+         ## Глобальные ограничения\n\
+         \n\
+         ## Карта файлов\n\
+         \n\
+         **Закрытые задачи: 6.**\n\
+         \n\
+         | Файл | Ответственность | Задача |\n\
+         |---|---|---|\n\
+         | `library/src/queue.rs` | очередь | 6 |\n\
+         \n\
+         ## Цепочка PR\n\
+         \n\
+         ---\n\
+         \n\
+         ### Task 6: очередь\n\
+         \n\
+         `library/src/queue.rs` — файл целиком:\n\
+         \n\
+         ```rust\n\
+         {code}```\n",
+        code = queue_code()
+    )
+}
+
 /// Записать фикстуры: репозиторий с файлом и план.
 fn fixture(dir: &Path, code: &str, plan: &str) -> PathBuf {
-    let file = dir.join("audio").join("src").join("engine.rs");
+    fixture_at(dir, "audio/src/engine.rs", code, plan)
+}
+
+/// Записать фикстуры: репозиторий с файлом по произвольному пути и план.
+fn fixture_at(dir: &Path, relative: &str, code: &str, plan: &str) -> PathBuf {
+    let file = dir.join(relative);
     fs::create_dir_all(file.parent().expect("каталог файла")).expect("каталог создаётся");
     fs::write(&file, code).expect("файл записывается");
     let plan_path = dir.join("plan.md");
@@ -286,5 +325,22 @@ fn append_word_is_case_insensitive() {
     assert!(
         violations.is_empty(),
         "маркер «Дописать» должен дописывать блок в конец файла: {violations:#?}"
+    );
+}
+
+#[test]
+fn library_file_is_recognised() {
+    let dir = temp_dir("library_file_is_recognised");
+    // Файл крейта `library` — такой же код закрытой секции, как и файл
+    // крейта `audio`: сопоставлять его обязательно, иначе секция задачи 6
+    // даёт `block-unmapped`.
+    let plan_path = fixture_at(&dir, "library/src/queue.rs", &queue_code(), &library_plan());
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "файл крейта library должен распознаваться: {violations:#?}"
     );
 }
