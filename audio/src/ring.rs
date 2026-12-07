@@ -209,8 +209,9 @@ mod tests {
         assert_eq!(consumer.carry[0], 3.0);
 
         // Докладываем правый канал: хвост собирает кадр, каналы не
-        // разъезжаются. Кадр — это `channels` сэмплов (docs/04-audio.md, §5),
-        // а хвост неполного кадра переносится в следующее чтение.
+        // разъезжаются. Кадр — это `channels` сэмплов подряд
+        // (docs/04-audio.md, §1), а хвост неполного кадра переносится в
+        // следующее чтение (docs/04-audio.md, §5).
         push_raw(&mut producer, &[4.0]);
         assert_eq!(consumer.read_frames(&mut interleaved), 1);
         assert_eq!(interleaved[..2], [3.0, 4.0]);

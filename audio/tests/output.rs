@@ -16,6 +16,9 @@ const WAIT: Duration = Duration::from_millis(150);
 /// Щедрое (1 с), потому что перегруженный раннер может отложить поток.
 const WAIT_LONG: Duration = Duration::from_millis(1_000);
 
+/// Шаг опроса при ожидании первого вызова render.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
 /// Кадров за один вызов колбэка — размер блока null-бэкенда.
 const BLOCK_FRAMES: usize = 512;
 
@@ -74,6 +77,22 @@ impl Probe {
 
     fn gap_us(&self) -> u64 {
         self.gap_us.load(Ordering::Relaxed)
+    }
+}
+
+/// Дождаться выполнения условия, но не дольше `WAIT_LONG`.
+///
+/// Окно щедрое (1 с): перегруженный раннер может отложить поток, и тест не
+/// должен падать из-за планировщика ОС. Шаг опроса короткий, поэтому на
+/// нормальной машине ожидание короткое.
+fn wait_until(condition: impl Fn() -> bool, what: &str) {
+    let deadline = Instant::now() + WAIT_LONG;
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "{what} не выполнилось за {WAIT_LONG:?}"
+        );
+        sleep(POLL_INTERVAL);
     }
 }
 
@@ -154,8 +173,10 @@ fn null_backend_honors_channel_count_of_spec() {
             probe.render(),
         )
         .expect("null-бэкенд открывается");
-    sleep(Duration::from_millis(50));
-    assert!(probe.calls() >= 1, "поток должен работать");
+    wait_until(
+        || probe.calls() >= 1 && probe.buffer_len() > 0,
+        "поток должен работать и заполнить буфер",
+    );
     // Моно: буфер колбэка — 512 кадров по одному сэмплу.
     assert_eq!(probe.buffer_len(), BLOCK_FRAMES);
     handle.stop();
@@ -174,8 +195,7 @@ fn null_backend_stops_when_handle_is_dropped() {
             probe.render(),
         )
         .expect("null-бэкенд открывается");
-    sleep(Duration::from_millis(50));
-    assert!(probe.calls() >= 1, "поток должен работать");
+    wait_until(|| probe.calls() >= 1, "поток должен работать");
     drop(handle);
     // Drop закрывает поток: счётчик больше не растёт.
     let after_drop = probe.calls();
@@ -250,8 +270,10 @@ fn null_backend_treats_zero_channels_as_mono() {
             probe.render(),
         )
         .expect("null-бэкенд открывается");
-    sleep(Duration::from_millis(50));
-    assert!(probe.calls() >= 1, "поток должен работать");
+    wait_until(
+        || probe.calls() >= 1 && probe.buffer_len() > 0,
+        "поток должен работать и заполнить буфер",
+    );
     // Ноль каналов трактуется как моно: буфер колбэка — 512 сэмплов.
     assert_eq!(probe.buffer_len(), BLOCK_FRAMES);
     handle.stop();
