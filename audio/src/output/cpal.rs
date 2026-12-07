@@ -128,23 +128,17 @@ impl OutputBackend for CpalBackend {
                 // Буфер f32 выделяется здесь, до колбэка: внутри колбэка
                 // аллокаций быть не должно (INV-3).
                 let mut scratch = vec![0.0_f32; MAX_SAMPLES];
-                let mut previous = 0.0_f32;
+                let mut dither = Dither::default();
                 let errors = Arc::clone(&self.errors);
                 device.build_output_stream::<i16, _, _>(
                     &config,
                     move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
                         let need = data.len().min(scratch.len());
                         render(&mut scratch[..need]);
-                        for (index, sample) in data.iter_mut().enumerate() {
-                            if index >= need {
-                                *sample = 0;
-                                continue;
-                            }
-                            // Дизеринг TPDF (docs/04-audio.md, §4).
-                            let white = pseudo_random();
-                            let value = scratch[index] + (white - previous);
-                            previous = white;
-                            *sample = (value.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        dither.convert(&scratch[..need], &mut data[..need]);
+                        // Хвост буфера драйвера — тишина.
+                        for sample in &mut data[need..] {
+                            *sample = 0;
                         }
                     },
                     move |_err| {
@@ -199,6 +193,35 @@ impl OutputBackend for CpalBackend {
 
     fn take_output_errors(&mut self) -> u64 {
         self.errors.swap(0, Ordering::Relaxed)
+    }
+}
+
+/// Состояние дизеринга TPDF между вызовами колбэка.
+///
+/// Разность двух соседних значений шума даёт шум TPDF: он не зависит от
+/// сигнала и не слышен как тон (`docs/04-audio.md`, §4).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Dither {
+    /// Предыдущее значение шума.
+    previous: f32,
+}
+
+impl Dither {
+    /// Перевести сэмплы `f32` в `i16` с дизерингом TPDF.
+    ///
+    /// Чистая функция: без аллокаций, без блокировок и без логов. Вызывается
+    /// из RT-колбэка драйвера (INV-3) и меряется профилем INV-3.
+    ///
+    /// Сэмплы сверх длины `input` считаются тишиной: буфер драйвера может
+    /// быть длиннее, чем данные микшера.
+    pub(crate) fn convert(&mut self, input: &[f32], output: &mut [i16]) {
+        for (index, sample) in output.iter_mut().enumerate() {
+            let value = input.get(index).copied().unwrap_or(0.0);
+            let white = pseudo_random();
+            let dithered = value + (white - self.previous);
+            self.previous = white;
+            *sample = (dithered.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        }
     }
 }
 

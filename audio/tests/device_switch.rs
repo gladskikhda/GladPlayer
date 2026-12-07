@@ -19,6 +19,12 @@ const POSITION_FLOOR: Duration = Duration::from_millis(50);
 /// Длительность трека-тишины: длиннее окна теста, чтобы трек не кончился.
 const TRACK: Duration = Duration::from_secs(30);
 
+/// Имя устройства, которого нет: воркер пройдёт три попытки с паузой.
+const MISSING_DEVICE: &str = "no-such-device";
+
+/// Порог, за которым смена устройства считается блокировкой UI-потока.
+const SWITCH_BUDGET: Duration = Duration::from_millis(100);
+
 /// Дождаться выполнения условия, но не дольше `WAIT`.
 fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
     let deadline = Instant::now() + WAIT;
@@ -108,5 +114,26 @@ fn second_switch_is_rejected_while_the_first_is_running() {
     assert!(
         second.is_err(),
         "второе переключение принято, хотя первое ещё идёт"
+    );
+}
+
+#[test]
+fn set_output_does_not_block_the_caller() {
+    let mut engine =
+        Engine::start(Box::new(NullBackend::new(NullMode::Fast))).expect("движок запустился");
+    // Устройства с таким именем нет: воркер пройдёт три попытки с паузой
+    // 200 мс (`docs/04-audio.md`, §4) — но ждать должна не UI-память.
+    let started = Instant::now();
+    engine
+        .send(Command::SetOutput {
+            device: Some(MISSING_DEVICE.to_owned()),
+        })
+        .expect("команда принята");
+    let elapsed = started.elapsed();
+    // Порог щедрый: он ловит именно блокировку UI-потока (сотни
+    // миллисекунд), а не микросекундные колебания планировщика.
+    assert!(
+        elapsed < SWITCH_BUDGET,
+        "смена устройства заблокировала UI-поток на {elapsed:?}"
     );
 }

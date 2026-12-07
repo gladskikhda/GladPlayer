@@ -50,6 +50,10 @@ const DEVICE_ATTEMPTS: usize = 3;
 /// Пауза между попытками открыть устройство вывода (`docs/04-audio.md`, §4).
 const DEVICE_RETRY_PAUSE: Duration = Duration::from_millis(200);
 
+/// Часть паузы между попытками: пауза идёт частями, чтобы отмена смены
+/// устройства не ждала её целиком.
+const DEVICE_RETRY_SLICE: Duration = Duration::from_millis(10);
+
 /// Каналы и флаги, общие для движка и декодер-потоков.
 ///
 /// Канал команд живёт в движке: декодер-поток забирает копию приёмника на
@@ -92,6 +96,10 @@ pub struct Engine {
     decoder_stop: Option<Arc<AtomicBool>>,
     /// Результат смены устройства: его присылает воркер.
     switch: Option<Receiver<SwitchResult>>,
+    /// Поток воркера смены устройства: он присоединяется в [`Drop`].
+    switch_worker: Option<JoinHandle<()>>,
+    /// Флаг отмены смены устройства: его снимает [`Engine::stop`].
+    switch_cancel: Arc<AtomicBool>,
     /// Текущий трек — нужен, чтобы восстановить его после смены устройства.
     current_source: Option<TrackSource>,
     /// Последняя позиция, прочитанная из событий.
@@ -118,6 +126,8 @@ impl Engine {
             decoder: Some(decoder),
             decoder_stop: Some(decoder_stop),
             switch: None,
+            switch_worker: None,
+            switch_cancel: Arc::new(AtomicBool::new(false)),
             current_source: None,
             current_position: Duration::ZERO,
         })
@@ -161,12 +171,20 @@ impl Engine {
     }
 
     /// Приёмник событий: интерфейс читает его в цикле кадра.
+    ///
+    /// Только чтение: результат смены устройства забирает
+    /// [`Engine::pump_events`].
     pub fn events(&self) -> &Receiver<Event> {
         &self.channels.events_rx
     }
 
     /// Забрать события; позиция запоминается для восстановления при смене
     /// устройства.
+    ///
+    /// Это **единственный** способ забрать результат смены устройства: пока
+    /// результат не забран, движок считает смену незавершённой и вторую смену
+    /// не примет. Читать события через [`Engine::events`] — можно, но смену
+    /// это не завершает.
     pub fn pump_events(&mut self) -> Vec<Event> {
         self.take_switch_result();
         let mut events = Vec::new();
@@ -223,17 +241,28 @@ impl Engine {
         // последняя прочитанная.
         let position = self.position().max(self.current_position);
         let (result_tx, result_rx) = crossbeam_channel::bounded(1);
-        std::thread::Builder::new()
+        let cancel = Arc::clone(&self.switch_cancel);
+        let worker = std::thread::Builder::new()
             .name("gladplayer-switch".to_owned())
             .spawn(move || {
-                let result =
-                    switch_worker(channels, decoder, decoder_stop, device, source, position);
+                let result = switch_worker(
+                    channels,
+                    decoder,
+                    decoder_stop,
+                    device,
+                    source,
+                    position,
+                    cancel,
+                );
                 let _ = result_tx.send(result);
             })
             .map_err(|err| AudioError::Device(err.to_string()))?;
         // Канал подхватается только после успешного запуска воркера: иначе
         // движок навсегда отказывал бы в следующей смене устройства.
         self.switch = Some(result_rx);
+        // Handle воркера остаётся в движке: поток присоединяется в [`Drop`]
+        // и не продолжает жить после уничтожения движка.
+        self.switch_worker = Some(worker);
         Ok(())
     }
 
@@ -271,12 +300,21 @@ impl Engine {
         if let Some(stop) = &self.decoder_stop {
             stop.store(true, Ordering::Relaxed);
         }
+        // Смена устройства отменяется: воркер должен закончиться быстро,
+        // иначе он продолжит трогать устройство после остановки движка.
+        self.switch_cancel.store(true, Ordering::Relaxed);
     }
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+        // Воркер смены устройства присоединяется: поток не остаётся
+        // отсоединённым после уничтожения движка. Присоединение не
+        // блокирует надолго — воркер отменён флагом и заканчивается быстро.
+        if let Some(worker) = self.switch_worker.take() {
+            let _ = worker.join();
+        }
         if let Some(decoder) = self.decoder.take() {
             let _ = decoder.join();
         }
@@ -296,6 +334,10 @@ struct SwitchResult {
 ///
 /// UI-поток не ждёт открытия устройства (INV-4), поэтому и пауза между
 /// попытками, и перезапуск декодер-потока живут здесь.
+///
+/// `cancel` — флаг отмены: его снимает [`Engine::stop`]. Отменённая смена
+/// не трогает устройство и заканчивается быстро — иначе поток воркера
+/// продолжал бы жить после уничтожения движка.
 fn switch_worker(
     channels: Channels,
     old_decoder: Option<JoinHandle<()>>,
@@ -303,6 +345,7 @@ fn switch_worker(
     device: Option<String>,
     source: Option<TrackSource>,
     position: Duration,
+    cancel: Arc<AtomicBool>,
 ) -> SwitchResult {
     // 1. Остановить прежний поток и дождаться его завершения.
     //    Команда уходит в канал **до** сброса флага: иначе прежний поток
@@ -319,6 +362,10 @@ fn switch_worker(
     //    (`docs/04-audio.md`, §4).
     let mut attempt = 0;
     let (backend, failed) = loop {
+        if cancel.load(Ordering::Relaxed) {
+            // Смена отменена: устройство не трогаем.
+            return cancelled();
+        }
         attempt += 1;
         let backend = crate::output::select_backend(device.clone());
         if backend.is_available() {
@@ -332,9 +379,19 @@ fn switch_worker(
             break (fallback, Some(AudioError::DeviceUnavailable));
         }
         tracing::warn!("устройство вывода недоступно, попытка {attempt}");
-        std::thread::sleep(DEVICE_RETRY_PAUSE);
+        // Пауза идёт частями: отмена смены не должна ждать её целиком.
+        let slices = (DEVICE_RETRY_PAUSE.as_millis() / DEVICE_RETRY_SLICE.as_millis()) as u32;
+        for _ in 0..slices {
+            if cancel.load(Ordering::Relaxed) {
+                return cancelled();
+            }
+            std::thread::sleep(DEVICE_RETRY_SLICE);
+        }
     };
-    // 3. Новый декодер-поток.
+    // 3. Новый декодер-поток. После отмены устройство не трогаем.
+    if cancel.load(Ordering::Relaxed) {
+        return cancelled();
+    }
     let (decoder, stop) = match spawn_decoder(backend, &channels) {
         Ok(pair) => pair,
         Err(err) => {
@@ -358,6 +415,14 @@ fn switch_worker(
     SwitchResult {
         decoder: Some((decoder, stop)),
         error: failed,
+    }
+}
+
+/// Результат отменённой смены: устройство не тронуто, ошибки нет.
+fn cancelled() -> SwitchResult {
+    SwitchResult {
+        decoder: None,
+        error: None,
     }
 }
 
@@ -887,7 +952,8 @@ mod rt_profile {
     //! Профиль INV-3 полного RT-пути: колбэк, который отдаётся драйверу.
     //!
     //! Измеряется ровно то, что есть в нашем коде: чтение кольца, сведение и
-    //! счётчики в замыкании колбэка (`build_render`).
+    //! счётчики в замыкании колбэка (`build_render`), а также перевод в `i16`
+    //! с дизерингом (`output::cpal::Dither`).
     //!
     //! **Что профилем не покрывается:** внутренние аллокации самого `cpal` —
     //! прежде всего буфер, который драйвер выделяет при открытии потока.
@@ -896,17 +962,26 @@ mod rt_profile {
     //! Тест детерминирован и не требует звукового устройства: драйвером
     //! работает null-бэкенд (он зовёт колбэк так же, как драйвер устройства),
     //! а кольцо наполняет сам тест. Наличие устройства — отдельная проверка
-    //! (`audio/tests/output.rs`).
+    //! (`audio/tests/devices.rs`).
+    //!
+    //! **Измерение идёт в отдельном процессе:** счётчик `dhat` считает
+    //! аллокации всего процесса, а тесты бинарника идут параллельно — их
+    //! аллокации попали бы в окно измерения. Поэтому тест запускает сам себя
+    //! с переменной окружения и измеряет уже в отдельном процессе.
 
     use std::time::{Duration, Instant};
 
     use super::{RING_PLAY, Shared, build_render};
     use crate::mixer::Mixer;
+    use crate::output::cpal::Dither;
     use crate::output::null::{NullBackend, NullMode};
     use crate::output::{OutputBackend, StreamSpec};
     use crate::ring::RingProducer;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+    /// Переменная окружения: тест запущен как «ребёнок» профиля.
+    const PROFILE_CHILD: &str = "GLADPLAYER_PROFILE_CHILD";
 
     /// Кадров в одном блоке колбэка null-бэкенда.
     const BLOCK_FRAMES: usize = 512;
@@ -920,6 +995,28 @@ mod rt_profile {
 
     /// Окно измерения: сколько времени колбэк работает под профилем.
     const WINDOW: Duration = Duration::from_millis(200);
+
+    /// Измерить в отдельном процессе: запустить тот же тест с переменной
+    /// окружения и дождаться его результата.
+    fn measure_in_child(test_name: &str) {
+        let exe = std::env::current_exe().expect("путь к тестовому бинарнику");
+        let output = std::process::Command::new(exe)
+            .args(["--exact", test_name, "--nocapture"])
+            .env(PROFILE_CHILD, "1")
+            .output()
+            .expect("профиль запускается в отдельном процессе");
+        assert!(
+            output.status.success(),
+            "профиль INV-3 не прошёл:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Тест запущен как «ребёнок» профиля: пора измерять.
+    fn is_profile_child() -> bool {
+        std::env::var_os(PROFILE_CHILD).is_some()
+    }
 
     /// Дождаться выполнения условия, но не дольше `WAIT`.
     fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
@@ -949,6 +1046,15 @@ mod rt_profile {
 
     #[test]
     fn render_callback_does_not_allocate() {
+        if is_profile_child() {
+            measure_render_callback();
+            return;
+        }
+        measure_in_child("engine::rt_profile::render_callback_does_not_allocate");
+    }
+
+    /// Измерение: колбэк движка не аллоцирует.
+    fn measure_render_callback() {
         let _profiler = dhat::Profiler::builder().testing().build();
 
         let (mut producer, consumer) = RingProducer::new(2);
@@ -994,5 +1100,83 @@ mod rt_profile {
         handle.stop();
         let allocated = after - before;
         assert_eq!(allocated, 0, "RT-колбэк аллоцировал {allocated} блок(ов)");
+    }
+
+    #[test]
+    fn i16_conversion_does_not_allocate() {
+        if is_profile_child() {
+            measure_i16_conversion();
+            return;
+        }
+        measure_in_child("engine::rt_profile::i16_conversion_does_not_allocate");
+    }
+
+    /// Измерение: перевод в `i16` с дизерингом не аллоцирует.
+    fn measure_i16_conversion() {
+        let _profiler = dhat::Profiler::builder().testing().build();
+
+        let input = vec![0.25_f32; BLOCK_FRAMES * 2];
+        let mut output = vec![0_i16; BLOCK_FRAMES * 2];
+        let mut dither = Dither::default();
+
+        // Прогрев: состояние дизеринга готово до окна измерения.
+        dither.convert(&input, &mut output);
+
+        let before = dhat::HeapStats::get().total_blocks;
+        for _ in 0..64 {
+            dither.convert(&input, &mut output);
+        }
+        let after = dhat::HeapStats::get().total_blocks;
+
+        let allocated = after - before;
+        assert_eq!(
+            allocated, 0,
+            "перевод в i16 с дизерингом аллоцировал {allocated} блок(ов)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod switch_lifecycle {
+    //! Воркер смены устройства не переживает движок.
+    //!
+    //! Воркер отменяется флагом остановки и присоединяется в `Drop`: поток не
+    //! остаётся отсоединённым и не трогает устройство после уничтожения
+    //! движка.
+
+    use std::time::Duration;
+
+    use crossbeam_channel::RecvTimeoutError;
+
+    use super::Engine;
+    use crate::command::Command;
+    use crate::output::null::{NullBackend, NullMode};
+
+    /// Устройства с таким именем нет: воркер пройдёт три попытки с паузой.
+    const MISSING_DEVICE: &str = "no-such-device";
+
+    #[test]
+    fn worker_does_not_outlive_the_engine() {
+        let mut engine =
+            Engine::start(Box::new(NullBackend::new(NullMode::Fast))).expect("движок запустился");
+        // Копия приёмника событий: канал жив, пока жив поток воркера, — по
+        // разрыву канала видно, что воркер закончился.
+        let events = (*engine.events()).clone();
+        engine
+            .send(Command::SetOutput {
+                device: Some(MISSING_DEVICE.to_owned()),
+            })
+            .expect("команда принята");
+        drop(engine);
+        // Остановка движка присылает события — они не важны; важно, что после
+        // них канал разрывается: значит, воркер закончился вместе с движком.
+        while events.try_recv().is_ok() {}
+        // Воркер отменён и присоединён в `Drop`: все отправители событий
+        // уничтожены, и приёмник сразу сообщает о разрыве канала.
+        let result = events.recv_timeout(Duration::ZERO);
+        assert!(
+            matches!(result, Err(RecvTimeoutError::Disconnected)),
+            "поток воркера не закончился вместе с движком: {result:?}"
+        );
     }
 }
