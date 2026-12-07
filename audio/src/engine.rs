@@ -15,7 +15,9 @@ use crate::decode::{SilenceDecoder, TrackDecoder};
 use crate::event::{AudioError, EndReason, Event, Transport};
 use crate::mixer::Mixer;
 use crate::output::{DEFAULT_SAMPLE_RATE, OutputBackend, OutputHandle, RenderFn, StreamSpec};
-use crate::ring::{PREFILL_FRAMES, RING_WRITE_FRAMES, RingFull, RingProducer, UnderrunCounter};
+use crate::ring::{
+    PREFILL_FRAMES, RING_WRITE_FRAMES, RingConsumer, RingFull, RingProducer, UnderrunCounter,
+};
 use crate::track::TrackSource;
 
 /// Частота событий позиции.
@@ -42,13 +44,58 @@ const RING_HOLD: u8 = 0;
 /// Режим кольца в колбэке: кольцо читаем и микшируем.
 const RING_PLAY: u8 = 1;
 
+/// Сколько попыток открыть устройство вывода (`docs/04-audio.md`, §4).
+const DEVICE_ATTEMPTS: usize = 3;
+
+/// Пауза между попытками открыть устройство вывода (`docs/04-audio.md`, §4).
+const DEVICE_RETRY_PAUSE: Duration = Duration::from_millis(200);
+
+/// Каналы и флаги, общие для движка и декодер-потоков.
+///
+/// Канал команд живёт в движке: декодер-поток забирает копию приёмника на
+/// время своей жизни, поэтому перезапуск потока (смена устройства) канал не
+/// рвёт — команда восстановления трека не теряется.
+#[derive(Clone, Debug)]
+struct Channels {
+    /// Отправитель команд: интерфейс шлёт команды сюда.
+    commands_tx: Sender<Command>,
+    /// Приёмник команд: живёт в движке, переживает перезапуск потока.
+    commands_rx: Receiver<Command>,
+    /// Отправитель событий.
+    events_tx: Sender<Event>,
+    /// Приёмник событий: нужен, чтобы вытеснять самое старое событие.
+    events_rx: Receiver<Event>,
+    /// Отчётная позиция в микросекундах: счётчик ведёт декодер-поток.
+    ///
+    /// Величина — `base + elapsed`: точка продолжения (при смене устройства
+    /// позиция переносится в новый поток) плюс время, прошедшее от неё.
+    /// Считается от начала файла, поэтому до задачи 10 (где декодер ещё не
+    /// перематывается) счётчик может опережать фактическое положение звука:
+    /// трек при смене устройства переоткрывается с начала, а позиция
+    /// сохраняется.
+    position_us: Arc<AtomicU64>,
+    /// Позиция звука внутри текущего трека в микросекундах: кадры от начала
+    /// файла. Точка продолжения (при смене устройства) входит в счётчик.
+    track_position_us: Arc<AtomicU64>,
+    /// Глобальный флаг остановки: его снимает `Engine::stop`.
+    running: Arc<AtomicBool>,
+}
+
 /// Движок аудио.
 #[derive(Debug)]
 pub struct Engine {
-    commands: Sender<Command>,
-    events: Receiver<Event>,
+    /// Каналы и флаги: общие для движка и декодер-потоков.
+    channels: Channels,
+    /// Декодер-поток: при смене устройства его забирает воркер.
     decoder: Option<JoinHandle<()>>,
-    running: Arc<AtomicBool>,
+    /// Флаг остановки текущего декодер-потока.
+    decoder_stop: Option<Arc<AtomicBool>>,
+    /// Результат смены устройства: его присылает воркер.
+    switch: Option<Receiver<SwitchResult>>,
+    /// Текущий трек — нужен, чтобы восстановить его после смены устройства.
+    current_source: Option<TrackSource>,
+    /// Последняя позиция, прочитанная из событий.
+    current_position: Duration,
 }
 
 impl Engine {
@@ -56,24 +103,23 @@ impl Engine {
     pub fn start(backend: Box<dyn OutputBackend>) -> Result<Self, AudioError> {
         let (commands_tx, commands_rx) = crossbeam_channel::bounded(64);
         let (events_tx, events_rx) = crossbeam_channel::bounded(256);
-        let running = Arc::new(AtomicBool::new(true));
-        let running_thread = Arc::clone(&running);
-        // Копия приёмника нужна декодер-потоку: при переполнении канала событий
-        // вытесняется самое старое событие (docs/03-architecture.md, §3).
-        let events_in = events_rx.clone();
-
-        let decoder = std::thread::Builder::new()
-            .name("gladplayer-decoder".to_owned())
-            .spawn(move || {
-                decoder_loop(commands_rx, events_tx, events_in, backend, running_thread);
-            })
-            .map_err(|err| AudioError::Device(err.to_string()))?;
-
+        let channels = Channels {
+            commands_tx,
+            commands_rx,
+            events_tx,
+            events_rx,
+            position_us: Arc::new(AtomicU64::new(0)),
+            track_position_us: Arc::new(AtomicU64::new(0)),
+            running: Arc::new(AtomicBool::new(true)),
+        };
+        let (decoder, decoder_stop) = spawn_decoder(backend, &channels)?;
         Ok(Self {
-            commands: commands_tx,
-            events: events_rx,
+            channels,
             decoder: Some(decoder),
-            running,
+            decoder_stop: Some(decoder_stop),
+            switch: None,
+            current_source: None,
+            current_position: Duration::ZERO,
         })
     }
 
@@ -82,7 +128,27 @@ impl Engine {
     /// `&mut self`: смена устройства вывода перезапускает декодер-поток
     /// (задача 5), а для этого нужно забрать его handle.
     pub fn send(&mut self, command: Command) -> Result<(), AudioError> {
-        match self.commands.try_send(command) {
+        match command {
+            Command::SetOutput { device } => self.set_output(device),
+            Command::Load { source, position } => {
+                self.current_source = Some(source.clone());
+                self.current_position = position;
+                self.send_to_decoder(Command::Load { source, position })
+            }
+            other => self.send_to_decoder(other),
+        }
+    }
+
+    /// Отправить команду в декодер-поток: не блокирует UI-поток (INV-4).
+    fn send_to_decoder(&self, command: Command) -> Result<(), AudioError> {
+        if self.decoder.is_none() && self.switch.is_none() {
+            // Декодер-потока нет: устройство не открылось, командам некуда
+            // деться. Команда отклоняется сразу, а не копится в канале.
+            return Err(AudioError::Device(
+                "декодер-поток не запущен: устройство вывода недоступно".to_owned(),
+            ));
+        }
+        match self.channels.commands_tx.try_send(command) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
                 tracing::warn!("аудио-очередь переполнена: команда отброшена");
@@ -96,21 +162,115 @@ impl Engine {
 
     /// Приёмник событий: интерфейс читает его в цикле кадра.
     pub fn events(&self) -> &Receiver<Event> {
-        &self.events
+        &self.channels.events_rx
+    }
+
+    /// Забрать события; позиция запоминается для восстановления при смене
+    /// устройства.
+    pub fn pump_events(&mut self) -> Vec<Event> {
+        self.take_switch_result();
+        let mut events = Vec::new();
+        while let Ok(event) = self.channels.events_rx.try_recv() {
+            if let Event::Position(position) = event {
+                self.current_position = position;
+            }
+            events.push(event);
+        }
+        events
+    }
+
+    /// Отчётная позиция воспроизведения.
+    ///
+    /// Значение берётся из счётчика, который ведёт декодер-поток: проверка
+    /// позиции не зависит от того, прочитал ли интерфейс событие позиции.
+    ///
+    /// При смене устройства позиция переносится в новый поток, поэтому
+    /// отчётная позиция опережает звук: продолжение с той же позицией
+    /// обеспечивает задача 10 (ветка `Command::Load` вызывает
+    /// `decoder.seek(position)`), а до неё трек стартует с начала.
+    pub fn position(&self) -> Duration {
+        Duration::from_micros(self.channels.position_us.load(Ordering::Relaxed))
+    }
+
+    /// Позиция звука внутри текущего трека: кадры от начала файла.
+    ///
+    /// Считается от начала файла, поэтому точка продолжения входит в счётчик
+    /// и при смене устройства позиция не откатывается к нулю. До задачи 10
+    /// (где декодер ещё не перематывается) фактическое положение звука после
+    /// смены устройства отличается: трек переоткрывается с начала, а счётчик
+    /// уже показывает сохранённую точку.
+    pub fn track_position(&self) -> Duration {
+        Duration::from_micros(self.channels.track_position_us.load(Ordering::Relaxed))
+    }
+
+    /// Сменить устройство вывода.
+    ///
+    /// UI-поток не блокируется (INV-4): переключение выполняет отдельный поток,
+    /// а результат приходит событием и подхватывается в `pump_events`.
+    pub fn set_output(&mut self, device: Option<String>) -> Result<(), AudioError> {
+        if self.switch.is_some() {
+            // Переключение уже идёт: второе не принимаем, иначе потеряется
+            // результат первого.
+            return Err(AudioError::Device(
+                "смена устройства вывода уже выполняется".to_owned(),
+            ));
+        }
+        let decoder = self.decoder.take();
+        let decoder_stop = self.decoder_stop.take();
+        let channels = self.channels.clone();
+        let source = self.current_source.clone();
+        // Точка восстановления: живая позиция, а если события ещё не читали —
+        // последняя прочитанная.
+        let position = self.position().max(self.current_position);
+        let (result_tx, result_rx) = crossbeam_channel::bounded(1);
+        std::thread::Builder::new()
+            .name("gladplayer-switch".to_owned())
+            .spawn(move || {
+                let result =
+                    switch_worker(channels, decoder, decoder_stop, device, source, position);
+                let _ = result_tx.send(result);
+            })
+            .map_err(|err| AudioError::Device(err.to_string()))?;
+        // Канал подхватается только после успешного запуска воркера: иначе
+        // движок навсегда отказывал бы в следующей смене устройства.
+        self.switch = Some(result_rx);
+        Ok(())
+    }
+
+    /// Подхватить результат смены устройства, если воркер закончил.
+    fn take_switch_result(&mut self) {
+        let result = match &self.switch {
+            Some(receiver) => receiver.try_recv().ok(),
+            None => None,
+        };
+        let Some(result) = result else {
+            return;
+        };
+        self.switch = None;
+        if let Some((decoder, stop)) = result.decoder {
+            self.decoder = Some(decoder);
+            self.decoder_stop = Some(stop);
+        }
+        if let Some(err) = result.error {
+            let _ = self.channels.events_tx.try_send(Event::Error(err));
+        }
     }
 
     /// Остановить движок.
     ///
     /// Не блокирует UI-поток (INV-4): команда уходит неблокирующе, поток
-    /// декодера останавливается по флагу `running`. Поток присоединяется в
+    /// декодера останавливается по флагам. Поток присоединяется в
     /// [`Drop`], то есть при выходе из приложения.
     ///
-    /// Команда уходит в канал **до** сброса флага: иначе декодер-поток может
+    /// Команда уходит в канал **до** сброса флагов: иначе декодер-поток может
     /// выйти по флагу, не разобрав команду, и событие `StateChanged(Stopped)`
     /// не сформируется вовсе — вызывающий не узнает, что остановка состоялась.
     pub fn stop(&mut self) {
-        let _ = self.commands.try_send(Command::Stop);
-        self.running.store(false, Ordering::Relaxed);
+        let _ = self.channels.commands_tx.try_send(Command::Stop);
+        self.channels.running.store(false, Ordering::Relaxed);
+        if let Some(stop) = &self.decoder_stop {
+            stop.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -123,15 +283,154 @@ impl Drop for Engine {
     }
 }
 
+/// Результат смены устройства: воркер вернул новый декодер-поток или ошибку.
+#[derive(Debug)]
+struct SwitchResult {
+    /// Новый декодер-поток и его флаг остановки.
+    decoder: Option<(JoinHandle<()>, Arc<AtomicBool>)>,
+    /// Ошибка: устройство открыть не удалось.
+    error: Option<AudioError>,
+}
+
+/// Смена устройства вывода: выполняется в отдельном потоке.
+///
+/// UI-поток не ждёт открытия устройства (INV-4), поэтому и пауза между
+/// попытками, и перезапуск декодер-потока живут здесь.
+fn switch_worker(
+    channels: Channels,
+    old_decoder: Option<JoinHandle<()>>,
+    old_stop: Option<Arc<AtomicBool>>,
+    device: Option<String>,
+    source: Option<TrackSource>,
+    position: Duration,
+) -> SwitchResult {
+    // 1. Остановить прежний поток и дождаться его завершения.
+    //    Команда уходит в канал **до** сброса флага: иначе прежний поток
+    //    успеет выйти по флагу, а команда останется в канале — и новый поток
+    //    применит `Stop` и сразу умрёт.
+    let _ = channels.commands_tx.try_send(Command::Stop);
+    if let Some(stop) = &old_stop {
+        stop.store(true, Ordering::Relaxed);
+    }
+    if let Some(decoder) = old_decoder {
+        let _ = decoder.join();
+    }
+    // 2. Дождаться устройства: до трёх попыток с паузой 200 мс
+    //    (`docs/04-audio.md`, §4).
+    let mut attempt = 0;
+    let (backend, failed) = loop {
+        attempt += 1;
+        let backend = crate::output::select_backend(device.clone());
+        if backend.is_available() {
+            break (backend, None);
+        }
+        if attempt >= DEVICE_ATTEMPTS {
+            // Устройство не появилось: сообщаем об ошибке и возвращаемся к
+            // устройству по умолчанию — движок остаётся рабочим.
+            tracing::warn!("устройство вывода недоступно, попытки исчерпаны");
+            let fallback = crate::output::select_backend(None);
+            break (fallback, Some(AudioError::DeviceUnavailable));
+        }
+        tracing::warn!("устройство вывода недоступно, попытка {attempt}");
+        std::thread::sleep(DEVICE_RETRY_PAUSE);
+    };
+    // 3. Новый декодер-поток.
+    let (decoder, stop) = match spawn_decoder(backend, &channels) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return SwitchResult {
+                decoder: None,
+                error: Some(err),
+            };
+        }
+    };
+    // 4. Восстановить трек: канал команд жив, команда не теряется. Позиция
+    //    переносится в новый поток. Продолжение с той же позицией обеспечивает
+    //    задача 10: ветка `Command::Load` после открытия декодера вызывает
+    //    `decoder.seek(position)`. До задачи 10 (в задаче 5) трек при смене
+    //    устройства переоткрывается с начала, а счётчик позиции сохраняется —
+    //    это осознанное временное ограничение, зафиксированное в отчёте.
+    if let Some(source) = source {
+        let _ = channels
+            .commands_tx
+            .try_send(Command::Load { source, position });
+    }
+    SwitchResult {
+        decoder: Some((decoder, stop)),
+        error: failed,
+    }
+}
+
+/// Запустить декодер-поток.
+///
+/// Поток забирает копию приёмника команд на время своей жизни и возвращает
+/// её при остановке: канал команд живёт в движке, поэтому перезапуск потока
+/// его не рвёт (команда восстановления трека не теряется).
+fn spawn_decoder(
+    backend: Box<dyn OutputBackend>,
+    channels: &Channels,
+) -> Result<(JoinHandle<()>, Arc<AtomicBool>), AudioError> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let commands = channels.commands_rx.clone();
+    let events = channels.events_tx.clone();
+    let events_in = channels.events_rx.clone();
+    let position_us = Arc::clone(&channels.position_us);
+    let track_position_us = Arc::clone(&channels.track_position_us);
+    let running = Arc::clone(&channels.running);
+    let handle = std::thread::Builder::new()
+        .name("gladplayer-decoder".to_owned())
+        .spawn(move || {
+            decoder_loop(
+                DecoderContext {
+                    commands,
+                    events,
+                    events_in,
+                    running,
+                    stop: thread_stop,
+                    position_us,
+                    track_position_us,
+                },
+                backend,
+            );
+        })
+        .map_err(|err| AudioError::Device(err.to_string()))?;
+    Ok((handle, stop))
+}
+
+/// Всё, что нужно декодер-потоку.
+struct DecoderContext {
+    /// Приёмник команд.
+    commands: Receiver<Command>,
+    /// Отправитель событий.
+    events: Sender<Event>,
+    /// Приёмник событий: нужен, чтобы вытеснять самое старое событие.
+    events_in: Receiver<Event>,
+    /// Глобальный флаг остановки.
+    running: Arc<AtomicBool>,
+    /// Флаг остановки этого потока: его снимает смена устройства.
+    stop: Arc<AtomicBool>,
+    /// Отчётная позиция в микросекундах: общий счётчик с движком.
+    position_us: Arc<AtomicU64>,
+    /// Позиция звука внутри трека в микросекундах.
+    track_position_us: Arc<AtomicU64>,
+}
+
 /// Состояние декодер-потока.
 struct DecoderState {
     decoder: Box<dyn TrackDecoder>,
     transport: Transport,
     /// Блок, который не поместился в кольцо: ждёт свободного места.
     pending: Vec<f32>,
+    /// Точка отсчёта позиции: с неё считается позиция в отчёте.
+    ///
+    /// Обычная загрузка трека начинается с нуля, а при смене устройства сюда
+    /// попадает сохранённая позиция (`docs/04-audio.md`, §4). Точная перемотка
+    /// внутри трека — задача 10.
+    position_base: Duration,
 }
 
-/// Состояние, общее для декодер-потока и RT-колбэка.
+/// Состояние, общее для декодер-потока, RT-колбэка и движка.
 struct Shared {
     /// Микшер: громкость, mute, лимитер.
     mixer: Arc<Mixer>,
@@ -145,6 +444,10 @@ struct Shared {
     flush_gen: Arc<AtomicU64>,
     /// Поколение выполненного сброса кольца.
     flushed_gen: Arc<AtomicU64>,
+    /// Отчётная позиция в микросекундах: общий счётчик с движком.
+    position_us: Arc<AtomicU64>,
+    /// Позиция звука внутри трека в микросекундах.
+    track_position_us: Arc<AtomicU64>,
 }
 
 impl Shared {
@@ -160,19 +463,30 @@ impl Shared {
 }
 
 /// Главный цикл декодер-потока.
-fn decoder_loop(
-    commands: Receiver<Command>,
-    events: Sender<Event>,
-    events_in: Receiver<Event>,
-    mut backend: Box<dyn OutputBackend>,
-    running: Arc<AtomicBool>,
-) {
+fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
+    let DecoderContext {
+        commands,
+        events,
+        events_in,
+        running,
+        stop,
+        position_us,
+        track_position_us,
+    } = context;
+    // Частота потока — частота устройства (`docs/04-audio.md`, §4).
+    let sample_rate = match backend.output_sample_rate() {
+        Ok(rate) => rate,
+        Err(err) => {
+            send_event(&events, &events_in, Event::Error(err));
+            return;
+        }
+    };
     let spec = StreamSpec {
-        sample_rate: DEFAULT_SAMPLE_RATE,
+        sample_rate,
         channels: OUTPUT_CHANNELS,
     };
     let channels = usize::from(spec.channels);
-    let (mut producer, mut consumer) = RingProducer::new(channels);
+    let (mut producer, consumer) = RingProducer::new(channels);
 
     let shared = Shared {
         mixer: Arc::new(Mixer::new(channels)),
@@ -181,42 +495,13 @@ fn decoder_loop(
         mode: Arc::new(AtomicU8::new(RING_HOLD)),
         flush_gen: Arc::new(AtomicU64::new(0)),
         flushed_gen: Arc::new(AtomicU64::new(0)),
+        position_us: Arc::clone(&position_us),
+        track_position_us: Arc::clone(&track_position_us),
     };
     // Сколько кадров декодировано и записано в кольцо.
     let decoded = AtomicU64::new(0);
 
-    // Перемеженный буфер выделяется здесь, до колбэка: внутри колбэка
-    // аллокаций быть не должно (INV-3).
-    let mut interleaved = vec![0.0_f32; MAX_BLOCK_FRAMES * channels];
-    let render_mixer = Arc::clone(&shared.mixer);
-    let render_played = Arc::clone(&shared.played);
-    let render_underruns = shared.underruns.clone();
-    let render_mode = Arc::clone(&shared.mode);
-    let render_flush = Arc::clone(&shared.flush_gen);
-    let render_flushed = Arc::clone(&shared.flushed_gen);
-    let render: RenderFn = Box::new(move |out: &mut [f32]| {
-        // Сброс кольца по запросу декодера: хвост прошлого трека — вон.
-        let want = render_flush.load(Ordering::Acquire);
-        if want != render_flushed.load(Ordering::Acquire) {
-            consumer.flush();
-            render_flushed.store(want, Ordering::Release);
-            out.fill(0.0);
-            return;
-        }
-        if render_mode.load(Ordering::Relaxed) != RING_PLAY {
-            // Кольцо не трогаем: идёт prefill или пауза.
-            out.fill(0.0);
-            return;
-        }
-        let frames = (out.len() / channels).min(MAX_BLOCK_FRAMES);
-        let read = consumer.read_frames(&mut interleaved[..frames * channels]);
-        if read < frames {
-            // Кольцо не дало кадров — считаем голодание (INV-3: без логов).
-            render_underruns.add((frames - read) as u64);
-        }
-        render_mixer.mix(&interleaved[..read * channels], read, out);
-        render_played.fetch_add(read as u64, Ordering::Relaxed);
-    });
+    let render = build_render(consumer, &shared, channels);
 
     let mut render_handle: OutputHandle = match backend.open(spec, render) {
         Ok(handle) => handle,
@@ -231,13 +516,13 @@ fn decoder_loop(
     let mut last_underrun = Instant::now();
 
     loop {
-        // 1. Команды — без блокировки. Разбор идёт **до** проверки флага:
+        // 1. Команды — без блокировки. Разбор идёт **до** проверки флагов:
         //    команда, поставленная в очередь, не должна остаться
         //    непрочитанной, когда поток выходит по флагу «пора остановиться».
         while let Ok(command) = commands.try_recv() {
             apply(command, &mut state, &decoded, &shared, &events, &events_in);
         }
-        if !running.load(Ordering::Relaxed) {
+        if !running.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
             break;
         }
 
@@ -261,7 +546,18 @@ fn decoder_loop(
             // Позиция: `frames_decoded - frames_in_ring` (docs/04-audio.md, §2).
             let in_ring = producer.frames_used() as u64;
             let frames = decoded.load(Ordering::Relaxed).saturating_sub(in_ring);
-            let position = Duration::from_secs_f64(frames as f64 / f64::from(spec.sample_rate));
+            let elapsed = Duration::from_secs_f64(frames as f64 / f64::from(spec.sample_rate));
+            // Точка отсчёта: при смене устройства позиция переносится в новый
+            // поток (`docs/04-audio.md`, §4).
+            let base = state
+                .as_ref()
+                .map_or(Duration::ZERO, |current| current.position_base);
+            let position = base + elapsed;
+            position_us.store(position.as_micros() as u64, Ordering::Relaxed);
+            // Позиция звука внутри трека: кадры от начала файла. При продолжении
+            // с сохранённой точки к времени от точки возобновления добавляется
+            // сама точка — иначе тик затирал бы её значением от нуля.
+            track_position_us.store(position.as_micros() as u64, Ordering::Relaxed);
             send_event(&events, &events_in, Event::Position(position));
         }
 
@@ -271,6 +567,19 @@ fn decoder_loop(
             let count = shared.underruns.get();
             if count > 0 {
                 send_event(&events, &events_in, Event::Underrun { count });
+            }
+            // Ошибки вывода: колбэк драйвера их только считает (INV-3), лог
+            // пишется здесь, из обычного потока.
+            let errors = backend.take_output_errors();
+            if errors > 0 {
+                tracing::warn!("ошибка вывода устройства: {errors}");
+                send_event(
+                    &events,
+                    &events_in,
+                    Event::Error(AudioError::Device(format!(
+                        "ошибка вывода устройства: {errors}"
+                    ))),
+                );
             }
         }
 
@@ -292,6 +601,48 @@ fn decoder_loop(
     }
 
     render_handle.stop();
+}
+
+/// Собрать RT-колбэк: чтение кольца, сведение и счётчики.
+///
+/// Колбэк не аллоцирует, не блокируется и не логирует (INV-3): буфер
+/// выделен здесь, до колбэка, а в пути — только атомики и кольцо.
+///
+/// Отдельная функция — чтобы профиль аллокаций (`dhat`) измерял ровно тот
+/// колбэк, который отдаётся драйверу.
+fn build_render(mut consumer: RingConsumer, shared: &Shared, channels: usize) -> RenderFn {
+    // Перемеженный буфер выделяется здесь, до колбэка: внутри колбэка
+    // аллокаций быть не должно (INV-3).
+    let mut interleaved = vec![0.0_f32; MAX_BLOCK_FRAMES * channels];
+    let render_mixer = Arc::clone(&shared.mixer);
+    let render_played = Arc::clone(&shared.played);
+    let render_underruns = shared.underruns.clone();
+    let render_mode = Arc::clone(&shared.mode);
+    let render_flush = Arc::clone(&shared.flush_gen);
+    let render_flushed = Arc::clone(&shared.flushed_gen);
+    Box::new(move |out: &mut [f32]| {
+        // Сброс кольца по запросу декодера: хвост прошлого трека — вон.
+        let want = render_flush.load(Ordering::Acquire);
+        if want != render_flushed.load(Ordering::Acquire) {
+            consumer.flush();
+            render_flushed.store(want, Ordering::Release);
+            out.fill(0.0);
+            return;
+        }
+        if render_mode.load(Ordering::Relaxed) != RING_PLAY {
+            // Кольцо не трогаем: идёт prefill или пауза.
+            out.fill(0.0);
+            return;
+        }
+        let frames = (out.len() / channels).min(MAX_BLOCK_FRAMES);
+        let read = consumer.read_frames(&mut interleaved[..frames * channels]);
+        if read < frames {
+            // Кольцо не дало кадров — считаем голодание (INV-3: без логов).
+            render_underruns.add((frames - read) as u64);
+        }
+        render_mixer.mix(&interleaved[..read * channels], read, out);
+        render_played.fetch_add(read as u64, Ordering::Relaxed);
+    })
 }
 
 /// Декодировать очередной блок и записать его в кольцо.
@@ -354,7 +705,7 @@ fn decode_step(
     }
 }
 
-/// Записать в кольцо столько кадров из `pending`, сколько помещается.
+/// Записать в кольцо столько кадров из `pending`, сколько поместится.
 ///
 /// Каждая запись — «всё или ничего» (`push_entire_slice`): если места не
 /// хватило, не записывается ничего, блок остаётся в `pending` целиком и уйдёт
@@ -401,10 +752,7 @@ fn apply(
     events_in: &Receiver<Event>,
 ) {
     match command {
-        Command::Load {
-            source,
-            position: _,
-        } => {
+        Command::Load { source, position } => {
             let decoder = match open_decoder(&source) {
                 Ok(decoder) => decoder,
                 Err(err) => {
@@ -412,12 +760,21 @@ fn apply(
                     return;
                 }
             };
-            // Позиция старта не применяется: точная перемотка — задача 10.
+            // Позиция — точка отсчёта отчёта (при смене устройства она
+            // переносится, §4). Продолжение с той же позицией обеспечивает
+            // задача 10: там ветка `Command::Load` после открытия декодера
+            // вызывает `decoder.seek(position)`.
             // Кольцо освобождаем от остатков прошлого трека.
             shared.request_flush();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
+            shared
+                .position_us
+                .store(position.as_micros() as u64, Ordering::Relaxed);
+            shared
+                .track_position_us
+                .store(position.as_micros() as u64, Ordering::Relaxed);
             let duration = decoder.duration_hint();
             send_event(
                 events,
@@ -433,6 +790,7 @@ fn apply(
                 decoder,
                 transport: Transport::Loading,
                 pending: Vec::new(),
+                position_base: position,
             });
             send_event(events, events_in, Event::StateChanged(Transport::Loading));
         }
@@ -463,11 +821,14 @@ fn apply(
             if let Some(current) = state.as_mut() {
                 current.transport = Transport::Stopped;
                 current.pending.clear();
+                current.position_base = Duration::ZERO;
             }
             shared.request_flush();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
+            shared.position_us.store(0, Ordering::Relaxed);
+            shared.track_position_us.store(0, Ordering::Relaxed);
             send_event(events, events_in, Event::StateChanged(Transport::Stopped));
         }
         Command::SetVolume(volume) => {
@@ -518,5 +879,120 @@ fn open_decoder(source: &TrackSource) -> Result<Box<dyn TrackDecoder>, AudioErro
             "декодер для {} ещё не подключён",
             path.display()
         ))),
+    }
+}
+
+#[cfg(test)]
+mod rt_profile {
+    //! Профиль INV-3 полного RT-пути: колбэк, который отдаётся драйверу.
+    //!
+    //! Измеряется ровно то, что есть в нашем коде: чтение кольца, сведение и
+    //! счётчики в замыкании колбэка (`build_render`).
+    //!
+    //! **Что профилем не покрывается:** внутренние аллокации самого `cpal` —
+    //! прежде всего буфер, который драйвер выделяет при открытии потока.
+    //! Они находятся вне нашего кода и в колбэк не входят.
+    //!
+    //! Тест детерминирован и не требует звукового устройства: драйвером
+    //! работает null-бэкенд (он зовёт колбэк так же, как драйвер устройства),
+    //! а кольцо наполняет сам тест. Наличие устройства — отдельная проверка
+    //! (`audio/tests/output.rs`).
+
+    use std::time::{Duration, Instant};
+
+    use super::{RING_PLAY, Shared, build_render};
+    use crate::mixer::Mixer;
+    use crate::output::null::{NullBackend, NullMode};
+    use crate::output::{OutputBackend, StreamSpec};
+    use crate::ring::RingProducer;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+    /// Кадров в одном блоке колбэка null-бэкенда.
+    const BLOCK_FRAMES: usize = 512;
+
+    /// Окно ожидания первого вызова колбэка: щедрое, чтобы тест не зависел
+    /// от планировщика ОС.
+    const WAIT: Duration = Duration::from_secs(3);
+
+    /// Шаг опроса при ожидании первого вызова колбэка.
+    const POLL: Duration = Duration::from_millis(5);
+
+    /// Окно измерения: сколько времени колбэк работает под профилем.
+    const WINDOW: Duration = Duration::from_millis(200);
+
+    /// Дождаться выполнения условия, но не дольше `WAIT`.
+    fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+        let deadline = Instant::now() + WAIT;
+        while !condition() {
+            assert!(
+                Instant::now() < deadline,
+                "{what} не выполнилось за {WAIT:?}"
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Состояние, общее для колбэка и теста.
+    fn shared() -> Shared {
+        Shared {
+            mixer: Arc::new(Mixer::new(2)),
+            played: Arc::new(AtomicU64::new(0)),
+            underruns: crate::ring::UnderrunCounter::new(),
+            mode: Arc::new(AtomicU8::new(RING_PLAY)),
+            flush_gen: Arc::new(AtomicU64::new(0)),
+            flushed_gen: Arc::new(AtomicU64::new(0)),
+            position_us: Arc::new(AtomicU64::new(0)),
+            track_position_us: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    #[test]
+    fn render_callback_does_not_allocate() {
+        let _profiler = dhat::Profiler::builder().testing().build();
+
+        let (mut producer, consumer) = RingProducer::new(2);
+        let shared = shared();
+        let render = build_render(consumer, &shared, 2);
+
+        // Кольцо полно до открытия потока: первый вызов колбэка читает кадры
+        // и сводит их, а не упирается в пустое кольцо.
+        let frames = vec![0.25_f32; BLOCK_FRAMES * 2];
+        producer
+            .push_frames(&frames)
+            .expect("кольцо пусто: есть место");
+
+        // Драйвер — null-бэкенд: он зовёт колбэк так же, как драйвер
+        // устройства, но без звука.
+        let mut backend = NullBackend::new(NullMode::Realtime);
+        let mut handle = backend
+            .open(
+                StreamSpec {
+                    sample_rate: crate::output::DEFAULT_SAMPLE_RATE,
+                    channels: 2,
+                },
+                render,
+            )
+            .expect("null-бэкенд открывается");
+
+        // Ждём первого вызова: к этому моменту буфер драйвера уже выделен,
+        // и в окно измерения он не попадёт.
+        wait_until(
+            || shared.played.load(Ordering::Relaxed) > 0,
+            "колбэк не отработал ни разу",
+        );
+
+        let before = dhat::HeapStats::get().total_blocks;
+        let deadline = Instant::now() + WINDOW;
+        while Instant::now() < deadline {
+            // Кольцо не пустеет: колбэк читает кадры и сводит их.
+            let _ = producer.push_frames(&frames);
+            std::thread::sleep(POLL);
+        }
+        let after = dhat::HeapStats::get().total_blocks;
+
+        handle.stop();
+        let allocated = after - before;
+        assert_eq!(allocated, 0, "RT-колбэк аллоцировал {allocated} блок(ов)");
     }
 }
