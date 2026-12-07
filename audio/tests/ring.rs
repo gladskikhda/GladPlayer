@@ -1,7 +1,7 @@
-//! Кольцо и микшер: порядок каналов, лимитер, сведение в моно.
+//! Кольцо и микшер: порядок каналов, громкость, лимитер, сведение в моно.
 
 use gladplayer_audio::mixer::Mixer;
-use gladplayer_audio::ring::RingProducer;
+use gladplayer_audio::ring::{RingFull, RingProducer, UnderrunCounter};
 
 #[test]
 fn ring_roundtrip_keeps_channel_order() {
@@ -51,6 +51,47 @@ fn ring_flush_drops_old_frames() {
 }
 
 #[test]
+fn ring_full_does_not_write_block_partially() {
+    let (mut producer, mut consumer) = RingProducer::new(2);
+    // Заполняем кольцо целиком: 4096 кадров по 2 сэмпла — 8192 сэмплов.
+    let block = vec![0.5_f32; 8192];
+    producer.push_frames(&block).expect("кольцо пусто");
+    assert_eq!(producer.slots_free(), 0);
+    assert_eq!(producer.frames_used(), 4096);
+    // Места нет: блок не пишется целиком, вызывающий код сохранит его и
+    // запишет позже (docs/04-audio.md, §5).
+    let full = producer.push_frames(&[0.25, 0.25]).unwrap_err();
+    assert_eq!(full, RingFull);
+    // Частичной записи нет: в кольце остались прежние данные.
+    let mut interleaved = vec![0.0_f32; 2];
+    assert_eq!(consumer.read_frames(&mut interleaved), 1);
+    assert_eq!(interleaved, vec![0.5, 0.5]);
+    assert_eq!(producer.frames_used(), 4095);
+}
+
+#[test]
+fn underrun_counter_counts_hungry_frames() {
+    let counter = UnderrunCounter::new();
+    assert_eq!(counter.get(), 0);
+    counter.add(3);
+    assert_eq!(counter.get(), 3);
+    // Копия счётчика — тот же счётчик: колбэк и UI видят одно значение.
+    let copy = counter.clone();
+    copy.add(4);
+    assert_eq!(counter.get(), 7);
+    assert_eq!(copy.get(), 7);
+}
+
+#[test]
+fn ring_consumer_exposes_underrun_counter() {
+    let (_producer, consumer) = RingProducer::new(2);
+    let counter = consumer.underruns();
+    assert_eq!(counter.get(), 0);
+    counter.add(12);
+    assert_eq!(consumer.underruns().get(), 12);
+}
+
+#[test]
 fn mixer_applies_cubic_volume_and_limit() {
     let mixer = Mixer::new(2);
     let mut out = vec![0.0_f32; 2];
@@ -85,4 +126,77 @@ fn mixer_sums_to_mono() {
     let mut out = vec![0.0_f32; 1];
     mixer.mix(&[1.0, 0.0], 1, &mut out);
     assert!((out[0] - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn mixer_volume_is_cubic() {
+    let mixer = Mixer::new(2);
+    mixer.set_volume(0.5);
+    assert_eq!(mixer.volume(), 0.5);
+    let mut out = vec![0.0_f32; 2];
+    mixer.mix(&[1.0, 1.0], 1, &mut out);
+    // В DSP — кубическая кривая: gain = v³ = 0,125 (docs/04-audio.md, §6).
+    // Значение ниже порога лимитера, значит выход без искажений.
+    assert!(
+        (out[0] - 0.125).abs() < 1e-6,
+        "кубическая громкость: {}",
+        out[0]
+    );
+    assert!(
+        (out[1] - 0.125).abs() < 1e-6,
+        "кубическая громкость: {}",
+        out[1]
+    );
+}
+
+#[test]
+fn mixer_volume_is_clamped_to_unit_range() {
+    let mixer = Mixer::new(2);
+    mixer.set_volume(2.0);
+    assert_eq!(mixer.volume(), 1.0);
+    mixer.set_volume(-1.0);
+    assert_eq!(mixer.volume(), 0.0);
+}
+
+#[test]
+fn mixer_mute_is_a_flag_not_a_gain_reset() {
+    let mixer = Mixer::new(2);
+    mixer.set_volume(0.5);
+    mixer.set_muted(true);
+    assert!(mixer.muted());
+    // Значение громкости сохраняется: mute — флаг, а не обнуление громкости.
+    assert_eq!(mixer.volume(), 0.5);
+    let mut out = vec![0.0_f32; 2];
+    mixer.mix(&[1.0, 1.0], 1, &mut out);
+    assert_eq!(out, vec![0.0, 0.0], "mute должен давать тишину");
+    // Снятие флага возвращает звук.
+    mixer.set_muted(false);
+    assert!(!mixer.muted());
+    mixer.mix(&[1.0, 1.0], 1, &mut out);
+    assert!((out[0] - 0.125).abs() < 1e-6, "после mute: {}", out[0]);
+}
+
+#[test]
+#[should_panic(expected = "микшер умеет от 1 до 2 каналов")]
+fn mixer_rejects_more_than_two_channels() {
+    let _mixer = Mixer::new(3);
+}
+
+#[test]
+#[should_panic(expected = "микшер умеет от 1 до 2 каналов")]
+fn mixer_rejects_zero_channels() {
+    let _mixer = Mixer::new(0);
+}
+
+#[test]
+fn mix_does_not_panic_on_short_buffers() {
+    let mixer = Mixer::new(2);
+    // Выход короче заявленного: обрабатывается столько кадров, сколько есть.
+    let mut out = vec![0.0_f32; 2];
+    mixer.mix(&[0.5, 0.5], 4, &mut out);
+    assert_eq!(out, vec![0.5, 0.5]);
+    // Вход короче заявленного: целых кадров нет — весь выход тишина.
+    let mut out = vec![9.0_f32; 8];
+    mixer.mix(&[0.5], 4, &mut out);
+    assert_eq!(out, vec![0.0; 8]);
 }

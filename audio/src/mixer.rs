@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::ring::MAX_CHANNELS;
+
 /// Порог мягкого лимитера.
 pub const LIMIT: f32 = 0.98;
 
@@ -22,11 +24,17 @@ impl Mixer {
     ///
     /// Больше двух каналов не бывает: устройство с многоканальной раскладкой
     /// открывается в стерео, сведение выполняет драйвер
-    /// (`docs/04-audio.md` §4).
+    /// (`docs/04-audio.md` §4). Столько же каналов умеет кольцо
+    /// ([`MAX_CHANNELS`](crate::ring::MAX_CHANNELS)).
+    ///
+    /// # Panics
+    ///
+    /// Если каналов не 1 и не 2 — это нарушение инварианта, а не ошибка
+    /// вызывающего (`docs/04-audio.md` §4).
     pub fn new(device_channels: usize) -> Self {
-        debug_assert!(
-            device_channels == 1 || device_channels == 2,
-            "микшер работает только с моно или стерео"
+        assert!(
+            (1..=MAX_CHANNELS).contains(&device_channels),
+            "микшер умеет от 1 до {MAX_CHANNELS} каналов"
         );
         Self {
             volume: AtomicU32::new(1.0_f32.to_bits()),
@@ -51,12 +59,28 @@ impl Mixer {
         self.muted.store(muted, Ordering::Relaxed);
     }
 
+    /// Текущее состояние флага mute.
+    pub fn muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
     /// Свести перемеженные стерео-кадры в буфер устройства.
     ///
     /// `interleaved` — `frames * 2` сэмплов (на кадр: левый, затем правый).
     /// `out` — `frames * device_channels` сэмплов; недостающие кадры — тишина.
+    ///
+    /// Размеры буферов не проверяются паникой: ошибка вызывающего не должна
+    /// ронять RT-поток — паника в колбэке невозможна по построению
+    /// (`docs/03-architecture.md` §7). Если буфер короче заявленного,
+    /// обрабатывается столько кадров, сколько реально помещается в оба
+    /// буфера, а необработанный хвост — тишина.
     pub fn mix(&self, interleaved: &[f32], frames: usize, out: &mut [f32]) {
-        debug_assert!(out.len() >= frames * self.device_channels);
+        // Сколько кадров реально можно обработать: вход и выход режутся по
+        // минимуму, поэтому за границы буферов не выходим ни в debug, ни в
+        // release.
+        let frames = frames
+            .min(interleaved.len() / 2)
+            .min(out.len() / self.device_channels);
         let gain = if self.muted.load(Ordering::Relaxed) {
             0.0
         } else {
