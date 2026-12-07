@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod lint_tokens;
+pub mod plan_check;
 
 /// Корень workspace: ближайший каталог вверх с секцией `[workspace]`.
 pub fn workspace_root() -> PathBuf {

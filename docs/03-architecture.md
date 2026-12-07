@@ -79,6 +79,9 @@ pub enum Event {
     TrackEnded { reason: EndReason },
     Loaded { duration: Option<Duration>, sample_rate: u32, channels: u8, codec: &'static str },
     Underrun { count: u64 },
+    /// Устройство вывода потеряно. В M1 событие зарезервировано: драйвер
+    /// сообщает об ошибке счётчиком, UI получает `Event::Error`
+    /// (`docs/04-audio.md`, §4). Переоткрытие по событию устройства — задача 13.
     DeviceLost,
     Error(AudioError),
 }

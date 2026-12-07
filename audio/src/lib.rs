@@ -18,3 +18,12 @@ pub use eq::EqBands;
 pub use event::{AudioError, EndReason, Event, Transport};
 pub use output::DEFAULT_SAMPLE_RATE;
 pub use track::TrackSource;
+
+/// Глобальный аллокатор юнит-тестов: счётчик аллокаций для профиля INV-3
+/// полного RT-пути (модуль `engine::rt_profile`).
+///
+/// Счётчик ставит `dhat`: свой `GlobalAlloc` потребовал бы `unsafe`, а в
+/// workspace стоит `unsafe_code = "forbid"` (AGENTS.md, INV-6).
+#[cfg(test)]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
