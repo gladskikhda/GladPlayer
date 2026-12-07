@@ -1,17 +1,14 @@
 //! Аудио-движок GladPlayer: декодер, ресемплер, эквалайзер, вывод.
 //!
-//! Потоки и обмен описаны в `docs/03-architecture.md`, §2 и §5.
+//! Потоки и обмен описаны в `docs/03-architecture.md`, §2 и §5,
+//! конвейер — в `docs/04-audio.md`.
 
-/// Состояние транспорта плеера.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Transport {
-    /// Ничего не загружено.
-    #[default]
-    Stopped,
-    /// Идёт декодирование, звук ещё не играет.
-    Loading,
-    /// Воспроизведение.
-    Playing,
-    /// Пауза.
-    Paused,
-}
+pub mod command;
+pub mod eq;
+pub mod event;
+pub mod track;
+
+pub use command::Command;
+pub use eq::EqBands;
+pub use event::{AudioError, EndReason, Event, Transport};
+pub use track::TrackSource;
