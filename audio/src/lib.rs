@@ -6,6 +6,8 @@
 pub mod command;
 pub mod eq;
 pub mod event;
+pub mod mixer;
+pub mod ring;
 pub mod track;
 
 pub use command::Command;
