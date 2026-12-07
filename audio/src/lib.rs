@@ -7,10 +7,12 @@ pub mod command;
 pub mod eq;
 pub mod event;
 pub mod mixer;
+pub mod output;
 pub mod ring;
 pub mod track;
 
 pub use command::Command;
 pub use eq::EqBands;
 pub use event::{AudioError, EndReason, Event, Transport};
+pub use output::DEFAULT_SAMPLE_RATE;
 pub use track::TrackSource;
