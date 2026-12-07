@@ -104,9 +104,13 @@ impl Engine {
     /// Не блокирует UI-поток (INV-4): команда уходит неблокирующе, поток
     /// декодера останавливается по флагу `running`. Поток присоединяется в
     /// [`Drop`], то есть при выходе из приложения.
+    ///
+    /// Команда уходит в канал **до** сброса флага: иначе декодер-поток может
+    /// выйти по флагу, не разобрав команду, и событие `StateChanged(Stopped)`
+    /// не сформируется вовсе — вызывающий не узнает, что остановка состоялась.
     pub fn stop(&mut self) {
-        self.running.store(false, Ordering::Relaxed);
         let _ = self.commands.try_send(Command::Stop);
+        self.running.store(false, Ordering::Relaxed);
     }
 }
 
@@ -226,10 +230,15 @@ fn decoder_loop(
     let mut last_position = Instant::now();
     let mut last_underrun = Instant::now();
 
-    while running.load(Ordering::Relaxed) {
-        // 1. Команды — без блокировки.
+    loop {
+        // 1. Команды — без блокировки. Разбор идёт **до** проверки флага:
+        //    команда, поставленная в очередь, не должна остаться
+        //    непрочитанной, когда поток выходит по флагу «пора остановиться».
         while let Ok(command) = commands.try_recv() {
             apply(command, &mut state, &decoded, &shared, &events, &events_in);
+        }
+        if !running.load(Ordering::Relaxed) {
+            break;
         }
 
         // 2. Декодирование — пока кольцо не заполнено. Пока кольцо не сброшено
@@ -274,6 +283,12 @@ fn decoder_loop(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+    }
+
+    // Финальный разбор команд: команда, пришедшая перед выходом потока, не
+    // должна потеряться — иначе событие `StateChanged(Stopped)` не придёт.
+    while let Ok(command) = commands.try_recv() {
+        apply(command, &mut state, &decoded, &shared, &events, &events_in);
     }
 
     render_handle.stop();

@@ -28,6 +28,21 @@ const WATCH: Duration = Duration::from_secs(1);
 /// шаг события позиции (50 мс).
 const TOLERANCE: Duration = Duration::from_millis(150);
 
+/// Сколько раз повторяем `stop()`: гонка между сбросом флага «пора
+/// остановиться» и отправкой команды проявляется в единицах процентов
+/// вызовов — нужно много вызовов, чтобы поймать регрессию.
+const STOP_ITERATIONS: usize = 100;
+
+/// Сколько потоков проверки `stop()`: проверки идут параллельно, чтобы тест
+/// не тянулся.
+const STOP_THREADS: usize = 8;
+
+/// Прогрев перед `stop()`: поток декодера должен войти в цикл.
+const STOP_WARMUP: Duration = Duration::from_millis(5);
+
+/// Окно ожидания события `StateChanged(Stopped)` после `stop()`.
+const STOP_WINDOW: Duration = Duration::from_millis(100);
+
 /// Движок на null-бэкенде реального времени.
 fn engine() -> Engine {
     // Режим `realtime`: в режиме `fast` колбэк вычитывает кольцо мгновенно и
@@ -64,6 +79,22 @@ fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
             Instant::now() < deadline,
             "{what} не выполнилось за {WAIT:?}"
         );
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Дождаться события `StateChanged(Stopped)`. `false` — событие не пришло.
+fn wait_stopped(engine: &Engine) -> bool {
+    let deadline = Instant::now() + STOP_WINDOW;
+    loop {
+        for event in drain(engine) {
+            if let Event::StateChanged(Transport::Stopped) = event {
+                return true;
+            }
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
         std::thread::sleep(POLL);
     }
 }
@@ -208,5 +239,83 @@ fn load_of_unsupported_path_reports_error() {
             failed
         },
         "движок должен сообщить об ошибке",
+    );
+}
+
+#[test]
+fn stop_reports_stopped_state() {
+    // Команда `Stop` должна дойти до декодер-потока: иначе событие
+    // `StateChanged(Stopped)` не формируется вовсе, и вызывающий не узнает,
+    // что остановка состоялась.
+    //
+    // 1. Остановка сразу после старта: поток декодера ещё не вошёл в цикл.
+    {
+        let mut engine = engine();
+        engine.stop();
+        assert!(
+            wait_stopped(&engine),
+            "stop() не прислал StateChanged(Stopped)"
+        );
+    }
+
+    // 2. Остановка после прогрева: гонка между сбросом флага «пора
+    //    остановиться» и отправкой команды в канал команд. Гонка срабатывает
+    //    в единицах процентов вызовов, поэтому вызовов делаем много, и
+    //    параллельно — чтобы тест не тянулся.
+    let mut handles = Vec::new();
+    for _ in 0..STOP_THREADS {
+        handles.push(std::thread::spawn(|| {
+            let mut losses = 0usize;
+            for _ in 0..STOP_ITERATIONS {
+                let mut engine = engine();
+                std::thread::sleep(STOP_WARMUP);
+                engine.stop();
+                if !wait_stopped(&engine) {
+                    losses += 1;
+                }
+            }
+            losses
+        }));
+    }
+    let losses: usize = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("поток проверки не упал"))
+        .sum();
+    assert_eq!(
+        losses,
+        0,
+        "stop() потерял StateChanged(Stopped) в {losses} вызовах из {}",
+        STOP_THREADS * STOP_ITERATIONS
+    );
+}
+
+#[test]
+fn prefill_threshold_is_required_for_playing() {
+    // Трек короче запаса кадров: кольцо не может набрать `PREFILL_FRAMES`
+    // кадров, поэтому транспорт не переходит в `Playing` — звук не начинается
+    // без запаса (docs/04-audio.md, §5).
+    let mut engine = engine();
+    engine
+        .send(load(Duration::from_millis(30)))
+        .expect("команда принята");
+
+    let mut states = Vec::new();
+    let mut ended = false;
+    wait_until(
+        || {
+            for event in drain(&engine) {
+                match event {
+                    Event::StateChanged(state) => states.push(state),
+                    Event::TrackEnded { .. } => ended = true,
+                    _ => {}
+                }
+            }
+            ended
+        },
+        "трек не дошёл до конца",
+    );
+    assert!(
+        !states.contains(&Transport::Playing),
+        "транспорт перешёл в Playing без запаса кадров в кольце: {states:?}"
     );
 }
