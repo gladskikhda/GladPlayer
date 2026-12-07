@@ -21,6 +21,50 @@ fn engine_code() -> String {
     "pub fn start() {}\n".to_owned()
 }
 
+/// Код файла движка во второй редакции: он отличается от первой.
+fn engine_code_v2() -> String {
+    "pub fn start() { /* вторая редакция */ }\n".to_owned()
+}
+
+/// План с одной секцией и двумя блоками одного файла.
+///
+/// `marker` — строка перед вторым блоком: по ней инструмент решает, заменяет
+/// блок файл («описать») или дописывается в конец («дописать»).
+fn two_block_plan(marker: &str, first: &str, second: &str) -> String {
+    format!(
+        "# План\n\
+         \n\
+         ## Глобальные ограничения\n\
+         \n\
+         ## Карта файлов\n\
+         \n\
+         **Закрытые задачи: 3.**\n\
+         \n\
+         | Файл | Ответственность | Задача |\n\
+         |---|---|---|\n\
+         | `audio/src/engine.rs` | движок | 3 |\n\
+         \n\
+         ## Цепочка PR\n\
+         \n\
+         ---\n\
+         \n\
+         ### Task 3: ядро\n\
+         \n\
+         `audio/src/engine.rs` — файл целиком:\n\
+         \n\
+         ```rust\n\
+         {first}```\n\
+         \n\
+         {marker}\n\
+         \n\
+         ```rust\n\
+         {second}```\n",
+        first = first,
+        marker = marker,
+        second = second,
+    )
+}
+
 /// План с одной секцией: код совпадает с репозиторием, карта файлов верна.
 fn clean_plan() -> String {
     format!(
@@ -172,5 +216,50 @@ fn workspace_plan_is_clean() {
     assert!(
         violations.is_empty(),
         "план вехи разошёлся с репозиторием: {violations:#?}"
+    );
+}
+
+#[test]
+fn describe_word_is_not_an_append_marker() {
+    let dir = temp_dir("describe_word_is_not_an_append_marker");
+    // Слово «описать» — не маркер дописывания: второй блок заменяет файл
+    // целиком, а не приписывается к первому.
+    let plan = two_block_plan(
+        "`audio/src/engine.rs` — описать поведение:",
+        &engine_code(),
+        &engine_code_v2(),
+    );
+    let plan_path = fixture(&dir, &engine_code_v2(), &plan);
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "слово «описать» не должно считаться маркером дописывания: {violations:#?}"
+    );
+}
+
+#[test]
+fn append_word_still_appends() {
+    let dir = temp_dir("append_word_still_appends");
+    // Маркер «дописать» по-прежнему дописывает блок в конец файла.
+    let plan = two_block_plan(
+        "В конец `audio/src/engine.rs` дописать:",
+        &engine_code(),
+        &engine_code_v2(),
+    );
+    let plan_path = fixture(
+        &dir,
+        &format!("{}{}", engine_code(), engine_code_v2()),
+        &plan,
+    );
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "маркер «дописать» должен дописывать блок в конец файла: {violations:#?}"
     );
 }

@@ -315,7 +315,10 @@ fn parse_blocks(lines: &[&str], section: &Section) -> Vec<Block> {
         let line = lines[index];
         if let Some(path) = code_path(line) {
             current = Some(path);
-            append = line.contains("описать");
+            // Маркер дописывания — слово «дописать». Проверять «описать»
+            // нельзя: эта подстрока входит и в слово «дописать», и такой блок
+            // (замена файла) был бы приписан к чужому файлу.
+            append = line.contains("дописать");
         }
         if line.starts_with("```rust") {
             let mut body: Vec<&str> = Vec::new();
