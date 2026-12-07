@@ -4,6 +4,8 @@
 //! конвейер — в `docs/04-audio.md`.
 
 pub mod command;
+pub mod decode;
+pub mod engine;
 pub mod eq;
 pub mod event;
 pub mod mixer;
