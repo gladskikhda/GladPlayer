@@ -21,9 +21,12 @@ const POSITION_FLOOR: Duration = Duration::from_millis(200);
 /// Длительность трека-тишины в тестах.
 const TRACK: Duration = Duration::from_secs(5);
 
-/// Окно наблюдения за позицией: за это время корректная позиция не может
-/// обогнать длительность трека.
+/// Окно наблюдения за позицией.
 const WATCH: Duration = Duration::from_secs(1);
+
+/// Допуск между позицией и реальным временем: prefill (2048 кадров ≈ 43 мс) и
+/// шаг события позиции (50 мс).
+const TOLERANCE: Duration = Duration::from_millis(150);
 
 /// Движок на null-бэкенде реального времени.
 fn engine() -> Engine {
@@ -146,11 +149,10 @@ fn load_waits_for_prefill_before_playing() {
 }
 
 #[test]
-fn position_never_exceeds_track_duration() {
-    // Короткий трек: корректная позиция за окно наблюдения его не обгонит.
-    let duration = Duration::from_secs(2);
+fn position_does_not_outrun_real_time() {
     let mut engine = engine();
-    engine.send(load(duration)).expect("команда принята");
+    let started = Instant::now();
+    engine.send(load(TRACK)).expect("команда принята");
 
     let mut position = Duration::ZERO;
     wait_until(
@@ -165,8 +167,9 @@ fn position_never_exceeds_track_duration() {
         "позиция не двигается",
     );
 
-    // Счётчик `decoded` растёт только по фактически записанным в кольцо
-    // кадрам: неудачная запись не должна двигать позицию (docs/04-audio.md, §2).
+    // Звук играет не быстрее реального времени. Счётчик `decoded` растёт только
+    // по фактически записанным в кольцо кадрам, поэтому обгон позиции означает,
+    // что неудачная запись посчитана как успешная (docs/04-audio.md, §2).
     let deadline = Instant::now() + WATCH;
     while Instant::now() < deadline {
         for event in drain(&engine) {
@@ -174,9 +177,10 @@ fn position_never_exceeds_track_duration() {
                 position = value;
             }
         }
+        let elapsed = started.elapsed();
         assert!(
-            position <= duration,
-            "позиция {position:?} больше длительности трека {duration:?}: \
+            position <= elapsed + TOLERANCE,
+            "позиция {position:?} обогнала реальное время {elapsed:?}: \
              счётчик decoded растёт при неудачной записи в кольцо"
         );
         std::thread::sleep(POLL);
