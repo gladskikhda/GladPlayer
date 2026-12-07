@@ -14,6 +14,14 @@ use crate::event::AudioError;
 /// Кадров за один вызов колбэка.
 const BLOCK_FRAMES: usize = 512;
 
+/// Минимальная частота потока, которую принимает null-бэкенд.
+///
+/// Частота ниже 8 кГц даёт блок длиннее 64 мс, а `Drop` ждёт конца текущего
+/// блока — при частоте 0 поток закрывался бы минутами. Реальных устройств с
+/// такой частотой нет, поэтому частота ограничивается снизу, а не
+/// отвергается.
+const MIN_SAMPLE_RATE: u32 = 8_000;
+
 /// Бэкенд без устройства вывода.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NullMode {
@@ -46,10 +54,10 @@ impl OutputBackend for NullBackend {
 
     fn open(&mut self, spec: StreamSpec, mut render: RenderFn) -> Result<OutputHandle, AudioError> {
         let channels = usize::from(spec.channels.max(1));
+        let sample_rate = spec.sample_rate.max(MIN_SAMPLE_RATE);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let period =
-            Duration::from_secs_f64(BLOCK_FRAMES as f64 / f64::from(spec.sample_rate.max(1)));
+        let period = Duration::from_secs_f64(BLOCK_FRAMES as f64 / f64::from(sample_rate));
         let mode = self.mode;
         let handle: JoinHandle<()> = std::thread::spawn(move || {
             let mut buffer = vec![0.0_f32; BLOCK_FRAMES * channels];
