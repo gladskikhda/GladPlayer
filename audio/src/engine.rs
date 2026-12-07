@@ -998,6 +998,10 @@ mod rt_profile {
 
     /// Измерить в отдельном процессе: запустить тот же тест с переменной
     /// окружения и дождаться его результата.
+    ///
+    /// Одного кода возврата мало: `libtest` при имени, не совпадающем ни с
+    /// одним тестом, печатает «running 0 tests» и выходит с кодом 0. Поэтому
+    /// проверяем, что дочерний процесс выполнил **ровно один** нужный тест.
     fn measure_in_child(test_name: &str) {
         let exe = std::env::current_exe().expect("путь к тестовому бинарнику");
         let output = std::process::Command::new(exe)
@@ -1005,12 +1009,37 @@ mod rt_profile {
             .env(PROFILE_CHILD, "1")
             .output()
             .expect("профиль запускается в отдельном процессе");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success(),
-            "профиль INV-3 не прошёл:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            "профиль INV-3 не прошёл:\n{stdout}\n{stderr}"
         );
+        assert!(
+            ran_single_test(test_name, &stdout),
+            "профиль INV-3 не измерен: дочерний процесс не выполнил ровно один \
+             тест `{test_name}`\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    /// Проверить, что в выводе дочернего процесса — ровно один пройденный тест
+    /// с нужным именем.
+    ///
+    /// `libtest` печатает «test <имя> ... ok» и итог «test result: ok. 1 passed;
+    /// 0 failed; …». Нужны оба признака: первый — что тест был, второй — что
+    /// он прошёл и он единственный.
+    fn ran_single_test(test_name: &str, stdout: &str) -> bool {
+        let ran = stdout.lines().any(|line| {
+            let line = line.trim();
+            line.starts_with("test ") && line.contains(test_name) && line.ends_with(" ok")
+        });
+        let single = stdout.lines().any(|line| {
+            line.starts_with("test result:")
+                && line.contains("1 passed")
+                && line.contains("0 failed")
+                && line.contains("0 ignored")
+        });
+        ran && single
     }
 
     /// Тест запущен как «ребёнок» профиля: пора измерять.
@@ -1167,6 +1196,13 @@ mod switch_lifecycle {
                 device: Some(MISSING_DEVICE.to_owned()),
             })
             .expect("команда принята");
+        // Handle воркера хранится в движке: без этого `Drop` не сможет
+        // присоединить поток — воркер пережил бы движок и мог бы открыть
+        // устройство после его уничтожения.
+        assert!(
+            engine.switch_worker.is_some(),
+            "движок не хранит handle воркера смены устройства"
+        );
         drop(engine);
         // Остановка движка присылает события — они не важны; важно, что после
         // них канал разрывается: значит, воркер закончился вместе с движком.
