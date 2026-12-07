@@ -8,7 +8,7 @@
 
 use std::process::ExitCode;
 
-use xtask::{lint_tokens, workspace_root};
+use xtask::{lint_tokens, plan_check, workspace_root};
 
 /// Команда `lint-tokens`: цвет вне `ui::theme` — нарушение INV-1.
 fn lint_tokens() -> ExitCode {
@@ -34,17 +34,49 @@ fn lint_tokens() -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Команда `plan-check`: сверка кода в плане вехи с репозиторием.
+///
+/// Путь к плану можно задать аргументом; по умолчанию — план текущей вехи.
+fn plan_check(plan: Option<&str>) -> ExitCode {
+    let root = workspace_root();
+    let plan_path = match plan {
+        Some(path) => root.join(path),
+        None => root.join(plan_check::DEFAULT_PLAN),
+    };
+    let violations = plan_check::check_plan(&root, &plan_path);
+
+    if violations.is_empty() {
+        println!("plan-check: расхождений не найдено");
+        return ExitCode::SUCCESS;
+    }
+
+    for violation in &violations {
+        println!(
+            "{}:{}:{}: [{}] {}",
+            violation.path.display(),
+            violation.line,
+            violation.column,
+            violation.rule,
+            violation.message
+        );
+    }
+    println!("plan-check: расхождений — {}", violations.len());
+    ExitCode::FAILURE
+}
+
 fn usage() {
     println!("Использование: cargo run -p xtask -- <команда>");
     println!();
     println!("Команды:");
     println!("  lint-tokens   проверить, что цвет задан только через ui::theme (INV-1)");
+    println!("  plan-check    сверить код в плане вехи с репозиторием");
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("lint-tokens") => lint_tokens(),
+        Some("plan-check") => plan_check(args.get(1).map(String::as_str)),
         Some("help" | "--help" | "-h") => {
             usage();
             ExitCode::SUCCESS
