@@ -12,9 +12,9 @@ use gladplayer_audio::output::{OutputBackend, RenderFn, StreamSpec};
 /// Сколько ждём, пока поток отработает несколько блоков.
 const WAIT: Duration = Duration::from_millis(150);
 
-/// Окно сторожа частоты: при частоте 0 блок должен укладываться в него
-/// (частота ограничена снизу 8 кГц — блок 64 мс).
-const ZERO_RATE_WAIT: Duration = Duration::from_millis(300);
+/// Окно сторожа частоты: поток должен успеть получить планирование ОС.
+/// Щедрое (1 с), потому что перегруженный раннер может отложить поток.
+const WAIT_LONG: Duration = Duration::from_millis(1_000);
 
 /// Кадров за один вызов колбэка — размер блока null-бэкенда.
 const BLOCK_FRAMES: usize = 512;
@@ -208,6 +208,19 @@ fn null_backend_handle_is_debuggable() {
 
 #[test]
 fn null_backend_limits_zero_sample_rate() {
+    // Детерминированная часть: частота 0 и частота у нижней границы дают
+    // один и тот же короткий период блока. Без ограничения снизу период был
+    // бы 512 с, и закрытие потока ждало бы минуты. Проверка не зависит от
+    // планировщика ОС.
+    assert_eq!(
+        NullBackend::block_period(0),
+        NullBackend::block_period(8_000)
+    );
+    assert!(NullBackend::block_period(0) <= Duration::from_millis(100));
+
+    // Рабочая часть: поток с частотой 0 всё равно запускается и отдаёт
+    // блоки. Окно щедрое (1 с): перегруженный раннер может не запланировать
+    // поток сразу, и проверка не должна зависеть от планировщика ОС.
     let mut backend = NullBackend::new(NullMode::Realtime);
     let probe = Probe::new();
     let mut handle = backend
@@ -219,17 +232,27 @@ fn null_backend_limits_zero_sample_rate() {
             probe.render(),
         )
         .expect("null-бэкенд открывается");
-    sleep(ZERO_RATE_WAIT);
-    // Сторож смотрит на темп ДО остановки потока: `join()` ждёт конца
-    // текущего блока, а без ограничения частоты снизу блок длился бы сотни
-    // секунд — отказ должен быть быстрым, а не многосекундным зависанием.
-    let calls = probe.calls();
-    if calls < 2 {
-        // Ручку не сбрасываем: `Drop` тоже ждёт конца блока, и сброс
-        // превратил бы быстрый отказ в многосекундное зависание. Поток
-        // завершится вместе с процессом.
-        Box::leak(Box::new(handle));
-        panic!("частота 0 не ограничена снизу: {calls} вызовов за {ZERO_RATE_WAIT:?}");
-    }
+    sleep(WAIT_LONG);
+    assert!(probe.calls() >= 1, "поток должен работать и при частоте 0");
+    handle.stop();
+}
+
+#[test]
+fn null_backend_treats_zero_channels_as_mono() {
+    let mut backend = NullBackend::new(NullMode::Fast);
+    let probe = Probe::new();
+    let mut handle = backend
+        .open(
+            StreamSpec {
+                sample_rate: DEFAULT_SAMPLE_RATE,
+                channels: 0,
+            },
+            probe.render(),
+        )
+        .expect("null-бэкенд открывается");
+    sleep(Duration::from_millis(50));
+    assert!(probe.calls() >= 1, "поток должен работать");
+    // Ноль каналов трактуется как моно: буфер колбэка — 512 сэмплов.
+    assert_eq!(probe.buffer_len(), BLOCK_FRAMES);
     handle.stop();
 }

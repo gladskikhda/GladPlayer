@@ -32,6 +32,9 @@ pub enum NullMode {
 }
 
 /// Вывод в никуда.
+///
+/// Число каналов в [`StreamSpec`] меньше одного трактуется как моно, а
+/// частота потока ограничена снизу — см. [`NullBackend::block_period`].
 #[derive(Clone, Debug)]
 pub struct NullBackend {
     mode: NullMode,
@@ -41,6 +44,18 @@ impl NullBackend {
     /// Бэкенд в указанном режиме.
     pub fn new(mode: NullMode) -> Self {
         Self { mode }
+    }
+
+    /// Период блока колбэка для указанной частоты потока.
+    ///
+    /// Частота ограничена снизу значением [`MIN_SAMPLE_RATE`]: при меньшей
+    /// частоте блок длился бы дольше 64 мс, а закрытие потока (`Drop`) ждёт
+    /// конца текущего блока. Поэтому частота 0 и частота ниже границы дают
+    /// один и тот же короткий период — блок закрывается быстро при любой
+    /// частоте.
+    pub fn block_period(sample_rate: u32) -> Duration {
+        let rate = sample_rate.max(MIN_SAMPLE_RATE);
+        Duration::from_secs_f64(BLOCK_FRAMES as f64 / f64::from(rate))
     }
 }
 
@@ -52,12 +67,16 @@ impl OutputBackend for NullBackend {
         }]
     }
 
+    /// Открыть поток без устройства.
+    ///
+    /// Число каналов в [`StreamSpec`] меньше одного трактуется как моно
+    /// (`channels.max(1)`) — иначе буфер колбэка был бы пустым. Частота
+    /// потока ограничена снизу: см. [`NullBackend::block_period`].
     fn open(&mut self, spec: StreamSpec, mut render: RenderFn) -> Result<OutputHandle, AudioError> {
         let channels = usize::from(spec.channels.max(1));
-        let sample_rate = spec.sample_rate.max(MIN_SAMPLE_RATE);
+        let period = Self::block_period(spec.sample_rate);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let period = Duration::from_secs_f64(BLOCK_FRAMES as f64 / f64::from(sample_rate));
         let mode = self.mode;
         let handle: JoinHandle<()> = std::thread::spawn(move || {
             let mut buffer = vec![0.0_f32; BLOCK_FRAMES * channels];
