@@ -1,7 +1,13 @@
-//! INV-3: колбэк не аллоцирует.
+//! INV-3: кольцо и микшер не аллоцируют.
 //!
 //! Счётчик ставит `dhat`: свой `GlobalAlloc` потребовал бы `unsafe`, а в
 //! workspace стоит `unsafe_code = "forbid"` (AGENTS.md, INV-6).
+//!
+//! Измеряется ровно то, что есть в задаче 3: чтение из кольца
+//! (`RingConsumer::read_frames`) и сведение (`Mixer::mix`). Это ядро
+//! RT-пути, но не весь путь: колбэк `cpal` (`OutputStream`, `RenderFn`)
+//! появляется только в задаче 5, и проверка аллокаций полного колбэка
+//! переносится туда.
 
 use gladplayer_audio::mixer::Mixer;
 use gladplayer_audio::ring::RingProducer;
@@ -17,7 +23,7 @@ const FRAMES: usize = 512;
 const LONG_RUN_SECONDS: usize = 10;
 
 #[test]
-fn callback_does_not_allocate() {
+fn ring_and_mixer_do_not_allocate() {
     let _profiler = dhat::Profiler::builder().testing().build();
 
     let (mut producer, mut consumer) = RingProducer::new(2);
@@ -36,20 +42,20 @@ fn callback_does_not_allocate() {
     }
 
     let after = dhat::HeapStats::get().total_blocks;
-    assert_eq!(after - before, 0, "колбэк аллоцировал");
+    assert_eq!(after - before, 0, "кольцо или микшер аллоцировали");
 }
 
 /// Расширенный ручной прогон — профиль INV-3: 10 секунд аудио.
 ///
-/// Это профиль аллокаций, а не прогон AC M1-1 «60 с без underrun»:
-/// проверяет, что колбэк не аллоцирует.
+/// Это профиль аллокаций кольца и микшера, а не прогон AC M1-1
+/// «60 с без underrun».
 ///
 /// Обычный тест в CI короткий; этот помечен `#[ignore]` и запускается
 /// вручную:
 /// `cargo test -p gladplayer-audio --test no_alloc -- --ignored --nocapture`.
 #[test]
 #[ignore]
-fn callback_does_not_allocate_long_run() {
+fn ring_and_mixer_do_not_allocate_long_run() {
     let _profiler = dhat::Profiler::builder().testing().build();
 
     let (mut producer, mut consumer) = RingProducer::new(2);
@@ -70,5 +76,5 @@ fn callback_does_not_allocate_long_run() {
     }
 
     let after = dhat::HeapStats::get().total_blocks;
-    assert_eq!(after - before, 0, "колбэк аллоцировал");
+    assert_eq!(after - before, 0, "кольцо или микшер аллоцировали");
 }
