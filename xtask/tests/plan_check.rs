@@ -263,3 +263,28 @@ fn append_word_still_appends() {
         "маркер «дописать» должен дописывать блок в конец файла: {violations:#?}"
     );
 }
+
+#[test]
+fn append_word_is_case_insensitive() {
+    let dir = temp_dir("append_word_is_case_insensitive");
+    // Маркер «Дописать» (с заглавной) — тоже маркер дописывания: план пишет
+    // его с заглавной в секции задачи 4.
+    let plan = two_block_plan(
+        "В конец `audio/src/engine.rs` Дописать:",
+        &engine_code(),
+        &engine_code_v2(),
+    );
+    let plan_path = fixture(
+        &dir,
+        &format!("{}{}", engine_code(), engine_code_v2()),
+        &plan,
+    );
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "маркер «Дописать» должен дописывать блок в конец файла: {violations:#?}"
+    );
+}
