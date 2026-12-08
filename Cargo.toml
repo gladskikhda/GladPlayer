@@ -26,6 +26,9 @@ rtrb = "0.3.1"
 crossbeam-channel = "0.5.15"
 thiserror = "2.0.12"
 
+# Декодер файлов — ADR-0016: WAV, MP3, FLAC, OGG и AAC одним крейтом.
+symphonia = { version = "0.5.5", features = ["all"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
