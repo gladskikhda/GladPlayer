@@ -48,6 +48,11 @@ const TOLERANCE: Duration = Duration::from_millis(10);
 const TARGET: f64 = 0.47;
 /// Сколько трек должен успеть проиграть до перемотки, секунды.
 const PLAYED: Duration = Duration::from_millis(1000);
+/// Цель перемотки за конец трека: час — заведомо больше длительности фикстуры.
+const PAST_THE_END: Duration = Duration::from_secs(3600);
+/// Предел числа блоков после перемотки за конец: файл — один блок, а пустой
+/// блок перед концом потока — второй. Больше — значит перемотка не сработала.
+const MAX_BLOCKS_AFTER_SEEK: usize = 8;
 /// Окно ожидания условия: щедрое, чтобы тест не зависел от планировщика ОС.
 const WAIT: Duration = Duration::from_secs(3);
 /// Шаг опроса при ожидании условия.
@@ -192,6 +197,48 @@ fn seek_lands_on_the_marker_within_ten_milliseconds_when_resampling() {
              метка через {landed} с, ожидалось {expected} с, ошибка {error} с"
         );
     }
+}
+
+/// Перемотка за конец файла — это конец файла, а не ошибка.
+///
+/// Цель зажимается по длительности трека: перемотка за конец приводит к
+/// концу потока, и декодер после неё не падает. Без зажима контейнер отвечает
+/// ошибкой перемотки, и трек после неё не играется вовсе.
+#[test]
+fn seek_past_the_end_lands_on_the_end_of_the_track() {
+    let path = fixture_path("seek-past-the-end.wav");
+    write_fixture(&path);
+    let mut decoder = SymphoniaDecoder::open(&path, RATE).expect("файл открыт");
+
+    // Цель далеко за концом фикстуры: её длительность — несколько секунд.
+    decoder
+        .seek(PAST_THE_END)
+        .expect("перемотка за конец должна зажиматься по длительности трека");
+
+    // После такой перемотки декодирование доходит до конца потока, а не
+    // возвращает ошибку декодера.
+    let mut frames = 0u64;
+    let mut blocks = 0usize;
+    loop {
+        let block = decoder
+            .decode_next()
+            .expect("после перемотки за конец декодер не должен ошибаться");
+        let Some(block) = block else {
+            break;
+        };
+        blocks += 1;
+        frames += (block.len() / usize::from(CHANNELS)) as u64;
+        assert!(
+            blocks <= MAX_BLOCKS_AFTER_SEEK,
+            "после перемотки за конец декодер отдал {blocks} блоков: перемотка не сработала"
+        );
+    }
+    // Звук не начинается с начала: после перемотки за конец от файла не
+    // осталось ничего, кроме его самого конца.
+    assert!(
+        frames < u64::from(RATE),
+        "после перемотки за конец декодер отдал {frames} кадров: звук пошёл с начала файла"
+    );
 }
 
 /// Движок после перемотки показывает цель, а не пройденное раньше время.

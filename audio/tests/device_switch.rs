@@ -20,6 +20,10 @@ const POSITION_FLOOR: Duration = Duration::from_millis(50);
 /// Длительность трека-тишины: длиннее окна теста, чтобы трек не кончился.
 const TRACK: Duration = Duration::from_secs(30);
 
+/// Сколько трек должен успеть проиграть до смены устройства: остаток тишины
+/// после перемотки должен отличаться от полной длительности.
+const PLAYED_BEFORE_SWITCH: Duration = Duration::from_secs(1);
+
 /// Имя устройства, которого нет: воркер пройдёт три попытки с паузой.
 const MISSING_DEVICE: &str = "no-such-device";
 
@@ -62,6 +66,22 @@ fn loaded(engine: &mut Engine) -> bool {
         .pump_events()
         .iter()
         .any(|event| matches!(event, Event::Loaded { .. }))
+}
+
+/// Дождаться загрузки трека и вернуть длительность из события.
+///
+/// `None` — в событии загрузки нет оценки длительности.
+fn wait_for_loaded_duration(engine: &mut Engine) -> Option<Duration> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        for event in engine.pump_events() {
+            if let Event::Loaded { duration, .. } = event {
+                return duration;
+            }
+        }
+        assert!(Instant::now() < deadline, "трек не загрузился за {WAIT:?}");
+        std::thread::sleep(POLL);
+    }
 }
 
 /// Путь фикстуры: временный каталог cargo — файл теста не остаётся в
@@ -164,6 +184,62 @@ fn switching_device_keeps_position() {
     wait_until(
         || engine.position() > reported,
         "позиция остановилась при смене устройства",
+    );
+}
+
+/// После смены устройства трек грузится с полной длительностью.
+///
+/// `Event::Loaded` должен показывать длительность трека, а не то, сколько
+/// ещё не отдано: после перемотки или смены устройства остаток меняется, а
+/// длительность — нет. Прежний код отдавал остаток: у трека-тишины в 30 с
+/// вместо полных 30 с приходило 28,99 с — ровно столько, сколько оставалось
+/// отдать.
+///
+/// Норма `docs/04-audio.md` §4: при смене устройства трек переоткрывается с
+/// той же позиции — и загружается он как полноценный трек.
+#[test]
+fn device_switch_reports_the_full_track_duration() {
+    // Режим `realtime`: в режиме `fast` колбэк вычитывает кольцо мгновенно и
+    // позиция не соответствует реальному времени.
+    let mut engine =
+        Engine::start(Box::new(NullBackend::new(NullMode::Realtime))).expect("движок запустился");
+    engine
+        .send(Command::Load {
+            source: TrackSource::Silent { duration: TRACK },
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine.send(Command::Play).expect("команда принята");
+    wait_until(|| loaded(&mut engine), "трек не загрузился");
+
+    // Трек играет: до смены устройства должна пройти заметная часть трека,
+    // иначе остаток и полная длительность неразличимы.
+    wait_until(
+        || engine.position() >= PLAYED_BEFORE_SWITCH,
+        "позиция не двигается",
+    );
+
+    // События до смены устройства вычищены: следующая загрузка — это
+    // восстановление трека в новом потоке.
+    engine.pump_events();
+
+    // Имя `null` включает null-бэкенд независимо от переменной окружения
+    // (`SLATE_AUDIO_NULL`): в тесте переменную окружения выставить нельзя —
+    // в edition 2024 `std::env::set_var` — `unsafe`, а `unsafe_code = forbid`.
+    engine
+        .send(Command::SetOutput {
+            device: Some("null".to_owned()),
+        })
+        .expect("команда принята");
+
+    // Трек восстановлен в новом потоке: команда дошла до декодера, канал
+    // команд пережил перезапуск потока.
+    let duration = wait_for_loaded_duration(&mut engine);
+    assert_eq!(
+        duration,
+        Some(TRACK),
+        "после смены устройства трек загрузился с остатком вместо длительности: \
+         {duration:?} вместо {TRACK:?}"
     );
 }
 
