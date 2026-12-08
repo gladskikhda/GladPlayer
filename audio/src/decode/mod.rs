@@ -91,8 +91,12 @@ impl TrackDecoder for SilenceDecoder {
     }
 
     fn duration_hint(&self) -> Option<Duration> {
+        // Полная длительность тишины, а не остаток: `Event::Loaded` должен
+        // показывать длину трека, а не то, сколько ещё не отдано. После
+        // перемотки или смены устройства остаток меняется, а длительность
+        // трека — нет.
         Some(Duration::from_secs_f64(
-            self.remaining as f64 / f64::from(self.sample_rate),
+            self.total as f64 / f64::from(self.sample_rate),
         ))
     }
 
@@ -360,14 +364,21 @@ impl TrackDecoder for SymphoniaDecoder {
     }
 
     fn seek(&mut self, position: Duration) -> Result<(), AudioError> {
+        // Цель зажимается по известной длительности трека: перемотка за конец
+        // файла — это его конец, а не ошибка. Если длительность неизвестна,
+        // цель остаётся как есть.
+        let target = match self.duration {
+            Some(duration) => position.min(duration),
+            None => position,
+        };
         // Перемотка контейнера: `FormatReader::seek` ждёт режим точности и
         // цель. `SeekTo::Time` — это время в единицах `symphonia`
         // (`Time`: целые секунды и доля секунды), а не `std::time::Duration`;
         // доля обязана лежать в `[0.0, 1.0)`, иначе `TimeBase::calc_timestamp`
         // падает с `assert!`.
         let time = Time::new(
-            position.as_secs(),
-            f64::from(position.subsec_nanos()) / 1_000_000_000.0,
+            target.as_secs(),
+            f64::from(target.subsec_nanos()) / 1_000_000_000.0,
         );
         let seek_to = SeekTo::Time {
             time,
@@ -376,7 +387,7 @@ impl TrackDecoder for SymphoniaDecoder {
         let seeked = self
             .format
             .seek(SeekMode::Accurate, seek_to)
-            .map_err(|err| AudioError::Decode(format!("seek: {err}")))?;
+            .map_err(|err| AudioError::Decode(format!("перемотка не удалась: {err}")))?;
         // Состояние кодека после перемотки недействительно: symphonia требует
         // сброса декодера после успешного seek.
         self.decoder.reset();
@@ -388,8 +399,9 @@ impl TrackDecoder for SymphoniaDecoder {
         // Хвост ресемплера прошлой позиции больше не нужен.
         self.flushed = false;
         // Досылка: контейнер встаёт на границу пакета, а точная позиция —
-        // внутри пакета.
-        self.skip_frames = self.skip_after_seek(position, seeked);
+        // внутри пакета. Досылка считается от зажатой цели: по исходной
+        // позиции она была бы больше, чем есть кадров.
+        self.skip_frames = self.skip_after_seek(target, seeked);
         Ok(())
     }
 }
