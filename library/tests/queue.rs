@@ -45,6 +45,58 @@ fn push_without_file_name_uses_the_whole_path() {
 }
 
 #[test]
+fn push_with_empty_path_gives_empty_title() {
+    let mut queue = TrackQueue::new();
+    // Пустой путь: имени файла нет, и взять нечего — название пустое.
+    queue.push(std::path::Path::new(""));
+    assert_eq!(queue.current().map(|entry| entry.title.as_str()), Some(""));
+}
+
+#[test]
+fn push_keeps_cyrillic_title() {
+    let mut queue = TrackQueue::new();
+    // UTF-8 не теряется: имя файла переносится как есть.
+    queue.push(std::path::Path::new("/music/Мишка и ноче.flac"));
+    assert_eq!(
+        queue.current().map(|entry| entry.title.as_str()),
+        Some("Мишка и ноче")
+    );
+}
+
+#[test]
+fn push_with_several_dots_keeps_the_name() {
+    let mut queue = TrackQueue::new();
+    // Срезается только последнее расширение: «a.b.mp3» → «a.b».
+    queue.push(std::path::Path::new("/music/a.b.mp3"));
+    assert_eq!(
+        queue.current().map(|entry| entry.title.as_str()),
+        Some("a.b")
+    );
+}
+
+#[test]
+fn push_with_trailing_dot_keeps_the_name() {
+    let mut queue = TrackQueue::new();
+    // Хвостовая точка — не расширение: «track.» → «track».
+    queue.push(std::path::Path::new("/music/track."));
+    assert_eq!(
+        queue.current().map(|entry| entry.title.as_str()),
+        Some("track")
+    );
+}
+
+#[test]
+fn push_with_only_extension_keeps_the_name() {
+    let mut queue = TrackQueue::new();
+    // Имя, начинающееся с точки, целиком: «.mp3» → «.mp3».
+    queue.push(std::path::Path::new("/music/.mp3"));
+    assert_eq!(
+        queue.current().map(|entry| entry.title.as_str()),
+        Some(".mp3")
+    );
+}
+
+#[test]
 fn next_wraps_only_with_repeat_all() {
     let queue = queue(3);
     let policy = PlaybackPolicy {

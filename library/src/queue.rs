@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Идентификатор записи в очереди.
+///
+/// Идентификатор выдаёт счётчик, а не позиция в очереди: фильтрация и
+/// перестановка (M2-1) ломают индексы, но не счётчик
+/// (`docs/05-playlist.md` §1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TrackId(pub u32);
 
@@ -39,7 +43,10 @@ pub enum RepeatMode {
 pub struct PlaybackPolicy {
     /// Режим повтора.
     pub repeat: RepeatMode,
-    /// Перемешивание: порядок заранее перетасован, сам трек не меняется.
+    /// Перемешивание: вход политики при наполнении очереди (M2-1, импорт).
+    ///
+    /// Сама очередь хранит уже перемешанный порядок: перемешивание — это
+    /// действие при импорте, а не переход внутри очереди.
     pub shuffle: bool,
 }
 
@@ -48,6 +55,12 @@ pub struct PlaybackPolicy {
 pub struct TrackQueue {
     tracks: Vec<TrackEntry>,
     current: usize,
+    /// Счётчик идентификаторов: следующий выдаваемый `TrackId`.
+    ///
+    /// Идентификатор выдаёт счётчик, а не индекс в `tracks`: фильтрация и
+    /// перестановка ломают индексы, а счётчик переживает их
+    /// (`docs/05-playlist.md` §1).
+    next_id: u32,
 }
 
 impl TrackQueue {
@@ -58,7 +71,11 @@ impl TrackQueue {
 
     /// Добавить трек; вернуть его идентификатор.
     pub fn push(&mut self, path: &Path) -> TrackId {
-        let id = TrackId(self.tracks.len() as u32);
+        let id = TrackId(self.next_id);
+        // Счётчик не переполняется: на исчерпании `u32` идентификаторы
+        // начнут повторяться, но очередь не должна паниковать в пути ввода
+        // пользователя (`AGENTS.md` §7).
+        self.next_id = self.next_id.saturating_add(1);
         let title = path
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())
@@ -147,5 +164,26 @@ impl TrackQueue {
         if index < self.tracks.len() {
             self.current = index;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, TrackId, TrackQueue};
+
+    /// Идентификатор выдаёт счётчик, а не индекс.
+    ///
+    /// Откат на индекс (`TrackId(self.tracks.len() as u32)`) ловит только этот
+    /// тест: счётчик приватный, и в интеграционных тестах отличить его от
+    /// `tracks.len()` нельзя — там идентификаторы выглядят как индексы.
+    #[test]
+    fn ids_come_from_a_counter() {
+        let mut queue = TrackQueue::new();
+        let first = queue.push(Path::new("/music/one.mp3"));
+        let second = queue.push(Path::new("/music/two.mp3"));
+        let third = queue.push(Path::new("/music/three.mp3"));
+
+        assert_eq!([first, second, third], [TrackId(0), TrackId(1), TrackId(2)]);
+        assert_eq!(queue.next_id, 3);
     }
 }
