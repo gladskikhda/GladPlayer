@@ -18,6 +18,13 @@ const POLL: Duration = Duration::from_millis(5);
 /// Порог позиции: она должна пройти начало отсчёта, иначе позиция не идёт.
 const POSITION_FLOOR: Duration = Duration::from_millis(50);
 
+/// Окно ожидания позиции: щедрое, потому что позиция движется со скоростью,
+/// с какой устройство вывода забирает кадры. Null-бэкенд в режиме `realtime`
+/// держит темп реального времени, но на загруженном CI-раннере этот темп
+/// отстаёт от реального времени: секунда выдачи может набираться втрое
+/// дольше, и общего окна `WAIT` в три секунды не хватает.
+const POSITION_WAIT: Duration = Duration::from_secs(30);
+
 /// Длительность трека-тишины: длиннее окна теста, чтобы трек не кончился.
 const TRACK: Duration = Duration::from_secs(30);
 
@@ -67,6 +74,45 @@ fn loaded(engine: &mut Engine) -> bool {
         .pump_events()
         .iter()
         .any(|event| matches!(event, Event::Loaded { .. }))
+}
+
+/// Дождаться, пока позиция дойдёт до `target`.
+///
+/// `Ok` — минимальная позиция, которую видели за время ожидания: перемотка
+/// вперёд не должна отматывать позицию назад. `Err` — за [`POSITION_WAIT`]
+/// позиция не дошла; в строке — всё, что удалось узнать о движке: позиция,
+/// прошедшее время, минимум позиции, признак загрузки трека и ошибка. По
+/// одному таймауту не видно, что именно сломалось.
+fn wait_for_position(engine: &mut Engine, target: Duration) -> Result<Duration, String> {
+    let started = Instant::now();
+    let deadline = started + POSITION_WAIT;
+    let mut lowest = Duration::MAX;
+    let mut loaded = false;
+    let mut error = None;
+    loop {
+        for event in engine.pump_events() {
+            match event {
+                Event::Loaded { .. } => loaded = true,
+                Event::Error(err) => error = Some(err.to_string()),
+                _ => {}
+            }
+        }
+        let position = engine.position();
+        lowest = lowest.min(position);
+        if position >= target {
+            return Ok(lowest);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "позиция {position:?} не дошла до {target:?} за {POSITION_WAIT:?}: \
+                 прошло {elapsed:?}, минимум позиции {lowest:?}, трек загружен: {loaded}, \
+                 ошибка: {error}",
+                elapsed = started.elapsed(),
+                error = error.as_deref().unwrap_or("нет"),
+            ));
+        }
+        std::thread::sleep(POLL);
+    }
 }
 
 /// Дождаться загрузки трека и вернуть длительность из события.
@@ -149,10 +195,7 @@ fn switching_device_keeps_position() {
     wait_until(|| loaded(&mut engine), "трек не загрузился");
 
     // Позиция поехала.
-    wait_until(
-        || engine.position() >= POSITION_FLOOR,
-        "позиция не двигается",
-    );
+    wait_for_position(&mut engine, POSITION_FLOOR).expect("позиция не двигается");
     let before = engine.position();
     // События до смены устройства вычищены: следующая загрузка — это
     // восстановление трека в новом потоке.
@@ -214,10 +257,7 @@ fn device_switch_reports_the_full_track_duration() {
 
     // Трек играет: до смены устройства должна пройти заметная часть трека,
     // иначе остаток и полная длительность неразличимы.
-    wait_until(
-        || engine.position() >= PLAYED_BEFORE_SWITCH,
-        "позиция не двигается",
-    );
+    wait_for_position(&mut engine, PLAYED_BEFORE_SWITCH).expect("позиция не двигается");
 
     // События до смены устройства вычищены: следующая загрузка — это
     // восстановление трека в новом потоке.
@@ -280,10 +320,7 @@ fn switching_device_resumes_the_track_from_the_same_position() {
     wait_until(|| loaded(&mut engine), "трек не загрузился");
 
     // Трек играет: позиция поехала.
-    wait_until(
-        || engine.position() >= POSITION_FLOOR,
-        "позиция не двигается",
-    );
+    wait_for_position(&mut engine, POSITION_FLOOR).expect("позиция не двигается");
 
     // Перематываем трек ближе к концу файла: после смены устройства до конца
     // остаётся `REMAINDER`. Перемотка нужна, чтобы разница между «перемотан»
@@ -293,10 +330,8 @@ fn switching_device_resumes_the_track_from_the_same_position() {
             position: Duration::from_secs_f64(SEEK_TARGET),
         })
         .expect("команда принята");
-    wait_until(
-        || engine.position() >= Duration::from_secs_f64(SEEK_TARGET),
-        "перемотка не доехала до цели",
-    );
+    wait_for_position(&mut engine, Duration::from_secs_f64(SEEK_TARGET))
+        .expect("перемотка не доехала до цели");
 
     // События до смены устройства вычищены: следующая загрузка — это
     // восстановление трека в новом потоке.
