@@ -1551,6 +1551,10 @@ mod rt_profile {
     /// Кадров в одном блоке колбэка null-бэкенда.
     const BLOCK_FRAMES: usize = 512;
 
+    /// Кадров в хвосте текущего трека: меньше блока, чтобы колбэк увидел
+    /// пустое кольцо и перешёл на pre-roll.
+    const TAIL_FRAMES: usize = 100;
+
     /// Окно ожидания первого вызова колбэка: щедрое, чтобы тест не зависел
     /// от планировщика ОС.
     const WAIT: Duration = Duration::from_secs(3);
@@ -1669,19 +1673,29 @@ mod rt_profile {
     }
 
     /// Измерение: колбэк движка не аллоцирует.
+    ///
+    /// Измеряется и ветка смены колец: конец текущего трека подтверждён,
+    /// pre-roll готов — колбэк переходит на кольцо следующего трека прямо в
+    /// окне измерения. Раньше эта ветка в измерение не попадала, и INV-3 для
+    /// неё не был доказан.
     fn measure_render_callback() {
         let _profiler = dhat::Profiler::builder().testing().build();
 
         let (mut producer, consumer) = RingProducer::new(2);
-        let (_prefill_producer, prefill_consumer) = RingProducer::new(2);
+        let (mut prefill_producer, prefill_consumer) = RingProducer::new(2);
         let shared = shared();
         let render = build_render(consumer, prefill_consumer, &shared, 2);
 
-        // Кольцо полно до открытия потока: первый вызов колбэка читает кадры
-        // и сводит их, а не упирается в пустое кольцо.
-        let frames = vec![0.25_f32; BLOCK_FRAMES * 2];
+        // Кольцо текущего трека: меньше блока, чтобы колбэк увидел пустое
+        // кольцо и перешёл на pre-roll.
+        let tail = vec![0.25_f32; TAIL_FRAMES * 2];
         producer
-            .push_frames(&frames)
+            .push_frames(&tail)
+            .expect("кольцо пусто: есть место");
+        // Кольцо pre-roll: полный блок следующего трека.
+        let next = vec![0.5_f32; BLOCK_FRAMES * 2];
+        prefill_producer
+            .push_frames(&next)
             .expect("кольцо пусто: есть место");
 
         // Драйвер — null-бэкенд: он зовёт колбэк так же, как драйвер
@@ -1707,15 +1721,24 @@ mod rt_profile {
         let before = dhat::HeapStats::get().total_blocks;
         let deadline = Instant::now() + WINDOW;
         while Instant::now() < deadline {
-            // Кольцо не пустеет: колбэк читает кадры и сводит их.
-            let _ = producer.push_frames(&frames);
+            // Кольцо pre-roll не пустеет: колбэк читает кадры и сводит их.
+            let _ = prefill_producer.push_frames(&next);
             std::thread::sleep(POLL);
+            // Смена колец — внутри окна измерения: конец текущего трека
+            // подтверждён, pre-roll готов.
+            shared.eof[0].store(true, Ordering::Relaxed);
+            shared.ready[1].store(true, Ordering::Relaxed);
         }
         let after = dhat::HeapStats::get().total_blocks;
 
         handle.stop();
         let allocated = after - before;
         assert_eq!(allocated, 0, "RT-колбэк аллоцировал {allocated} блок(ов)");
+        assert_eq!(
+            shared.active.load(Ordering::Relaxed),
+            1,
+            "колбэк не перешёл на кольцо pre-roll: ветка смены колец не измерена"
+        );
     }
 
     #[test]
@@ -1800,6 +1823,180 @@ mod switch_lifecycle {
         assert!(
             matches!(result, Err(RecvTimeoutError::Disconnected)),
             "поток воркера не закончился вместе с движком: {result:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod transition {
+    //! Переход между треками: кадры на стыке и смена выбора приложения.
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::{DecoderState, RING_PLAY, Shared, Transport, apply, build_render, fill_prefill};
+    use crate::command::Command;
+    use crate::decode::SilenceDecoder;
+    use crate::mixer::Mixer;
+    use crate::ring::{RingProducer, UnderrunCounter};
+    use crate::track::TrackSource;
+
+    /// Кадров в блоке, который читает колбэк.
+    const BLOCK_FRAMES: usize = 512;
+
+    /// Кадров в хвосте уходящего трека: меньше блока.
+    const TAIL_FRAMES: usize = 100;
+
+    /// Состояние, общее для колбэка и теста.
+    fn shared() -> Shared {
+        Shared {
+            mixer: Arc::new(Mixer::new(2)),
+            played: Arc::new(AtomicU64::new(0)),
+            underruns: UnderrunCounter::new(),
+            mode: Arc::new(AtomicU8::new(RING_PLAY)),
+            flush_gen: Arc::new(AtomicU64::new(0)),
+            flushed_gen: Arc::new(AtomicU64::new(0)),
+            output_rate: crate::output::DEFAULT_SAMPLE_RATE,
+            position_us: Arc::new(AtomicU64::new(0)),
+            track_position_us: Arc::new(AtomicU64::new(0)),
+            eof: [
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            ],
+            ready: [
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            ],
+            prefill_flush_gen: Arc::new(AtomicU64::new(0)),
+            prefill_flushed_gen: Arc::new(AtomicU64::new(0)),
+            active: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Состояние декодера с подготовленным следующим треком.
+    fn state() -> Option<DecoderState> {
+        Some(DecoderState {
+            decoder: Box::new(SilenceDecoder::new(Duration::from_secs(1), 48_000)),
+            transport: Transport::Playing,
+            pending: Vec::new(),
+            position_base: Duration::ZERO,
+            next: Some(Box::new(SilenceDecoder::new(
+                Duration::from_secs(1),
+                48_000,
+            ))),
+            prefill_pending: Vec::new(),
+            deferred_next: None,
+            next_eof: false,
+            source_eof: false,
+            ended_sent: false,
+            prefill_started: false,
+        })
+    }
+
+    /// Хвост уходящего трека доходит до устройства.
+    ///
+    /// Проба повторяет стык: в кольце текущего трека осталось 100 кадров, в
+    /// кольце pre-roll — целый блок. Колбэк должен отдать 512 кадров: 100
+    /// уходящего трека и 412 следующего. Раньше второе чтение затирало хвост,
+    /// и до устройства доходили только кадры следующего трека — на стыке был
+    /// разрыв (`docs/04-audio.md`, §5).
+    #[test]
+    fn the_tail_of_the_finishing_track_reaches_the_device() {
+        let channels = 2;
+        let (mut producer, consumer) = RingProducer::new(channels);
+        let (mut prefill_producer, prefill_consumer) = RingProducer::new(channels);
+        let shared = shared();
+        let mut render = build_render(consumer, prefill_consumer, &shared, channels);
+
+        // Хвост текущего трека: 100 кадров по 0.1.
+        producer
+            .push_frames(&vec![0.1_f32; TAIL_FRAMES * channels])
+            .expect("кольцо пусто: есть место");
+        // Следующий трек: блок кадров по 0.2.
+        prefill_producer
+            .push_frames(&vec![0.2_f32; BLOCK_FRAMES * channels])
+            .expect("кольцо пусто: есть место");
+        // Конец текущего трека подтверждён, pre-roll готов: колбэк переходит
+        // на кольцо следующего трека.
+        shared.eof[0].store(true, Ordering::Relaxed);
+        shared.ready[1].store(true, Ordering::Relaxed);
+
+        let mut out = vec![0.0_f32; BLOCK_FRAMES * channels];
+        render(&mut out);
+
+        let tail_ok = out
+            .chunks_exact(channels)
+            .take(TAIL_FRAMES)
+            .all(|frame| (frame[0] - 0.1).abs() < 1e-6);
+        let next_ok = out
+            .chunks_exact(channels)
+            .skip(TAIL_FRAMES)
+            .all(|frame| (frame[0] - 0.2).abs() < 1e-6);
+        assert!(tail_ok, "хвост уходящего трека потерян: на стыке разрыв");
+        assert!(next_ok, "кадры следующего трека не дошли до устройства");
+        assert_eq!(
+            shared.underruns.get(),
+            0,
+            "на стыке засчитан голод: кольцо отдало меньше блока"
+        );
+    }
+
+    /// Смена выбора приложения сбрасывает готовность прежнего pre-roll.
+    ///
+    /// Приложение присылает `Prefetch` с уже выбранным следующим треком и
+    /// может его заменить (`docs/04-audio.md`, §2). Раньше кольцо оставалось
+    /// полным кадрами прежнего трека и объявлялось готовым — запрошенный
+    /// трек не играл никогда.
+    #[test]
+    fn a_new_prefetch_drops_the_prepared_one() {
+        let channels = 2;
+        let (_producer, _consumer) = RingProducer::new(channels);
+        let (mut prefill_producer, _prefill_consumer) = RingProducer::new(channels);
+        let shared = shared();
+        let (events, events_in) = crossbeam_channel::bounded(16);
+        let decoded = AtomicU64::new(0);
+        let mut write_ring = 0usize;
+        let mut state = state();
+
+        // Первая подготовка: кольцо pre-roll наполняется целиком.
+        fill_prefill(
+            &mut state,
+            &mut prefill_producer,
+            channels,
+            &shared,
+            1,
+            &events,
+            &events_in,
+        );
+        assert!(
+            shared.ready[1].load(Ordering::Relaxed),
+            "первый pre-roll не подготовлен"
+        );
+
+        // Приложение сменило выбор: пришёл другой трек.
+        apply(
+            Command::Prefetch {
+                source: TrackSource::Silent {
+                    duration: Duration::from_millis(20),
+                },
+            },
+            &mut state,
+            &mut write_ring,
+            &decoded,
+            &shared,
+            &events,
+            &events_in,
+        );
+
+        assert!(
+            !shared.ready[1].load(Ordering::Relaxed),
+            "готовность прежнего pre-roll не сброшена: переход пошёл бы по старому треку"
+        );
+        let current = state.as_ref().expect("состояние на месте");
+        assert!(
+            !current.prefill_started,
+            "pre-roll не начали готовить заново: в кольце остались кадры прежнего трека"
         );
     }
 }
