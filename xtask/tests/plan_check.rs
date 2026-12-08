@@ -99,6 +99,40 @@ fn queue_code() -> String {
     "pub fn new() -> Self\n{\n    Self::default()\n}\n".to_owned()
 }
 
+/// Код генератора фикстур: им заполняется и репозиторий, и план.
+fn fixtures_code() -> String {
+    "pub fn generate() {}\n".to_owned()
+}
+
+/// План с одной секцией и файлом крейта `xtask`.
+fn xtask_plan() -> String {
+    format!(
+        "# План\n\
+         \n\
+         ## Глобальные ограничения\n\
+         \n\
+         ## Карта файлов\n\
+         \n\
+         **Закрытые задачи: 7.**\n\
+         \n\
+         | Файл | Ответственность | Задача |\n\
+         |---|---|---|\n\
+         | `xtask/src/fixtures.rs` | генератор фикстур | 7 |\n\
+         \n\
+         ## Цепочка PR\n\
+         \n\
+         ---\n\
+         \n\
+         ### Task 7: фикстуры\n\
+         \n\
+         `xtask/src/fixtures.rs` — файл целиком:\n\
+         \n\
+         ```rust\n\
+         {code}```\n",
+        code = fixtures_code()
+    )
+}
+
 /// План с одной секцией и файлом крейта `library`.
 fn library_plan() -> String {
     format!(
@@ -342,5 +376,27 @@ fn library_file_is_recognised() {
     assert!(
         violations.is_empty(),
         "файл крейта library должен распознаваться: {violations:#?}"
+    );
+}
+
+#[test]
+fn xtask_file_is_recognised() {
+    let dir = temp_dir("xtask_file_is_recognised");
+    // Файл крейта `xtask` — такой же код закрытой секции, как и файлы
+    // крейтов `audio` и `library`: сопоставлять его обязательно, иначе
+    // секция задачи 7 даёт `block-unmapped`.
+    let plan_path = fixture_at(
+        &dir,
+        "xtask/src/fixtures.rs",
+        &fixtures_code(),
+        &xtask_plan(),
+    );
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "файл крейта xtask должен распознаваться: {violations:#?}"
     );
 }

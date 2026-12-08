@@ -5,8 +5,9 @@
 //! Инструмент проверяет, что копия не разошлась с репозиторием:
 //!
 //! 1. **`block-unmapped`** — каждый блок ` ```rust ` закрытой секции сопоставлен
-//!    с файлом крейта `audio` (`audio/src/`, `audio/tests/`) или крейта
-//!    `library` (`library/src/`, `library/tests/`);
+//!    с файлом крейта `audio` (`audio/src/`, `audio/tests/`), крейта
+//!    `library` (`library/src/`, `library/tests/`) или крейта `xtask`
+//    (`xtask/src/`, `xtask/tests/`);
 //! 2. **`code-mismatch`** — для каждого файла код из закрытой секции с
 //!    наибольшим номером совпадает с файлом репозитория (сравнение побайтовое
 //!    после нормализации CRLF → LF);
@@ -35,7 +36,8 @@ pub struct Violation {
     pub message: String,
 }
 
-/// Правило: блок кода не сопоставлен с файлом крейта `audio` или `library`.
+/// Правило: блок кода не сопоставлен с файлом крейта `audio`, `library` или
+/// `xtask`.
 pub const UNMAPPED_RULE: &str = "block-unmapped";
 /// Правило: код в плане разошёлся с репозиторием.
 pub const MISMATCH_RULE: &str = "code-mismatch";
@@ -46,12 +48,15 @@ pub const MAP_MISSING_RULE: &str = "map-missing";
 /// Правило: в плане нет списка закрытых задач.
 pub const SCOPE_RULE: &str = "closed-tasks";
 
-/// Каталоги крейтов `audio` и `library`, код которых показывают закрытые секции.
-const CODE_ROOTS: [&str; 4] = [
+/// Каталоги крейтов `audio`, `library` и `xtask`, код которых показывают
+/// закрытые секции.
+const CODE_ROOTS: [&str; 6] = [
     "audio/src/",
     "audio/tests/",
     "library/src/",
     "library/tests/",
+    "xtask/src/",
+    "xtask/tests/",
 ];
 
 /// План вехи по умолчанию: текущая веха M1.
@@ -154,7 +159,9 @@ pub fn check_plan_text(root: &Path, plan_path: &Path, text: &str) -> Vec<Violati
                     plan_path,
                     block.line,
                     UNMAPPED_RULE,
-                    format!("блок кода сопоставлен с файлом вне крейтов audio и library: {file}"),
+                    format!(
+                        "блок кода сопоставлен с файлом вне крейтов audio, library и xtask: {file}"
+                    ),
                 ));
                 continue;
             }
@@ -252,7 +259,7 @@ fn format_tasks(tasks: &[u32]) -> String {
         .join(", ")
 }
 
-/// Путь к файлу крейта `audio` или `library`.
+/// Путь к файлу крейта `audio`, `library` или `xtask`.
 fn is_code_path(path: &str) -> bool {
     CODE_ROOTS.iter().any(|root| path.starts_with(root))
 }

@@ -4,11 +4,12 @@
 //!
 //! ```text
 //! cargo run -p xtask -- lint-tokens
+//! cargo run -p xtask -- fixtures
 //! ```
 
 use std::process::ExitCode;
 
-use xtask::{lint_tokens, plan_check, workspace_root};
+use xtask::{fixtures, lint_tokens, plan_check, workspace_root};
 
 /// Команда `lint-tokens`: цвет вне `ui::theme` — нарушение INV-1.
 fn lint_tokens() -> ExitCode {
@@ -64,12 +65,33 @@ fn plan_check(plan: Option<&str>) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Команда `fixtures`: собрать набор тестовых файлов.
+fn fixtures() -> ExitCode {
+    let root = workspace_root();
+    let dir = root.join("target/fixtures");
+    let references = root.join("audio/tests/fixtures/binaries");
+    match fixtures::generate(&dir, &references) {
+        Ok(files) => {
+            for file in &files {
+                println!("{}", file.display());
+            }
+            println!("fixtures: файлов — {}", files.len());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("fixtures: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn usage() {
     println!("Использование: cargo run -p xtask -- <команда>");
     println!();
     println!("Команды:");
     println!("  lint-tokens   проверить, что цвет задан только через ui::theme (INV-1)");
     println!("  plan-check    сверить код в плане вехи с репозиторием");
+    println!("  fixtures      собрать набор тестовых файлов в target/fixtures");
 }
 
 fn main() -> ExitCode {
@@ -77,6 +99,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("lint-tokens") => lint_tokens(),
         Some("plan-check") => plan_check(args.get(1).map(String::as_str)),
+        Some("fixtures") => fixtures(),
         Some("help" | "--help" | "-h") => {
             usage();
             ExitCode::SUCCESS
