@@ -148,3 +148,33 @@ fn mono_is_duplicated_to_stereo() {
         "моно не продублирован в стерео"
     );
 }
+
+#[test]
+fn decoding_with_resampling_keeps_expected_frames() {
+    // Файл 44,1 кГц, устройство 48 кГц: ресемплер включается. Число кадров
+    // файла кратно 256, поэтому хвоста у ресемплера не остаётся и `flush()`
+    // обязан отработать без ошибки.
+    let mut decoder =
+        SymphoniaDecoder::open(&fixture("aac-tone.aac"), 48_000).expect("файл открыт");
+    let samples = decode_all(&mut decoder);
+    let frames = samples.len() / 2;
+    let expected = (134_144_f64 * 48_000.0 / 44_100.0).round() as usize;
+    assert!(
+        frames.abs_diff(expected) <= 2,
+        "кадров {frames}, ожидалось {expected}"
+    );
+}
+
+#[test]
+fn decoding_wav_with_resampling_keeps_expected_frames() {
+    // Контроль к предыдущему тесту: WAV, у которого хвост у ресемплера есть.
+    let mut decoder =
+        SymphoniaDecoder::open(&fixture("tone_44100_stereo.wav"), 48_000).expect("файл открыт");
+    let samples = decode_all(&mut decoder);
+    let frames = samples.len() / 2;
+    let expected = 144_000;
+    assert!(
+        frames.abs_diff(expected) <= 2,
+        "кадров {frames}, ожидалось {expected}"
+    );
+}
