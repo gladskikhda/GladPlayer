@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 
 use crate::command::Command;
-use crate::decode::{SilenceDecoder, TrackDecoder};
+use crate::decode::{SilenceDecoder, SymphoniaDecoder, TrackDecoder};
 use crate::event::{AudioError, EndReason, Event, Transport};
 use crate::mixer::Mixer;
 use crate::output::{DEFAULT_SAMPLE_RATE, OutputBackend, OutputHandle, RenderFn, StreamSpec};
@@ -509,6 +509,8 @@ struct Shared {
     flush_gen: Arc<AtomicU64>,
     /// Поколение выполненного сброса кольца.
     flushed_gen: Arc<AtomicU64>,
+    /// Частота потока вывода: по ней декодер считает ресемплер.
+    output_rate: u32,
     /// Отчётная позиция в микросекундах: общий счётчик с движком.
     position_us: Arc<AtomicU64>,
     /// Позиция звука внутри трека в микросекундах.
@@ -560,6 +562,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         mode: Arc::new(AtomicU8::new(RING_HOLD)),
         flush_gen: Arc::new(AtomicU64::new(0)),
         flushed_gen: Arc::new(AtomicU64::new(0)),
+        output_rate: sample_rate,
         position_us: Arc::clone(&position_us),
         track_position_us: Arc::clone(&track_position_us),
     };
@@ -818,7 +821,7 @@ fn apply(
 ) {
     match command {
         Command::Load { source, position } => {
-            let decoder = match open_decoder(&source) {
+            let decoder = match open_decoder(&source, shared.output_rate) {
                 Ok(decoder) => decoder,
                 Err(err) => {
                     send_event(events, events_in, Event::Error(err));
@@ -934,16 +937,19 @@ fn send_event(events: &Sender<Event>, events_in: &Receiver<Event>, event: Event)
 }
 
 /// Открыть декодер для источника.
-fn open_decoder(source: &TrackSource) -> Result<Box<dyn TrackDecoder>, AudioError> {
+///
+/// `output_rate` — частота потока вывода: по ней ресемплер (задача 9) считает
+/// соотношение, а не по константе 48 000 (`docs/04-audio.md`, §3 и §4).
+fn open_decoder(
+    source: &TrackSource,
+    output_rate: u32,
+) -> Result<Box<dyn TrackDecoder>, AudioError> {
     match source {
         TrackSource::Silent { duration } => Ok(Box::new(SilenceDecoder::new(
             *duration,
             DEFAULT_SAMPLE_RATE,
         ))),
-        TrackSource::Path(path) => Err(AudioError::UnsupportedFormat(format!(
-            "декодер для {} ещё не подключён",
-            path.display()
-        ))),
+        TrackSource::Path(path) => Ok(Box::new(SymphoniaDecoder::open(path, output_rate)?)),
     }
 }
 
@@ -1068,6 +1074,7 @@ mod rt_profile {
             mode: Arc::new(AtomicU8::new(RING_PLAY)),
             flush_gen: Arc::new(AtomicU64::new(0)),
             flushed_gen: Arc::new(AtomicU64::new(0)),
+            output_rate: crate::output::DEFAULT_SAMPLE_RATE,
             position_us: Arc::new(AtomicU64::new(0)),
             track_position_us: Arc::new(AtomicU64::new(0)),
         }
