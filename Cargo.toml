@@ -32,6 +32,9 @@ symphonia = { version = "0.5.5", features = ["all"] }
 # Ресемплинг — ADR-0017: частота файла приводится к частоте устройства.
 rubato = "0.15.0"
 
+# Бенчмарки — docs/08-quality.md, §1: измерение бюджетов производительности.
+criterion = "0.5.1"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
