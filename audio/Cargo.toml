@@ -24,3 +24,11 @@ workspace = true
 [dev-dependencies]
 dhat = "0.3.3"
 criterion = { workspace = true }
+
+# Бенчмарк бюджета ресемплера (docs/08-quality.md, §3). `harness = false`
+# обязателен: с libtest-харнессом макрос `criterion_main!` не вызывается,
+# и `cargo bench` отрабатывает как «running 0 tests» с кодом 0 — бюджет
+# не измеряется вовсе.
+[[bench]]
+name = "resample"
+harness = false
