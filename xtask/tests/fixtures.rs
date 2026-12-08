@@ -17,24 +17,24 @@ fn generated_dir() -> PathBuf {
     workspace_root().join("target/fixtures-test")
 }
 
-/// Сигнатура контейнера по расширению эталона.
+/// Ожидаемая сигнатура контейнера по расширению эталона.
 ///
 /// Проверки «файл существует» недостаточно: пустой или подменённый файл проходит
 /// её. Поэтому набор проверяется ещё и по началу файла — MP3 начинается с тега
-/// `ID3`, FLAC — с `fLaC`, OGG — с `OggS`, AAC (ADTS) — с синхрослова
-/// `0xFF 0xF1`.
-fn expected_magic(name: &str) -> Option<&'static [u8]> {
-    if name.ends_with(".mp3") {
-        Some(b"ID3")
-    } else if name.ends_with(".flac") {
-        Some(b"fLaC")
-    } else if name.ends_with(".ogg") {
-        Some(b"OggS")
-    } else if name.ends_with(".aac") {
-        Some(&[0xff, 0xf1])
-    } else {
-        None
-    }
+/// `ID3`, FLAC — с `fLaC`, OGG — с `OggS`, AAC (ADTS) — с синхрослова.
+///
+/// `None` — формат неизвестен: такого эталона в наборе быть не должно.
+fn has_expected_magic(name: &str, data: &[u8]) -> Option<bool> {
+    let matched = match name.rsplit('.').next()? {
+        "mp3" => data.starts_with(b"ID3"),
+        "flac" => data.starts_with(b"fLaC"),
+        "ogg" => data.starts_with(b"OggS"),
+        // ADTS: синхрослово — 12 бит (0xFFF), следом идентификатор и слой, а
+        // бит защиты — младший, поэтому сверяется старшая полубайтовая маска.
+        "aac" => data.len() >= 2 && data[0] == 0xff && data[1] & 0xf0 == 0xf0,
+        _ => return None,
+    };
+    Some(matched)
 }
 
 #[test]
@@ -45,11 +45,10 @@ fn reference_fixtures_are_committed() {
         assert!(path.exists(), "нет эталона фикстуры: {}", path.display());
         let data = std::fs::read(&path).expect("эталон читается");
         assert!(!data.is_empty(), "эталон фикстуры пуст: {}", path.display());
-        let magic = expected_magic(name).expect("известный формат эталона");
+        let matched = has_expected_magic(name, &data).expect("известный формат эталона");
         assert!(
-            data.starts_with(magic),
-            "эталон фикстуры начинается не с сигнатуры {:?}: {}",
-            magic,
+            matched,
+            "эталон фикстуры начинается не с сигнатуры контейнера: {}",
             path.display()
         );
     }
