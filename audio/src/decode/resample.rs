@@ -178,6 +178,15 @@ impl Resampler {
     ///
     /// Обрезка по остатку хвоста, а не по «невыбранному» числу кадров: иначе
     /// на каждом треке теряется около десяти кадров.
+    ///
+    /// Хвост добирается в два шага. Первый `process_partial` отдаёт конец
+    /// сигнала: вход неполного чанка дополняется тишиной до полного чанка,
+    /// и из фильтра выходит хвост сигнала. Второй вызов — «звон» фильтра из
+    /// его буфера (вход пустой): без него на остатках 247..255 кадров по
+    /// модулю 256 не хватало до десяти кадров, и конец сигнала терялся.
+    ///
+    /// Длина выхода обязана совпасть с ожиданием: если и после второго шага
+    /// кадров меньше, недостающие дописываются тишиной.
     pub fn flush(&mut self) -> Result<Vec<f32>, AudioError> {
         let ratio = f64::from(self.output_rate) / f64::from(self.input_rate);
         // Сколько кадров должно быть на выходе за всё время.
@@ -200,18 +209,39 @@ impl Resampler {
         } else {
             Some(&carry[..])
         };
-        let output = self
+        let mut planes = self
             .filter
             .process_partial(tail, None)
             .map_err(|err| AudioError::Resample(err.to_string()))?;
+        let mut frames = planes.first().map_or(0, Vec::len);
+        if (frames as u64) < missing {
+            // Второй шаг — «звон» фильтра из его буфера: вход пустой, и
+            // фильтр досылает то, что в нём осталось. Без него не хватало
+            // кадров на остатках 247..255 по модулю 256, и конец сигнала
+            // терялся.
+            let ring = self
+                .filter
+                .process_partial::<Vec<f32>>(None, None)
+                .map_err(|err| AudioError::Resample(err.to_string()))?;
+            for (plane, extra) in planes.iter_mut().zip(ring.iter()) {
+                plane.extend_from_slice(extra);
+            }
+            frames = planes.first().map_or(0, Vec::len);
+        }
         // Наружу — ровно недостающее число кадров: «звон» фильтра за пределами
-        // сигнала в трек не попадает.
-        let planes: Vec<Vec<f32>> = output
-            .into_iter()
-            .map(|channel| channel[..(missing as usize).min(channel.len())].to_vec())
+        // сигнала в трек не попадает. Если фильтр не дал столько, недостающие
+        // кадры — тишина: длина выхода обязана совпасть с ожиданием.
+        let take = (missing as usize).min(frames);
+        let out: Vec<Vec<f32>> = planes
+            .iter()
+            .map(|plane| {
+                let mut taken = plane[..take].to_vec();
+                taken.resize(missing as usize, 0.0);
+                taken
+            })
             .collect();
-        self.output_frames += planes.first().map_or(0, Vec::len) as u64;
-        Ok(interleave(&planes))
+        self.output_frames += out.first().map_or(0, Vec::len) as u64;
+        Ok(interleave(&out))
     }
 }
 
