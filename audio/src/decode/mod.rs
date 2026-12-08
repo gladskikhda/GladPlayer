@@ -20,6 +20,9 @@ use crate::event::AudioError;
 /// Число каналов у декодера тишины: стерео.
 const SILENCE_CHANNELS: usize = 2;
 
+/// Кадров в одном блоке декодера тишины.
+const SILENCE_BLOCK_FRAMES: usize = 4096;
+
 /// Число каналов, которые декодер отдаёт движку.
 const DECODER_CHANNELS: usize = 2;
 
@@ -28,6 +31,9 @@ pub trait TrackDecoder: Send {
     /// Следующий блок сэмплов: перемеженные кадры — на кадр `channels`
     /// сэмплов подряд (левый, затем правый). Такая раскладка в кольце и в
     /// микшере (docs/04-audio.md, §1).
+    ///
+    /// Длина блока кратна числу каналов потока: неполный кадр в кольцо не
+    /// пишется (docs/04-audio.md, §5).
     /// `None` — конец файла.
     fn decode_next(&mut self) -> Result<Option<Vec<f32>>, AudioError>;
 
@@ -55,7 +61,7 @@ impl SilenceDecoder {
         Self {
             remaining: (duration.as_secs_f64() * f64::from(sample_rate)) as u64,
             sample_rate,
-            frames_per_block: 4096,
+            frames_per_block: SILENCE_BLOCK_FRAMES,
         }
     }
 }
