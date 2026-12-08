@@ -14,18 +14,22 @@
 
 use std::time::Duration;
 
+use gladplayer_audio::event::Event;
 use gladplayer_audio::{Command, TrackSource};
 
 mod common;
 
 use common::{
-    FIRST, SECOND, THIRD, TRACK_FRAMES, Watch, capture_engine, fixture_path, wait_frames,
-    write_fixture,
+    BLOCK_FRAMES, DEADLINE, FIRST, POLL, SECOND, THIRD, TRACK_FRAMES, Watch, capture_engine,
+    fixture_path, wait_frames, write_fixture,
 };
 
 /// Пауза перед сменой выбора: за это время кольцо pre-roll наполняется
 /// кадрами прежнего трека.
 const BEFORE_SWITCH: Duration = Duration::from_millis(50);
+
+/// Кадров, которых должно хватить, чтобы признать звук возобновившимся.
+const RESUMED_FRAMES: u64 = 1000;
 
 /// На стыке треков не теряется ни один кадр уходящего трека.
 ///
@@ -130,6 +134,122 @@ fn a_new_prefetch_replaces_the_previous_choice() {
         backend.frames(0),
         TRACK_FRAMES as u64,
         "первый трек играет не целиком: {}",
+        watch.report(elapsed)
+    );
+}
+
+/// Конец трека приходит, когда трек действительно доигран.
+///
+/// Событие «трек доигран» означает, что кадры дошли до устройства: в этот
+/// момент в выходе должен быть весь трек. Раньше событие уходило в момент
+/// исчерпания источника, и приложение получало конец трека и позицию 0:00,
+/// пока ещё звучал прежний трек (`docs/04-audio.md`, §2).
+#[test]
+fn the_end_of_the_track_comes_after_its_last_frame() {
+    let first = fixture_path("ended-first.wav");
+    let second = fixture_path("ended-second.wav");
+    write_fixture(&first, FIRST);
+    write_fixture(&second, SECOND);
+
+    let (mut engine, backend) = capture_engine(vec![FIRST, SECOND]);
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(first),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine.send(Command::Play).expect("команда принята");
+    engine
+        .send(Command::Prefetch {
+            source: TrackSource::Path(second),
+        })
+        .expect("команда принята");
+
+    let watch = Watch::default();
+    let mut played_at_end = u64::MAX;
+    let started = std::time::Instant::now();
+    let deadline = started + DEADLINE;
+    while played_at_end == u64::MAX && std::time::Instant::now() < deadline {
+        std::thread::sleep(POLL);
+        for event in engine.pump_events() {
+            if let Event::TrackEnded { .. } = event {
+                // Считаем кадры сразу: событие пришло, значит трек доиграл.
+                played_at_end = backend.frames(0);
+                break;
+            }
+        }
+    }
+    let elapsed = started.elapsed();
+
+    assert_ne!(
+        played_at_end,
+        u64::MAX,
+        "конец трека не пришёл: {}",
+        watch.report(elapsed)
+    );
+    // Допуск — два блока: последний блок мог ещё не попасть в счётчик.
+    assert!(
+        played_at_end + 2 * BLOCK_FRAMES as u64 >= TRACK_FRAMES as u64,
+        "конец трека пришёл, пока трек ещё звучал: {played_at_end} из {TRACK_FRAMES} кадров; {}",
+        watch.report(elapsed)
+    );
+}
+
+/// Перемотка после конца трека возвращает звук.
+///
+/// Трек доигран, движок остановился. Перемотка должна снова включить звук:
+/// без сброса флага исчерпания источника декодер молчал бы до конца файла
+/// (`docs/04-audio.md`, §2).
+#[test]
+fn seek_after_the_end_restarts_the_track() {
+    let track = fixture_path("seek-after-end.wav");
+    write_fixture(&track, FIRST);
+
+    let (mut engine, backend) = capture_engine(vec![FIRST]);
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(track),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine.send(Command::Play).expect("команда принята");
+
+    // Ждём конца трека.
+    let mut watch = Watch::default();
+    let started = std::time::Instant::now();
+    let deadline = started + DEADLINE;
+    while watch.ended == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+    }
+    assert_eq!(
+        watch.ended,
+        1,
+        "трек не доиграл: {}",
+        watch.report(started.elapsed())
+    );
+
+    // Перемотка на начало: трек должен заиграть снова — счётчик кадров
+    // вырастет.
+    let played_before = backend.frames(0);
+    engine
+        .send(Command::Seek {
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+
+    let started = std::time::Instant::now();
+    let deadline = started + DEADLINE;
+    while backend.frames(0) < played_before + RESUMED_FRAMES && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+    }
+    let elapsed = started.elapsed();
+
+    assert!(
+        backend.frames(0) >= played_before + RESUMED_FRAMES,
+        "после перемотки звук не возобновился: {}",
         watch.report(elapsed)
     );
 }
