@@ -17,9 +17,9 @@ GPL-3.0-or-later: изменённые файлы крейта публикую�
 
 Вес: измерен на release-сборке крейта `audio` (профиль `release` по умолчанию,
 toolchain 1.100.1, цель `x86_64-pc-windows-msvc`, команда
-`cargo build --release -p gladplayer-audio`): поддерево `symphonia` — 11 122 820 Б
+`cargo build --release -p gladplayer-audio`): поддерево `symphonia` — 11 121 376 Б
 `.rlib` в 16 пакетах, из них `symphonia-core` — 3 382 870 Б, `symphonia-bundle-mp3` —
-947 966 Б, `symphonia-format-isomp4` — 1 723 548 Б. Для сравнения: `cpal` с
+949 264 Б, `symphonia-format-isomp4` — 1 723 250 Б. Для сравнения: `cpal` с
 транзитивами — 49 792 602 Б (ADR-0015).
 
 Альтернативы: FFI-кодеки `ffmpeg` — требуют системных библиотек и C-тулчейна

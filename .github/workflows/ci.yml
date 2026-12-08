@@ -52,6 +52,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev
+      - name: generate the fixtures
+        run: cargo run -p xtask -- fixtures
       - name: cargo test (debug)
         if: matrix.profile == 'debug'
         run: cargo test --workspace --all-targets
