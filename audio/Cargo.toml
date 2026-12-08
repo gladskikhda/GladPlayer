@@ -14,6 +14,7 @@ cpal = { workspace = true }
 rtrb = { workspace = true }
 crossbeam-channel = { workspace = true }
 symphonia = { workspace = true }
+rubato = { workspace = true }
 thiserror = { workspace = true }
 tracing = "0.1.44"
 
