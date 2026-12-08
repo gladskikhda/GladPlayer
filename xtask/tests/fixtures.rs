@@ -1,4 +1,6 @@
 //! Набор фикстур обязателен: отсутствующий эталон — падение теста (AC M1-5).
+//! Пустой или подменённый эталон — тоже падение: проверяется сигнатура
+//! контейнера.
 
 use std::path::PathBuf;
 
@@ -15,12 +17,41 @@ fn generated_dir() -> PathBuf {
     workspace_root().join("target/fixtures-test")
 }
 
+/// Сигнатура контейнера по расширению эталона.
+///
+/// Проверки «файл существует» недостаточно: пустой или подменённый файл проходит
+/// её. Поэтому набор проверяется ещё и по началу файла — MP3 начинается с тега
+/// `ID3`, FLAC — с `fLaC`, OGG — с `OggS`, AAC (ADTS) — с синхрослова
+/// `0xFF 0xF1`.
+fn expected_magic(name: &str) -> Option<&'static [u8]> {
+    if name.ends_with(".mp3") {
+        Some(b"ID3")
+    } else if name.ends_with(".flac") {
+        Some(b"fLaC")
+    } else if name.ends_with(".ogg") {
+        Some(b"OggS")
+    } else if name.ends_with(".aac") {
+        Some(&[0xff, 0xf1])
+    } else {
+        None
+    }
+}
+
 #[test]
 fn reference_fixtures_are_committed() {
     let dir = references_dir();
     for name in fixtures::REFERENCE_FIXTURES {
         let path = dir.join(name);
         assert!(path.exists(), "нет эталона фикстуры: {}", path.display());
+        let data = std::fs::read(&path).expect("эталон читается");
+        assert!(!data.is_empty(), "эталон фикстуры пуст: {}", path.display());
+        let magic = expected_magic(name).expect("известный формат эталона");
+        assert!(
+            data.starts_with(magic),
+            "эталон фикстуры начинается не с сигнатуры {:?}: {}",
+            magic,
+            path.display()
+        );
     }
 }
 

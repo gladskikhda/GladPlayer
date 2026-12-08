@@ -54,7 +54,7 @@ pub const REFERENCE_FIXTURES: &[&str] = &[
     "tone_44100_stereo.flac",
     "tone_44100_mono.flac",
     "tone_48000_stereo24.flac",
-    "tone_44100_stereo_250.flac",
+    "tone_44100_stereo_2s5.flac",
     "tone_48000_mono.flac",
     "tone_44100_stereo.ogg",
     "tone_44100_mono.ogg",
