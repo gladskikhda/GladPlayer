@@ -162,9 +162,21 @@ impl SymphoniaDecoder {
         let sample_rate = codec_params
             .sample_rate
             .ok_or_else(|| AudioError::UnsupportedFormat("неизвестна частота файла".to_owned()))?;
+        // Число каналов: ноль — битый файл. Для WAV с `WAVE_FORMAT_EXTENSIBLE`
+        // и `n_channels = 0` демакер отдаёт `Channels(0)`: маска каналов из
+        // заголовка обнуляется (`fix_channel_mask`,
+        // `symphonia-format-riff-0.5.5/src/common.rs:75`), а `count()` — это
+        // `count_ones()`. Декодировать нечего, и список плоскостей потом
+        // окажется пустым — файл отклоняем здесь, до создания кодека
+        // (AGENTS.md, §7: никаких паник в пути обработки файла).
         let channels = codec_params
             .channels
             .map_or(DECODER_CHANNELS, |value| value.count());
+        if channels == 0 {
+            return Err(AudioError::UnsupportedFormat(
+                "в файле нет каналов".to_owned(),
+            ));
+        }
         let codec = codec_name(codec_params.codec);
 
         // Нативный gapless: демакер прочитал LAME-заголовок и проставил в
@@ -221,10 +233,16 @@ impl TrackDecoder for SymphoniaDecoder {
         planes.truncate(DECODER_CHANNELS.min(self.channels));
 
         // Моно дублируется в стерео: микшер работает только со стерео.
-        let (left, right) = if planes.len() == 1 {
-            (&planes[0], &planes[0])
-        } else {
-            (&planes[0], &planes[1])
+        // После `truncate` плоскостей не больше двух, так что ветка «нет
+        // каналов» — единственный отказ: пустой буфер декодера.
+        let (left, right) = match planes.len() {
+            1 => (&planes[0], &planes[0]),
+            2 => (&planes[0], &planes[1]),
+            _ => {
+                return Err(AudioError::UnsupportedFormat(
+                    "в файле нет каналов".to_owned(),
+                ));
+            }
         };
 
         // Gapless: обрезку делает сам кодек. `symphonia` передаёт в пакете
