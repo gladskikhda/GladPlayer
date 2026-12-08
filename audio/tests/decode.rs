@@ -66,6 +66,41 @@ fn write_wav_without_channels(path: &Path) {
     std::fs::write(path, wav).expect("битый WAV записан");
 }
 
+/// Записать WAV 44,1 кГц с импульсом в последнем кадре.
+///
+/// Остаток 255 кадров (по модулю 256) — дефектный для ресемплера: до
+/// правки `flush()` конец сигнала терялся, и на выходе была тишина.
+fn write_wav_with_last_impulse(path: &Path, frames: usize) {
+    /// Байт в одном кадре: два канала по 16 бит.
+    const FRAME_BYTES: usize = 4;
+
+    let mut samples: Vec<u8> = Vec::with_capacity(frames * FRAME_BYTES);
+    for frame in 0..frames {
+        // Импульс — в последнем кадре, остальное — тишина.
+        let value: i16 = if frame + 1 == frames { i16::MAX } else { 0 };
+        samples.extend_from_slice(&value.to_le_bytes());
+        samples.extend_from_slice(&value.to_le_bytes());
+    }
+    let data_len = u32::try_from(samples.len()).expect("размер данных помещается в u32");
+
+    let mut wav: Vec<u8> = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes()); // размер блока `fmt `
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2_u16.to_le_bytes()); // каналы
+    wav.extend_from_slice(&44_100_u32.to_le_bytes()); // частота
+    wav.extend_from_slice(&(44_100_u32 * FRAME_BYTES as u32).to_le_bytes()); // байт в секунду
+    wav.extend_from_slice(&(FRAME_BYTES as u16).to_le_bytes()); // блок выравнивания
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // бит на сэмпл
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&samples);
+    std::fs::write(path, wav).expect("WAV записан");
+}
+
 fn decode_all(decoder: &mut SymphoniaDecoder) -> Vec<f32> {
     let mut out = Vec::new();
     while let Some(block) = decoder.decode_next().expect("декодер не ошибся") {
@@ -177,4 +212,23 @@ fn decoding_wav_with_resampling_keeps_expected_frames() {
         frames.abs_diff(expected) <= 2,
         "кадров {frames}, ожидалось {expected}"
     );
+}
+
+#[test]
+fn decoding_keeps_the_last_frame_with_resampling() {
+    // Файл 44,1 кГц из 255 кадров (остаток 255 по модулю 256 — дефектный
+    // для ресемплера), устройство 48 кГц. Импульс в последнем кадре должен
+    // остаться в выходе: до правки `flush()` конец сигнала терялся.
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("impulse-last-frame.wav");
+    write_wav_with_last_impulse(&path, 255);
+
+    let mut decoder = SymphoniaDecoder::open(&path, 48_000).expect("файл открыт");
+    let samples = decode_all(&mut decoder);
+    let frames = samples.len() / 2;
+    let expected = (255_f64 * 48_000.0 / 44_100.0).round() as usize;
+    assert_eq!(frames, expected, "кадров {frames}, ожидалось {expected}");
+    let peak = samples
+        .iter()
+        .fold(0.0_f32, |peak, value| peak.max(value.abs()));
+    assert!(peak > 0.1, "импульс последнего кадра потерян: пик {peak}");
 }
