@@ -12,10 +12,11 @@ use symphonia::core::codecs::{
     CODEC_TYPE_AAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, CODEC_TYPE_PCM_S16LE,
     CODEC_TYPE_VORBIS, CodecParameters, CodecType, DecoderOptions,
 };
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo, SeekedTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::{Time, TimeBase};
 
 use crate::event::AudioError;
 
@@ -47,11 +48,20 @@ pub trait TrackDecoder: Send {
 
     /// Кодек — для бейджа в интерфейсе.
     fn codec(&self) -> &'static str;
+
+    /// Перемотать на позицию: позиция — от начала файла.
+    ///
+    /// Ошибка — если перемотка не удалась (формат не умеет перематывать или
+    /// файл недоступен).
+    fn seek(&mut self, position: Duration) -> Result<(), AudioError>;
 }
 
 /// Декодер тишины: тесты движка и самопроверка.
 #[derive(Clone, Debug)]
 pub struct SilenceDecoder {
+    /// Всего кадров тишины: по этому числу считается позиция при перемотке.
+    total: u64,
+    /// Сколько кадров осталось отдать.
     remaining: u64,
     sample_rate: u32,
     frames_per_block: usize,
@@ -60,8 +70,10 @@ pub struct SilenceDecoder {
 impl SilenceDecoder {
     /// Тишина заданной длительности.
     pub fn new(duration: Duration, sample_rate: u32) -> Self {
+        let total = (duration.as_secs_f64() * f64::from(sample_rate)) as u64;
         Self {
-            remaining: (duration.as_secs_f64() * f64::from(sample_rate)) as u64,
+            total,
+            remaining: total,
             sample_rate,
             frames_per_block: SILENCE_BLOCK_FRAMES,
         }
@@ -79,8 +91,12 @@ impl TrackDecoder for SilenceDecoder {
     }
 
     fn duration_hint(&self) -> Option<Duration> {
+        // Полная длительность тишины, а не остаток: `Event::Loaded` должен
+        // показывать длину трека, а не то, сколько ещё не отдано. После
+        // перемотки или смены устройства остаток меняется, а длительность
+        // трека — нет.
         Some(Duration::from_secs_f64(
-            self.remaining as f64 / f64::from(self.sample_rate),
+            self.total as f64 / f64::from(self.sample_rate),
         ))
     }
 
@@ -90,6 +106,19 @@ impl TrackDecoder for SilenceDecoder {
 
     fn codec(&self) -> &'static str {
         "SILENCE"
+    }
+
+    fn seek(&mut self, position: Duration) -> Result<(), AudioError> {
+        // Позиция считается от начала тишины: всего кадров — `total`,
+        // осталось отдать — `remaining`. Отсчёт ведётся от `total`, а не от
+        // `remaining`: к моменту перемотки часть тишины уже отдана, и
+        // считать от остатка значило бы отматывать позицию назад.
+        let rate = f64::from(self.sample_rate);
+        let total = self.total as f64 / rate;
+        let target = position.as_secs_f64().min(total);
+        let left = ((total - target) * rate).round() as u64;
+        self.remaining = left;
+        Ok(())
     }
 }
 
@@ -112,6 +141,16 @@ pub struct SymphoniaDecoder {
     codec: &'static str,
     /// Оценка длительности, если известна.
     duration: Option<Duration>,
+    /// Номер дорожки в контейнере: по нему `seek` указывает, какую дорожку
+    /// перематывать (`docs/04-audio.md`, §2).
+    track_id: u32,
+    /// Шкала времени дорожки: по ней фактическая точка перемотки переводится
+    /// в секунды.
+    time_base: Option<TimeBase>,
+    /// Сколько кадров файла отбросить после перемотки: контейнер встаёт на
+    /// границу пакета, а точная позиция — внутри пакета
+    /// (`docs/04-audio.md`, §2).
+    skip_frames: u64,
     /// Ресемплер до частоты устройства; `None` — частоты совпадают.
     resampler: Option<resample::Resampler>,
     /// Хвост ресемплера уже отдан (конец потока файла).
@@ -125,6 +164,7 @@ impl fmt::Debug for SymphoniaDecoder {
             .field("channels", &self.channels)
             .field("codec", &self.codec)
             .field("duration", &self.duration)
+            .field("track_id", &self.track_id)
             .finish_non_exhaustive()
     }
 }
@@ -164,6 +204,7 @@ impl SymphoniaDecoder {
             .ok_or_else(|| AudioError::UnsupportedFormat("нет звуковой дорожки".to_owned()))?;
 
         let codec_params = track.codec_params.clone();
+        let track_id = track.id;
         let sample_rate = codec_params
             .sample_rate
             .ok_or_else(|| AudioError::UnsupportedFormat("неизвестна частота файла".to_owned()))?;
@@ -195,6 +236,9 @@ impl SymphoniaDecoder {
         // Длительность: из числа кадров и шкалы времени файла
         // (docs/04-audio.md, §2).
         let duration = track_duration(&codec_params);
+        // Шкала времени дорожки: по ней фактическая точка перемотки
+        // переводится в секунды (нужна для досылки, §2).
+        let time_base = codec_params.time_base;
 
         // Ресемплер до частоты устройства (docs/04-audio.md, §3): при
         // совпадении частот он не нужен.
@@ -211,6 +255,9 @@ impl SymphoniaDecoder {
             channels,
             codec,
             duration,
+            track_id,
+            time_base,
+            skip_frames: 0,
             resampler,
             flushed: false,
         })
@@ -284,6 +331,16 @@ impl TrackDecoder for SymphoniaDecoder {
             output.push(*second);
         }
 
+        // Досылка до точной позиции: контейнер встаёт на границу пакета,
+        // поэтому первые кадры новой позиции отбрасываются
+        // (docs/04-audio.md, §2). Обрезка — в кадрах файла, до ресемплера.
+        if self.skip_frames > 0 {
+            let available = (output.len() / DECODER_CHANNELS) as u64;
+            let drop = available.min(self.skip_frames) as usize;
+            output.drain(..drop * DECODER_CHANNELS);
+            self.skip_frames -= drop as u64;
+        }
+
         // Ресемплинг — после gapless-обрезки, до кольца: обрезка считается
         // в кадрах файла, а ресемплер — в кадрах устройства
         // (docs/04-audio.md, §2 и §3).
@@ -304,6 +361,73 @@ impl TrackDecoder for SymphoniaDecoder {
 
     fn codec(&self) -> &'static str {
         self.codec
+    }
+
+    fn seek(&mut self, position: Duration) -> Result<(), AudioError> {
+        // Цель зажимается по известной длительности трека: перемотка за конец
+        // файла — это его конец, а не ошибка. Если длительность неизвестна,
+        // цель остаётся как есть.
+        let target = match self.duration {
+            Some(duration) => position.min(duration),
+            None => position,
+        };
+        // Перемотка контейнера: `FormatReader::seek` ждёт режим точности и
+        // цель. `SeekTo::Time` — это время в единицах `symphonia`
+        // (`Time`: целые секунды и доля секунды), а не `std::time::Duration`;
+        // доля обязана лежать в `[0.0, 1.0)`, иначе `TimeBase::calc_timestamp`
+        // падает с `assert!`.
+        let time = Time::new(
+            target.as_secs(),
+            f64::from(target.subsec_nanos()) / 1_000_000_000.0,
+        );
+        let seek_to = SeekTo::Time {
+            time,
+            track_id: Some(self.track_id),
+        };
+        let seeked = self
+            .format
+            .seek(SeekMode::Accurate, seek_to)
+            .map_err(|err| AudioError::Decode(format!("перемотка не удалась: {err}")))?;
+        // Состояние кодека после перемотки недействительно: symphonia требует
+        // сброса декодера после успешного seek.
+        self.decoder.reset();
+        // Ресемплер: в буфере фильтра осталось перекрытие аудио до-сек-а —
+        // без сброса на выходе смешались бы кадры до и после перемотки.
+        if let Some(resampler) = self.resampler.as_mut() {
+            resampler.reset();
+        }
+        // Хвост ресемплера прошлой позиции больше не нужен.
+        self.flushed = false;
+        // Досылка: контейнер встаёт на границу пакета, а точная позиция —
+        // внутри пакета. Досылка считается от зажатой цели: по исходной
+        // позиции она была бы больше, чем есть кадров.
+        self.skip_frames = self.skip_after_seek(target, seeked);
+        Ok(())
+    }
+}
+
+impl SymphoniaDecoder {
+    /// Сколько кадров файла отбросить после перемотки.
+    ///
+    /// Контейнер перематывается на границу пакета: у WAV это 1152 кадра
+    /// (`symphonia-format-riff-0.5.5/src/common.rs`: `PacketInfo` без
+    /// блоков, `MAX_FRAMES_PER_PACKET`), у MP3 — кадр MPEG. «Обычно < 25 мс
+    /// аудио» из нормы (`docs/04-audio.md`, §2) — это и есть размер пакета.
+    /// Чтобы попасть в точную позицию, из первых блоков новой позиции
+    /// отбрасывается разница между целью и фактической точкой перемотки.
+    fn skip_after_seek(&self, position: Duration, seeked: SeekedTo) -> u64 {
+        let Some(base) = self.time_base else {
+            return 0;
+        };
+        // Фактическая точка перемотки — в единицах шкалы дорожки; в секунды
+        // она переводится этой же шкалой.
+        let landed = base.calc_time(seeked.actual_ts);
+        let landed = landed.seconds as f64 + landed.frac;
+        let delta = position.as_secs_f64() - landed;
+        if delta <= 0.0 {
+            return 0;
+        }
+        (delta * f64::from(self.sample_rate)).round() as u64
     }
 }
 
