@@ -1,7 +1,8 @@
 //! Декодирование фикстур: WAV и MP3.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use gladplayer_audio::AudioError;
 use gladplayer_audio::decode::{SymphoniaDecoder, TrackDecoder};
 
 fn fixture(name: &str) -> PathBuf {
@@ -9,7 +10,60 @@ fn fixture(name: &str) -> PathBuf {
     // корень workspace, где `xtask fixtures` складывает набор.
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.pop();
-    path.join("target/fixtures").join(name)
+    let path = path.join("target/fixtures").join(name);
+    // Набора в репозитории нет: после `cargo clean` каталога `target/fixtures`
+    // не будет. Сообщение прямо называет причину, а не «файл открыт».
+    assert!(
+        path.exists(),
+        "набор фикстур не сгенерирован — выполните `cargo run -p xtask -- fixtures` \
+         (нет файла {})",
+        path.display()
+    );
+    path
+}
+
+/// Записать битый WAV: `WAVE_FORMAT_EXTENSIBLE` с нулём каналов.
+///
+/// Такой файл `symphonia` принимает: демакер читает
+/// `WAVE_FORMAT_EXTENSIBLE` (`symphonia-format-riff-0.5.5/src/wave/chunks.rs:204-210`),
+/// маска каналов из заголовка обнуляется при `n_channels = 0`
+/// (`fix_channel_mask`, `symphonia-format-riff-0.5.5/src/common.rs:75`), и в
+/// параметры кодека попадает `Channels(0)` — число каналов, равное нулю
+/// (`Channels::count()` — это `count_ones()`).
+fn write_wav_without_channels(path: &Path) {
+    /// GUID подформата PCM (`KSDATAFORMAT_SUBTYPE_PCM`).
+    const PCM_GUID: [u8; 16] = [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+        0x71,
+    ];
+
+    let mut wav: Vec<u8> = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    // Размер всего файла без первых восьми байт — проставим в конце.
+    wav.extend_from_slice(&0_u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+
+    // Блок `fmt `: расширенный формат, ноль каналов.
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&40_u32.to_le_bytes());
+    wav.extend_from_slice(&0xFFFE_u16.to_le_bytes()); // WAVE_FORMAT_EXTENSIBLE
+    wav.extend_from_slice(&0_u16.to_le_bytes()); // nChannels = 0
+    wav.extend_from_slice(&44_100_u32.to_le_bytes()); // частота
+    wav.extend_from_slice(&0_u32.to_le_bytes()); // байт в секунду
+    wav.extend_from_slice(&0_u16.to_le_bytes()); // выравнивание блока
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // бит на сэмпл
+    wav.extend_from_slice(&22_u16.to_le_bytes()); // размер добавки
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // валидные биты
+    wav.extend_from_slice(&0x7_u32.to_le_bytes()); // маска каналов
+    wav.extend_from_slice(&PCM_GUID);
+
+    // Блок `data`: пустой.
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&0_u32.to_le_bytes());
+
+    let size = u32::try_from(wav.len() - 8).expect("размер WAV помещается в u32");
+    wav[4..8].copy_from_slice(&size.to_le_bytes());
+    std::fs::write(path, wav).expect("битый WAV записан");
 }
 
 fn decode_all(decoder: &mut SymphoniaDecoder) -> Vec<f32> {
@@ -18,6 +72,25 @@ fn decode_all(decoder: &mut SymphoniaDecoder) -> Vec<f32> {
         out.extend_from_slice(&block);
     }
     out
+}
+
+#[test]
+fn track_without_channels_is_rejected() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("broken-no-channels.wav");
+    write_wav_without_channels(&path);
+
+    // Файл без каналов — ошибка, а не паника (AGENTS.md, §7).
+    let opened = std::panic::catch_unwind(|| SymphoniaDecoder::open(&path, 44_100));
+    assert!(opened.is_ok(), "декодер упал на файле без каналов");
+    let error = opened
+        .expect("декодер не упал")
+        .expect_err("файл без каналов должен быть отклонён");
+    // Отклоняет именно проверка числа каналов в `SymphoniaDecoder::open`:
+    // она стоит до создания кодека, а не после.
+    assert!(
+        matches!(&error, AudioError::UnsupportedFormat(message) if message.contains("каналов")),
+        "ожидалась ошибка «в файле нет каналов», получено {error:?}"
+    );
 }
 
 #[test]
