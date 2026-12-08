@@ -1,9 +1,10 @@
 //! Смена устройства вывода: движок остаётся рабочим, позиция переносится.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gladplayer_audio::engine::Engine;
-use gladplayer_audio::event::Event;
+use gladplayer_audio::event::{EndReason, Event};
 use gladplayer_audio::output::null::{NullBackend, NullMode};
 use gladplayer_audio::{Command, TrackSource};
 
@@ -25,6 +26,24 @@ const MISSING_DEVICE: &str = "no-such-device";
 /// Порог, за которым смена устройства считается блокировкой UI-потока.
 const SWITCH_BUDGET: Duration = Duration::from_millis(100);
 
+/// Частота фикстуры, Гц.
+const RATE: u32 = 44_100;
+/// Число каналов фикстуры.
+const CHANNELS: u16 = 2;
+/// Частота тона фикстуры, Гц.
+const TONE_HZ: f64 = 440.0;
+/// Длина фикстуры, секунды.
+const FIXTURE_SECONDS: f64 = 8.0;
+/// Позиция перемотки перед сменой устройства, секунды: до конца трека
+/// остаётся `REMAINDER`.
+const SEEK_TARGET: f64 = 6.0;
+/// Сколько остаётся до конца трека после перемотки.
+const REMAINDER: Duration = Duration::from_secs(2);
+/// Окно ожидания конца трека: это страховка от зависания, а не мера.
+/// Настоящая мера — отношение хвоста к полному треку: темп звука зависит от
+/// машины, а отношение — нет.
+const END_WAIT: Duration = Duration::from_secs(30);
+
 /// Дождаться выполнения условия, но не дольше `WAIT`.
 fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
     let deadline = Instant::now() + WAIT;
@@ -43,6 +62,54 @@ fn loaded(engine: &mut Engine) -> bool {
         .pump_events()
         .iter()
         .any(|event| matches!(event, Event::Loaded { .. }))
+}
+
+/// Путь фикстуры: временный каталог cargo — файл теста не остаётся в
+/// репозитории.
+fn fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("device-switch-resume.wav")
+}
+
+/// Записать WAV-фикстуру: синус заданной частоты.
+///
+/// Настоящий файл, а не тишина из `TrackSource`: конец трека должен быть
+/// наблюдаем, а тишина кончается по счёту кадров — такой конец ничего не
+/// говорит о том, откуда начался звук.
+fn write_fixture(path: &Path) {
+    let frames = (f64::from(RATE) * FIXTURE_SECONDS) as usize;
+    let mut data: Vec<u8> = Vec::with_capacity(frames * usize::from(CHANNELS) * 2);
+    for frame in 0..frames {
+        let phase = 2.0 * std::f64::consts::PI * TONE_HZ * frame as f64 / f64::from(RATE);
+        let sample = (0.2 * phase.sin() * f64::from(i16::MAX)) as i16;
+        for _ in 0..CHANNELS {
+            data.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    let byte_rate = RATE * u32::from(CHANNELS) * 2;
+    let mut file = std::fs::File::create(path).expect("фикстура создана");
+    use std::io::Write;
+    file.write_all(b"RIFF").expect("заголовок записан");
+    file.write_all(&(36 + data.len() as u32).to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(b"WAVEfmt ").expect("заголовок записан");
+    file.write_all(&16_u32.to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&1_u16.to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&CHANNELS.to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&RATE.to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&byte_rate.to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&(CHANNELS * 2).to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&16_u16.to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(b"data").expect("заголовок записан");
+    file.write_all(&(data.len() as u32).to_le_bytes())
+        .expect("заголовок записан");
+    file.write_all(&data).expect("данные записаны");
 }
 
 #[test]
@@ -98,6 +165,141 @@ fn switching_device_keeps_position() {
         || engine.position() > reported,
         "позиция остановилась при смене устройства",
     );
+}
+
+/// После смены устройства трек продолжается с той же позиции.
+///
+/// Проверка наблюдает **звук**, а не счётчик: конец трека приходит событием
+/// `TrackEnded`, и после смены устройства до конца остаётся ровно остаток
+/// трека (`REMAINDER`). Если бы новый поток открыл файл с начала, до конца
+/// было бы все `FIXTURE_SECONDS` секунд.
+///
+/// Время сравнивается не с фиксированным значением, а с измеренным
+/// прохождением всего трека: смена устройства пересоздаёт бэкенд, и в
+/// тестах это null-бэкенд в быстром режиме — темп звука зависит от машины,
+/// а отношение «хвост против целого трека» — нет.
+///
+/// Норма `docs/04-audio.md` §4: при смене устройства трек переоткрывается с
+/// той же позиции.
+#[test]
+fn switching_device_resumes_the_track_from_the_same_position() {
+    let path = fixture_path();
+    write_fixture(&path);
+
+    // Эталон: сколько занимает весь трек при этом выводе.
+    let full = measure_full_track(&path);
+
+    // Режим `realtime`: в режиме `fast` колбэк вычитывает кольцо мгновенно и
+    // позиция не соответствует реальному времени.
+    let mut engine =
+        Engine::start(Box::new(NullBackend::new(NullMode::Realtime))).expect("движок запустился");
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(path),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine.send(Command::Play).expect("команда принята");
+    wait_until(|| loaded(&mut engine), "трек не загрузился");
+
+    // Трек играет: позиция поехала.
+    wait_until(
+        || engine.position() >= POSITION_FLOOR,
+        "позиция не двигается",
+    );
+
+    // Перематываем трек ближе к концу файла: после смены устройства до конца
+    // остаётся `REMAINDER`. Перемотка нужна, чтобы разница между «перемотан»
+    // и «не перемотан» была большой: остаток трека против всего трека.
+    engine
+        .send(Command::Seek {
+            position: Duration::from_secs_f64(SEEK_TARGET),
+        })
+        .expect("команда принята");
+    wait_until(
+        || engine.position() >= Duration::from_secs_f64(SEEK_TARGET),
+        "перемотка не доехала до цели",
+    );
+
+    // События до смены устройства вычищены: следующая загрузка — это
+    // восстановление трека в новом потоке.
+    engine.pump_events();
+
+    // Имя `null` включает null-бэкенд независимо от переменной окружения
+    // (`SLATE_AUDIO_NULL`): в тесте переменную окружения выставить нельзя —
+    // в edition 2024 `std::env::set_var` — `unsafe`, а `unsafe_code = forbid`.
+    engine
+        .send(Command::SetOutput {
+            device: Some("null".to_owned()),
+        })
+        .expect("команда принята");
+
+    // Трек восстановлен в новом потоке: команда дошла до декодера, канал
+    // команд пережил перезапуск потока.
+    wait_until(
+        || loaded(&mut engine),
+        "трек не восстановился после смены устройства",
+    );
+
+    // Конец трека: событие приходит, когда декодер дошёл до конца файла.
+    // Прежний поток к этому моменту уже остановлен, поэтому событие — от
+    // нового.
+    let started = Instant::now();
+    let ended = wait_for_end(&mut engine, END_WAIT);
+    let tail = started.elapsed();
+    assert!(
+        ended,
+        "трек не закончился за {END_WAIT:?} после смены устройства: \
+         до конца оставалось {REMAINDER:?}, значит звук переоткрылся с начала"
+    );
+    assert!(
+        tail < full / 2,
+        "хвост трека после смены устройства занял {tail:?}, а весь трек — {full:?}: \
+         звук переоткрылся с начала, а не продолжился с сохранённой позиции"
+    );
+}
+
+/// Сколько занимает весь трек: эталон для сравнения хвоста.
+///
+/// Тот же бэкенд в том же режиме, что и после смены устройства: смена
+/// пересоздаёт бэкенд через `select_backend`, и в тестах это null-бэкенд в
+/// быстром режиме.
+fn measure_full_track(path: &Path) -> Duration {
+    let mut engine =
+        Engine::start(Box::new(NullBackend::new(NullMode::Fast))).expect("движок запустился");
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(path.to_path_buf()),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine.send(Command::Play).expect("команда принята");
+    wait_until(|| loaded(&mut engine), "трек не загрузился");
+    let started = Instant::now();
+    assert!(
+        wait_for_end(&mut engine, END_WAIT),
+        "трек не закончился за {END_WAIT:?}: эталон не измерен"
+    );
+    started.elapsed()
+}
+
+/// Дождаться конца трека. `true` — трек закончился, `false` — время вышло.
+fn wait_for_end(engine: &mut Engine, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if engine.pump_events().iter().any(|event| {
+            matches!(
+                event,
+                Event::TrackEnded {
+                    reason: EndReason::Eof
+                }
+            )
+        }) {
+            return true;
+        }
+        std::thread::sleep(POLL);
+    }
+    false
 }
 
 #[test]
