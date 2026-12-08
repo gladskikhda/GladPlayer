@@ -4,7 +4,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -43,10 +43,6 @@ const RING_HOLD: u8 = 0;
 
 /// Режим кольца в колбэке: кольцо читаем и микшируем.
 const RING_PLAY: u8 = 1;
-
-/// Индекс кольца pre-roll: 0 — основное кольцо текущего трека,
-/// 1 — кольцо следующего трека (`docs/04-audio.md`, §5).
-const PREFILL_RING: usize = 1;
 
 /// Сколько попыток открыть устройство вывода (`docs/04-audio.md`, §4).
 const DEVICE_ATTEMPTS: usize = 3;
@@ -498,6 +494,14 @@ struct DecoderState {
     /// Источник следующего трека исчерпан: в кольце pre-roll всё, что у него
     /// есть. После перехода становится концом текущего трека.
     next_eof: bool,
+    /// Источник текущего трека исчерпан: новых кадров не будет. Конец трека
+    /// наступает, когда кольцо опустеет (`docs/04-audio.md`, §2).
+    source_eof: bool,
+    /// Событие «трек доигран» по текущему треку уже отправлено.
+    ended_sent: bool,
+    /// Следующий трек, пришедший, когда переход уже начался: он ждёт места
+    /// в кольце pre-roll и готовится после перехода.
+    deferred_next: Option<Box<dyn TrackDecoder>>,
     /// Кольцо pre-roll начали наполнять заново: флаги кольца сброшены, а
     /// прежние кадры выброшены.
     prefill_started: bool,
@@ -537,6 +541,9 @@ struct Shared {
     /// трека приходит, пока переход на pre-roll ещё не состоялся, и общий
     /// флаг сбросил бы готовность уже начатого перехода.
     ready: [Arc<AtomicBool>; 2],
+    /// Индекс кольца, из которого читает колбэк: 0 — текущий трек,
+    /// 1 — pre-roll. После перехода роли колец меняются.
+    active: Arc<AtomicUsize>,
     /// Поколение запрошенного сброса кольца pre-roll.
     ///
     /// Кольцо pre-roll наполняет декодер-поток, а освобождает колбэк: писать
@@ -624,9 +631,13 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         ],
         prefill_flush_gen: Arc::new(AtomicU64::new(0)),
         prefill_flushed_gen: Arc::new(AtomicU64::new(0)),
+        active: Arc::new(AtomicUsize::new(0)),
     };
     // Сколько кадров декодировано и записано в кольцо.
     let decoded = AtomicU64::new(0);
+    // Кольцо, в которое декодер пишет текущий трек: 0 — основное,
+    // 1 — pre-roll. После перехода роли колец меняются.
+    let mut write_ring = 0usize;
 
     let render = build_render(consumer, prefill_consumer, &shared, channels);
 
@@ -647,7 +658,15 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         //    команда, поставленная в очередь, не должна остаться
         //    непрочитанной, когда поток выходит по флагу «пора остановиться».
         while let Ok(command) = commands.try_recv() {
-            apply(command, &mut state, &decoded, &shared, &events, &events_in);
+            apply(
+                command,
+                &mut state,
+                &mut write_ring,
+                &decoded,
+                &shared,
+                &events,
+                &events_in,
+            );
         }
         if !running.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed) {
             break;
@@ -657,33 +676,99 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         //    декодировать нельзя: в кольце может лежать хвост прошлого трека.
         if shared.flushed() {
             // 2a. Pre-roll следующего трека: кольцо заполняется, пока играет
-            //     текущий (`docs/04-audio.md`, §5).
-            fill_prefill(
-                &mut state,
-                &mut prefill_producer,
-                channels,
-                &shared,
-                PREFILL_RING,
-                &events,
-                &events_in,
-            );
+            //     текущий. Наполнять можно, только когда роли колец совпали:
+            //     иначе в кольцо, из которого ещё читает колбэк, попал бы
+            //     начальный кусок следующего трека.
+            if shared.active.load(Ordering::Relaxed) == write_ring {
+                let prefill = if write_ring == 0 {
+                    &mut prefill_producer
+                } else {
+                    &mut producer
+                };
+                fill_prefill(
+                    &mut state,
+                    prefill,
+                    channels,
+                    &shared,
+                    1 - write_ring,
+                    &events,
+                    &events_in,
+                );
+            }
             // 2b. Текущий трек — в своё кольцо.
-            decode_step(
-                &mut state,
-                &mut producer,
-                &decoded,
-                channels,
-                &shared,
-                &events,
-                &events_in,
-            );
+            {
+                let current = if write_ring == 0 {
+                    &mut producer
+                } else {
+                    &mut prefill_producer
+                };
+                decode_step(
+                    &mut state, current, &decoded, channels, &shared, &events, &events_in,
+                );
+            }
+            // Источник текущего трека исчерпан: колбэк узнаёт об этом флагом
+            // и не считает пустое кольцо голоданием.
+            if state.as_ref().is_some_and(|current| current.source_eof) {
+                shared.eof[write_ring].store(true, Ordering::Relaxed);
+            }
+            // 2c. Конец трека — по факту: когда кольцо уходящего трека
+            //     опустело, а значит его кадры дошли до устройства.
+            //     Сообщать раньше нельзя: приложение получит «конец трека»
+            //     и позицию 0:00, пока ещё звучит прежний трек.
+            let finished = state
+                .as_ref()
+                .is_some_and(|current| current.source_eof && !current.ended_sent);
+            if finished {
+                let in_ring = frames_used(write_ring, &producer, &prefill_producer);
+                // Трек, который не начал играть (короче запаса кадров), концом
+                // не станет: ждать ему нечего.
+                let never_started = state
+                    .as_ref()
+                    .is_some_and(|current| current.transport == Transport::Loading);
+                if in_ring == 0 || never_started {
+                    let ready = shared.ready[1 - write_ring].load(Ordering::Relaxed);
+                    let has_next = state.as_ref().is_some_and(|current| current.next.is_some());
+                    if let Some(current) = state.as_mut() {
+                        current.ended_sent = true;
+                    }
+                    send_event(
+                        &events,
+                        &events_in,
+                        Event::TrackEnded {
+                            reason: EndReason::Eof,
+                        },
+                    );
+                    if ready && has_next {
+                        // Переход: следующий трек становится текущим, кольца
+                        // меняются ролями.
+                        switch_to_prefill(
+                            &mut state,
+                            &mut write_ring,
+                            &decoded,
+                            &producer,
+                            &prefill_producer,
+                            &shared,
+                        );
+                    } else {
+                        // Следующего трека нет: движок встаёт — приложение
+                        // пришлёт `Load` (`docs/04-audio.md`, §10).
+                        if let Some(current) = state.as_mut() {
+                            current.transport = Transport::Stopped;
+                        }
+                        shared.mode.store(RING_HOLD, Ordering::Release);
+                        send_event(&events, &events_in, Event::StateChanged(Transport::Stopped));
+                    }
+                }
+            }
         }
 
         // 3. Позиция — 20 Гц.
         if last_position.elapsed() >= POSITION_RATE {
             last_position = Instant::now();
             // Позиция: `frames_decoded - frames_in_ring` (docs/04-audio.md, §2).
-            let in_ring = producer.frames_used() as u64;
+            // В счёт идёт то кольцо, в которое пишет декодер: после перехода
+            // это бывшее pre-roll.
+            let in_ring = frames_used(write_ring, &producer, &prefill_producer) as u64;
             let frames = decoded.load(Ordering::Relaxed).saturating_sub(in_ring);
             let elapsed = Duration::from_secs_f64(frames as f64 / f64::from(spec.sample_rate));
             // Точка отсчёта: при смене устройства позиция переносится в новый
@@ -727,7 +812,15 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         //    таймаут нужен, чтобы вовремя проверить флаг «пора остановиться»
         //    (docs/03-architecture.md, §2).
         match commands.recv_timeout(IDLE_WAIT) {
-            Ok(command) => apply(command, &mut state, &decoded, &shared, &events, &events_in),
+            Ok(command) => apply(
+                command,
+                &mut state,
+                &mut write_ring,
+                &decoded,
+                &shared,
+                &events,
+                &events_in,
+            ),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -736,7 +829,15 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
     // Финальный разбор команд: команда, пришедшая перед выходом потока, не
     // должна потеряться — иначе событие `StateChanged(Stopped)` не придёт.
     while let Ok(command) = commands.try_recv() {
-        apply(command, &mut state, &decoded, &shared, &events, &events_in);
+        apply(
+            command,
+            &mut state,
+            &mut write_ring,
+            &decoded,
+            &shared,
+            &events,
+            &events_in,
+        );
     }
 
     render_handle.stop();
@@ -766,6 +867,9 @@ fn build_render(
     let render_flushed = Arc::clone(&shared.flushed_gen);
     let render_prefill_flush = Arc::clone(&shared.prefill_flush_gen);
     let render_prefill_flushed = Arc::clone(&shared.prefill_flushed_gen);
+    let render_eof = [Arc::clone(&shared.eof[0]), Arc::clone(&shared.eof[1])];
+    let render_ready = [Arc::clone(&shared.ready[0]), Arc::clone(&shared.ready[1])];
+    let render_active = Arc::clone(&shared.active);
     Box::new(move |out: &mut [f32]| {
         // Сброс кольца по запросу декодера: хвост прошлого трека — вон.
         let want = render_flush.load(Ordering::Acquire);
@@ -796,14 +900,72 @@ fn build_render(
             return;
         }
         let frames = (out.len() / channels).min(MAX_BLOCK_FRAMES);
-        let read = consumer.read_frames(&mut interleaved[..frames * channels]);
-        if read < frames {
+        let mut active = render_active.load(Ordering::Relaxed);
+        let mut read = read_ring(
+            &mut consumer,
+            &mut prefill_consumer,
+            active,
+            &mut interleaved[..frames * channels],
+        );
+        // Кольцо текущего трека опустело, конец трека подтверждён, а pre-roll
+        // готов — переходим на следующий трек без разрыва (спека M1, §8).
+        // Роли колец меняются.
+        //
+        // Кадры уходящего трека, уже прочитанные в буфер, не теряются:
+        // следующий трек дописывается **за ними**, а не поверх них. Раньше
+        // второе чтение затирало хвост, и на стыке звучал разрыв
+        // (`docs/04-audio.md`, §5).
+        let mut ended = false;
+        if read < frames && render_eof[active].load(Ordering::Relaxed) {
+            if render_ready[1 - active].load(Ordering::Relaxed) {
+                let tail = read;
+                active = 1 - active;
+                render_active.store(active, Ordering::Relaxed);
+                read += read_ring(
+                    &mut consumer,
+                    &mut prefill_consumer,
+                    active,
+                    &mut interleaved[tail * channels..frames * channels],
+                );
+                if read < frames && render_eof[active].load(Ordering::Relaxed) {
+                    // Следующего трека нет: тишина — это не голодание.
+                    ended = true;
+                }
+            } else {
+                // Трек доигран, а следующего нет: тишина — не голодание.
+                ended = true;
+            }
+        }
+        if read < frames && !ended {
             // Кольцо не дало кадров — считаем голодание (INV-3: без логов).
             render_underruns.add((frames - read) as u64);
         }
         render_mixer.mix(&interleaved[..read * channels], read, out);
         render_played.fetch_add(read as u64, Ordering::Relaxed);
     })
+}
+
+/// Прочитать кадры из кольца по индексу: 0 — основное, 1 — pre-roll.
+fn read_ring(
+    consumer: &mut RingConsumer,
+    prefill_consumer: &mut RingConsumer,
+    ring: usize,
+    buffer: &mut [f32],
+) -> usize {
+    if ring == 0 {
+        consumer.read_frames(buffer)
+    } else {
+        prefill_consumer.read_frames(buffer)
+    }
+}
+
+/// Сколько кадров лежит в кольце по индексу: 0 — основное, 1 — pre-roll.
+fn frames_used(ring: usize, producer: &RingProducer, prefill_producer: &RingProducer) -> usize {
+    if ring == 0 {
+        producer.frames_used()
+    } else {
+        prefill_producer.frames_used()
+    }
 }
 
 /// Декодировать очередной блок и записать его в кольцо.
@@ -837,6 +999,12 @@ fn decode_step(
     if current.transport != Transport::Playing && current.transport != Transport::Loading {
         return;
     }
+    if current.source_eof {
+        // Источник исчерпан: новых кадров не будет — ждём, пока кольцо
+        // допишется. После перемотки флаг сбрасывается, и трек снова
+        // играет (`docs/04-audio.md`, §2).
+        return;
+    }
 
     // 3. Новый блок — когда предыдущий ушёл целиком.
     match decode_block(current) {
@@ -846,16 +1014,12 @@ fn decode_step(
             decoded.fetch_add(written as u64, Ordering::Relaxed);
         }
         Ok(None) => {
-            send_event(
-                events,
-                events_in,
-                Event::TrackEnded {
-                    reason: EndReason::Eof,
-                },
-            );
-            current.transport = Transport::Stopped;
-            shared.mode.store(RING_HOLD, Ordering::Release);
-            send_event(events, events_in, Event::StateChanged(Transport::Stopped));
+            // Источник исчерпан: новых кадров не будет. Событие «трек
+            // доигран» уходит по факту — когда кольцо опустеет и кадры
+            // дойдут до устройства (`docs/04-audio.md`, §2). Раньше оно
+            // уходило здесь, и приложение получало «конец трека» и позицию
+            // 0:00, пока ещё звучал прежний трек.
+            current.source_eof = true;
         }
         Err(err) => {
             send_event(events, events_in, Event::Error(err));
@@ -1013,6 +1177,65 @@ fn decode_block(state: &mut DecoderState) -> Result<Option<Vec<f32>>, AudioError
     }
 }
 
+/// Переход на следующий трек: pre-roll становится текущим.
+///
+/// Кольца меняются ролями, декодер следующего трека становится текущим,
+/// позиция отсчёта — с нуля (новый трек).
+///
+/// Переход происходит, когда кольцо уходящего трека опустело: его кадры
+/// дошли до устройства, и только теперь «конец трека» — факт, а не намёк
+/// (`docs/04-audio.md`, §2).
+fn switch_to_prefill(
+    state: &mut Option<DecoderState>,
+    write_ring: &mut usize,
+    decoded: &AtomicU64,
+    producer: &RingProducer,
+    prefill_producer: &RingProducer,
+    shared: &Shared,
+) {
+    let Some(current) = state.as_mut() else {
+        return;
+    };
+    let Some(next) = current.next.take() else {
+        return;
+    };
+    let old_ring = *write_ring;
+    current.decoder = next;
+    // Хвост следующего трека — блок, который не поместился в кольцо
+    // pre-roll, — не теряется: он переходит в хвост нового текущего трека
+    // и будет записан в кольцо, когда в нём освободится место. Иначе на
+    // стыке получится тишина (`docs/04-audio.md`, §5).
+    current.pending = std::mem::take(&mut current.prefill_pending);
+    current.position_base = Duration::ZERO;
+    // Источник нового трека мог исчерпаться ещё в pre-roll: тогда конец
+    // трека наступит, когда его кольцо опустеет.
+    current.source_eof = current.next_eof;
+    current.ended_sent = false;
+    // Кольца меняются ролями: кольцо pre-roll теперь основное.
+    *write_ring = 1 - *write_ring;
+    // Счётчик позиции — по кадрам, уже лежащим в новом кольце: они играют
+    // первыми, а позиция нового трека начинается с нуля.
+    let buffered = frames_used(*write_ring, producer, prefill_producer);
+    decoded.store(buffered as u64, Ordering::Relaxed);
+    // Прежнее кольцо становится кольцом pre-roll: его готовность относилась
+    // к другому следующему треку.
+    shared.ready[old_ring].store(false, Ordering::Relaxed);
+    if frames_used(old_ring, producer, prefill_producer) > 0 {
+        // В прежнем кольце остались кадры: их нужно выбросить, иначе они
+        // попадут в следующий переход.
+        current.prefill_started = false;
+        shared.request_prefill_flush();
+    }
+    // Отложенный следующий трек: он пришёл, когда переход уже начался, и
+    // ждал своего места. Теперь место освободилось — он становится следующим.
+    if let Some(deferred) = current.deferred_next.take() {
+        current.next = Some(deferred);
+        current.next_eof = false;
+        current.prefill_started = false;
+        shared.request_prefill_flush();
+    }
+}
+
 /// Декодировать блок у указанного декодера. Паника перехватывается: поток не
 /// должен умирать молча (`docs/03-architecture.md`, §7).
 fn decode_next_of(decoder: &mut Box<dyn TrackDecoder>) -> Result<Option<Vec<f32>>, AudioError> {
@@ -1026,6 +1249,7 @@ fn decode_next_of(decoder: &mut Box<dyn TrackDecoder>) -> Result<Option<Vec<f32>
 fn apply(
     command: Command,
     state: &mut Option<DecoderState>,
+    write_ring: &mut usize,
     decoded: &AtomicU64,
     shared: &Shared,
     events: &Sender<Event>,
@@ -1062,6 +1286,9 @@ fn apply(
             shared
                 .track_position_us
                 .store(position.as_micros() as u64, Ordering::Relaxed);
+            // Роли колец сбрасываются: новый трек начинается с основного
+            // кольца, а флаги колец относятся к прежним трекам.
+            reset_rings(shared, write_ring);
             let duration = decoder.duration_hint();
             send_event(
                 events,
@@ -1081,6 +1308,9 @@ fn apply(
                 next: None,
                 prefill_pending: Vec::new(),
                 next_eof: false,
+                source_eof: false,
+                ended_sent: false,
+                deferred_next: None,
                 prefill_started: false,
             });
             send_event(events, events_in, Event::StateChanged(Transport::Loading));
@@ -1115,6 +1345,9 @@ fn apply(
                 current.next = None;
                 current.prefill_pending.clear();
                 current.next_eof = false;
+                current.source_eof = false;
+                current.ended_sent = false;
+                current.deferred_next = None;
                 current.prefill_started = false;
                 current.position_base = Duration::ZERO;
             }
@@ -1124,6 +1357,7 @@ fn apply(
             shared.played.store(0, Ordering::Relaxed);
             shared.position_us.store(0, Ordering::Relaxed);
             shared.track_position_us.store(0, Ordering::Relaxed);
+            reset_rings(shared, write_ring);
             send_event(events, events_in, Event::StateChanged(Transport::Stopped));
         }
         Command::SetVolume(volume) => {
@@ -1143,6 +1377,30 @@ fn apply(
             // иначе `base + elapsed` посчитал бы уже пройденное дважды
             // (`docs/04-audio.md`, §2).
             current.pending.clear();
+            // Хвост прежнего pre-roll больше не нужен: следующий трек
+            // готовится заново, с начала.
+            current.prefill_pending.clear();
+            current.next_eof = false;
+            current.prefill_started = false;
+            // Источник текущего трека после перемотки снова даёт кадры: без
+            // сброса флага декодер молчал бы до конца файла и перемотка не
+            // возобновила бы звук (`docs/04-audio.md`, §2).
+            current.source_eof = false;
+            current.ended_sent = false;
+            // Декодер следующего трека перематывается на ноль: без перемотки
+            // pre-roll продолжился бы с середины, и переход начался бы не там.
+            let mut next_error = None;
+            if let Some(next) = current.next.as_mut() {
+                if let Err(err) = next.seek(Duration::ZERO) {
+                    next_error = Some(err);
+                }
+            }
+            if let Some(err) = next_error {
+                send_event(events, events_in, Event::Error(err));
+                // Перемотка не удалась — следующего трека не будет: переход
+                // не состоится, приложение пришлёт `Load` (§10).
+                current.next = None;
+            }
             // Пауза сохраняется: перемотка не включает звук. На паузе
             // декодер не декодирует, а возобновление пойдёт с новой точки.
             if current.transport != Transport::Paused {
@@ -1155,6 +1413,10 @@ fn apply(
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
+            // Флаги кольца сброшены: трек после перемотки снова даёт кадры,
+            // а следующий трек готовится заново.
+            shared.eof[*write_ring].store(false, Ordering::Relaxed);
+            shared.ready[1 - *write_ring].store(false, Ordering::Relaxed);
         }
         Command::Prefetch { source } => {
             let decoder = match open_decoder(&source, shared.output_rate) {
@@ -1169,6 +1431,12 @@ fn apply(
             let Some(current) = state.as_mut() else {
                 return;
             };
+            // Переход начался: кольцо pre-roll занято следующим треком, и
+            // новый запрос — это трек после него. Он ждёт своего места.
+            if current.source_eof {
+                current.deferred_next = Some(decoder);
+                return;
+            }
             // Следующий трек готовится в кольце pre-roll. Данные прежнего
             // pre-roll больше не нужны: приложение сменило выбор, и новый
             // трек должен играть вместо прежнего.
@@ -1178,13 +1446,24 @@ fn apply(
             current.prefill_started = false;
             // Готовность прежнего pre-roll сброшена: переход по нему
             // состояться не должен — в кольце лежат кадры другого трека.
-            shared.ready[PREFILL_RING].store(false, Ordering::Relaxed);
-            shared.eof[PREFILL_RING].store(false, Ordering::Relaxed);
+            let prefill_ring = 1 - *write_ring;
+            shared.ready[prefill_ring].store(false, Ordering::Relaxed);
+            shared.eof[prefill_ring].store(false, Ordering::Relaxed);
             // Кольцо освобождает колбэк: пока оно полно прежними кадрами,
             // новый трек в него не поместится.
             shared.request_prefill_flush();
         }
         Command::SetEq { .. } | Command::Next | Command::Prev | Command::SetOutput { .. } => {}
+    }
+}
+
+/// Сбросить роли колец и их флаги: новый трек начинается с основного кольца.
+fn reset_rings(shared: &Shared, write_ring: &mut usize) {
+    *write_ring = 0;
+    shared.active.store(0, Ordering::Relaxed);
+    for ring in 0..2 {
+        shared.eof[ring].store(false, Ordering::Relaxed);
+        shared.ready[ring].store(false, Ordering::Relaxed);
     }
 }
 
@@ -1264,7 +1543,7 @@ mod rt_profile {
     use crate::output::{OutputBackend, StreamSpec};
     use crate::ring::RingProducer;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
     /// Переменная окружения: тест запущен как «ребёнок» профиля.
     const PROFILE_CHILD: &str = "GLADPLAYER_PROFILE_CHILD";
@@ -1376,6 +1655,7 @@ mod rt_profile {
             ],
             prefill_flush_gen: Arc::new(AtomicU64::new(0)),
             prefill_flushed_gen: Arc::new(AtomicU64::new(0)),
+            active: Arc::new(AtomicUsize::new(0)),
         }
     }
 
