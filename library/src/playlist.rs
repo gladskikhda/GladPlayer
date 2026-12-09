@@ -1,21 +1,776 @@
-//! Модель плейлиста, метаданные, поиск, M3U.
+//! Модель плейлиста: треки, видимый срез, выделение, порядок воспроизведения.
 //!
-//! Формат данных описан в `docs/05-playlist.md`.
+//! Формат данных — `docs/05-playlist.md` §1, решения вехи —
+//! `docs/superpowers/specs/2026-12-09-m2-playlist-design.md` §3.
 
-/// Плейлист: упорядоченный набор треков.
-#[derive(Clone, Debug, Default)]
-pub struct Playlist {
-    /// Треки в порядке отображения.
-    pub items: Vec<Track>,
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Разделитель полей слепка поиска: в запросе его встретить нельзя.
+const SEARCH_SEPARATOR: &str = "\0";
+
+/// Сколько переходов помнит история: как стек отмены (`docs/05-playlist.md`
+/// §8), она хранит последние переходы, а не все.
+const HISTORY_LIMIT: usize = 50;
+
+/// Идентификатор трека: монотонный счётчик.
+///
+/// Идентификатор выдаёт счётчик, а не позиция в списке: фильтрация и
+/// перестановка ломают индексы, а счётчик переживает их
+/// (`docs/05-playlist.md` §1). Поле закрытое: идентификатор выдаёт плейлист,
+/// снаружи крейта его не конструируют.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TrackId(u64);
+
+/// Состояние файла трека.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TrackState {
+    /// Файл есть, теги ещё не прочитаны.
+    #[default]
+    Unknown,
+    /// Теги прочитаны.
+    Ok,
+    /// Файл недоступен.
+    Missing,
+    /// Формат не поддерживается.
+    Unsupported,
 }
 
-/// Запись плейлиста: путь к файлу и метаданные.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Запись плейлиста.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
-    /// Уникальный в пределах сессии идентификатор трека.
-    pub id: u64,
-    /// Путь к файлу на диске.
-    pub path: std::path::PathBuf,
+    /// Идентификатор трека.
+    pub id: TrackId,
+    /// Путь к файлу.
+    pub path: PathBuf,
     /// Название: из тега, иначе — имя файла без расширения.
     pub title: String,
+    /// Исполнитель из тега.
+    pub artist: Option<String>,
+    /// Альбом из тега.
+    pub album: Option<String>,
+    /// Длительность, если уже известна.
+    pub duration: Option<Duration>,
+    /// Состояние файла.
+    pub state: TrackState,
+    /// Нормализованный слепок поиска (D3).
+    ///
+    /// Виден внутри крейта: модуль `filter` пересобирает его, когда приходят
+    /// теги, — иначе слепок разошёлся бы с названием трека.
+    pub(crate) search: String,
+}
+
+impl Track {
+    /// Создать трек: название — имя файла без расширения, теги не прочитаны.
+    pub fn new(id: TrackId, path: &Path) -> Self {
+        let title = file_stem(path);
+        let mut track = Self {
+            id,
+            path: path.to_path_buf(),
+            title: title.clone(),
+            artist: None,
+            album: None,
+            duration: None,
+            state: TrackState::Unknown,
+            search: String::new(),
+        };
+        track.rebuild_search();
+        track
+    }
+
+    /// Пересобрать слепок поиска — после чтения тегов.
+    ///
+    /// Нормализацию строк делает модуль `filter`: он появится в задаче 3,
+    /// и пересборка станет нормализованной. Сейчас слепок собирается
+    /// из сырых строк.
+    pub fn rebuild_search(&mut self) {
+        self.search = build_search(
+            &self.title,
+            self.artist.as_deref(),
+            self.album.as_deref(),
+            &file_stem(&self.path),
+        );
+    }
+}
+
+/// Собрать слепок поиска из полей трека.
+///
+/// Поля соединяются разделителем `'\0'`: в запросе его быть не может,
+/// поэтому слово совпадает только внутри одного поля
+/// (`docs/05-playlist.md` §5).
+pub fn build_search(
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+    file_name: &str,
+) -> String {
+    [
+        title,
+        artist.unwrap_or_default(),
+        album.unwrap_or_default(),
+        file_name,
+    ]
+    .join(SEARCH_SEPARATOR)
+}
+
+/// Имя файла без расширения — запасное название трека.
+pub fn file_stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Выделение: всегда по `TrackId`, не по индексам.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Selection {
+    /// Ничего не выделено.
+    #[default]
+    None,
+    /// Выделен один трек.
+    One(TrackId),
+    /// Выделено несколько треков.
+    Many(Vec<TrackId>),
+}
+
+/// Режим повтора при переходе между треками.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RepeatMode {
+    /// После последнего трека воспроизведение останавливается.
+    #[default]
+    Sequential,
+    /// После последнего трека — с начала списка.
+    RepeatAll,
+    /// Повторяется текущий трек.
+    RepeatOne,
+}
+
+/// Правила воспроизведения.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PlaybackPolicy {
+    /// Режим повтора.
+    pub repeat: RepeatMode,
+    /// Порядок перемешан: «назад» идёт по истории, а не по индексу.
+    pub shuffle: bool,
+}
+
+/// Плейлист: истинный порядок, видимый срез, выделение, порядок воспроизведения.
+///
+/// Поля открыты внутри крейта: модули `filter`, `sort` и `undo` работают с
+/// моделью напрямую. Снаружи крейта состояние читается через методы.
+#[derive(Clone, Debug, Default)]
+pub struct Playlist {
+    /// Треки в истинном порядке.
+    pub(crate) items: Vec<Track>,
+    /// Индексы `items` после фильтрации.
+    pub(crate) visible: Vec<u32>,
+    /// Выделение.
+    pub(crate) selection: Selection,
+    /// Играющий трек.
+    pub(crate) current: Option<TrackId>,
+    /// Порядок воспроизведения: индексы в `items`.
+    pub(crate) order: Vec<u32>,
+    /// История переходов назад.
+    pub(crate) history: Vec<TrackId>,
+    /// Счётчик идентификаторов: следующий выдаваемый `TrackId`.
+    pub(crate) next_id: u64,
+}
+
+impl Playlist {
+    /// Пустой плейлист.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Добавить трек; вернуть его идентификатор.
+    ///
+    /// Трек встаёт в конец списка и в конец порядка воспроизведения. Вызов —
+    /// один трек: массовое добавление идёт через [`Playlist::extend`], иначе
+    /// пересчёт срезов на каждом добавлении делает вставку квадратичной.
+    pub fn push(&mut self, path: &Path) -> TrackId {
+        let id = self.take_id();
+        self.items.push(Track::new(id, path));
+        self.order.push((self.items.len() - 1) as u32);
+        self.recompute_visible();
+        id
+    }
+
+    /// Добавить пачку треков; вернуть их идентификаторы.
+    pub fn extend<P: AsRef<Path>>(&mut self, paths: &[P]) -> Vec<TrackId> {
+        let mut ids = Vec::with_capacity(paths.len());
+        for path in paths {
+            let id = self.take_id();
+            ids.push(id);
+            self.items.push(Track::new(id, path.as_ref()));
+            self.order.push((self.items.len() - 1) as u32);
+        }
+        self.recompute_visible();
+        ids
+    }
+
+    /// Вставить трек на позицию в `items`; позиция за пределами списка — в конец.
+    ///
+    /// Возвращает `false`, если трек с таким идентификатором уже есть в списке.
+    pub fn insert_at(&mut self, position: usize, track: Track) -> bool {
+        if self.position_of(track.id).is_some() {
+            return false;
+        }
+        // Идентификатор вставленного трека выдан мимо счётчика: счётчик
+        // обязан остаться впереди, иначе следующий `push` повторит его.
+        self.next_id = self.next_id.max(track.id.0.saturating_add(1));
+        let position = position.min(self.items.len());
+        let old_len = self.items.len();
+        self.items.insert(position, track);
+        // Старые индексы сдвинулись: всё, что стояло на позиции `position` и
+        // дальше, сдвинулось на единицу.
+        let mapping: Vec<Option<u32>> = (0..old_len)
+            .map(|index| {
+                Some(if index >= position {
+                    index as u32 + 1
+                } else {
+                    index as u32
+                })
+            })
+            .collect();
+        self.remap_order(&mapping);
+        // Новый трек — в конец порядка воспроизведения: он встал в конец
+        // списка, и играет после прежних.
+        self.order.push(position as u32);
+        self.recompute_visible();
+        true
+    }
+
+    /// Убрать треки из списка; вернуть удалённые треки.
+    ///
+    /// Файлы на диске не трогаются: удалённые треки приложение использует
+    /// для операции отмены. Возвращённые треки идут в порядке списка.
+    pub fn remove(&mut self, ids: &[TrackId]) -> Vec<Track> {
+        let removing: HashSet<TrackId> = ids.iter().copied().collect();
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(self.items.len());
+        // Старый индекс → новый; `None` — трек убран из списка.
+        let mut mapping: Vec<Option<u32>> = Vec::with_capacity(self.items.len());
+        for track in self.items.drain(..) {
+            if removing.contains(&track.id) {
+                removed.push(track);
+                mapping.push(None);
+            } else {
+                mapping.push(Some(kept.len() as u32));
+                kept.push(track);
+            }
+        }
+        self.items = kept;
+        self.remap_order(&mapping);
+        if let Some(current) = self.current {
+            if removing.contains(&current) {
+                self.current = None;
+            }
+        }
+        self.history.retain(|id| !removing.contains(id));
+        let selected: Vec<TrackId> = match &self.selection {
+            Selection::None => Vec::new(),
+            Selection::One(id) => vec![*id],
+            Selection::Many(ids) => ids.clone(),
+        }
+        .into_iter()
+        .filter(|id| !removing.contains(id))
+        .collect();
+        self.selection = selection_of(selected);
+        self.recompute_visible();
+        removed
+    }
+
+    /// Переставить трек: `from` и `to` — позиции видимого списка.
+    ///
+    /// Перенесённый трек встаёт на позицию `to`: строка, на которую
+    /// перетащили, освобождает место.
+    pub fn move_track(&mut self, from: u32, to: u32) {
+        let Some(&from_item) = self.visible.get(from as usize) else {
+            return;
+        };
+        let Some(&to_item) = self.visible.get(to as usize) else {
+            return;
+        };
+        let from_item = from_item as usize;
+        let to_item = to_item as usize;
+        if from_item == to_item {
+            return;
+        }
+        let old_len = self.items.len();
+        let track = self.items.remove(from_item);
+        let position = to_item.min(self.items.len());
+        self.items.insert(position, track);
+        // Перенесённый трек занял новую позицию, треки между ним и старым
+        // местом сдвинулись на единицу.
+        let mapping: Vec<Option<u32>> = (0..old_len)
+            .map(|index| {
+                if index == from_item {
+                    Some(position as u32)
+                } else if from_item < index && index <= to_item {
+                    Some(index as u32 - 1)
+                } else if to_item <= index && index < from_item {
+                    Some(index as u32 + 1)
+                } else {
+                    Some(index as u32)
+                }
+            })
+            .collect();
+        self.remap_order(&mapping);
+        self.recompute_visible();
+    }
+
+    /// Очистить список; вернуть очищенные треки.
+    pub fn clear(&mut self) -> Vec<Track> {
+        let removed = std::mem::take(&mut self.items);
+        self.order.clear();
+        self.selection = Selection::None;
+        self.current = None;
+        self.history.clear();
+        self.recompute_visible();
+        removed
+    }
+
+    /// Число треков.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Пуст ли плейлист.
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Трек по индексу в `items`.
+    pub fn get(&self, index: usize) -> Option<&Track> {
+        self.items.get(index)
+    }
+
+    /// Треки в истинном порядке.
+    pub fn items(&self) -> &[Track] {
+        &self.items
+    }
+
+    /// Видимый срез: индексы в `items` после фильтрации.
+    pub fn visible(&self) -> &[u32] {
+        &self.visible
+    }
+
+    /// Пересчитать видимый срез.
+    ///
+    /// Фильтра пока нет — срез совпадает со всем списком. Фильтр и правило
+    /// отбора добавятся вместе с модулем `filter`.
+    pub fn recompute_visible(&mut self) {
+        self.visible = (0..self.items.len() as u32).collect();
+    }
+
+    /// Трек по идентификатору.
+    pub fn track(&self, id: TrackId) -> Option<&Track> {
+        self.items.iter().find(|track| track.id == id)
+    }
+
+    /// Трек по идентификатору — для изменения полей.
+    pub fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
+        self.items.iter_mut().find(|track| track.id == id)
+    }
+
+    /// Позиция трека в `items`.
+    pub fn position_of(&self, id: TrackId) -> Option<usize> {
+        self.items.iter().position(|track| track.id == id)
+    }
+
+    /// Играющий трек.
+    pub fn current(&self) -> Option<&Track> {
+        self.current.and_then(|id| self.track(id))
+    }
+
+    /// Индекс играющего трека в `items`.
+    pub fn current_index(&self) -> Option<usize> {
+        self.current.and_then(|id| self.position_of(id))
+    }
+
+    /// Сделать трек играющим; прежний уходит в историю.
+    ///
+    /// История — стек, а не журнал: переход на уже пройденный трек снимает
+    /// вершину и обрезает историю до цели. Иначе «назад» после первого шага
+    /// пошёл бы вперёд (`docs/05-playlist.md` §6: «Prev в шахматном режиме
+    /// идёт по истории»).
+    ///
+    /// Неизвестный идентификатор игнорируется: играющим становится трек
+    /// из списка.
+    pub fn set_current(&mut self, id: TrackId) {
+        if self.position_of(id).is_none() {
+            return;
+        }
+        if let Some(position) = self.history.iter().rposition(|entry| *entry == id) {
+            // Цель уже пройдена: это шаг назад по истории. Всё, что пройдено
+            // после цели, забывается — иначе «назад» пошёл бы вперёд.
+            self.history.truncate(position);
+        } else if let Some(previous) = self.current {
+            if previous != id {
+                self.history.push(previous);
+                // История не растёт без границ: как стек отмены (§8), она
+                // хранит последние переходы, а не все.
+                if self.history.len() > HISTORY_LIMIT {
+                    self.history.remove(0);
+                }
+            }
+        }
+        self.current = Some(id);
+    }
+
+    /// Индекс следующего трека в `items` по правилам воспроизведения.
+    ///
+    /// `Sequential` на конце списка — `None`, `RepeatAll` — кругом,
+    /// `RepeatOne` — текущий трек.
+    pub fn next_index(&self, policy: &PlaybackPolicy) -> Option<usize> {
+        if self.items.is_empty() {
+            return None;
+        }
+        if policy.repeat == RepeatMode::RepeatOne {
+            return self.current_index();
+        }
+        let first = self.order.first().map(|index| *index as usize);
+        let current = match self.current_index() {
+            Some(current) => current,
+            None => return first,
+        };
+        let Some(position) = self.order_position(current) else {
+            return first;
+        };
+        let next = position + 1;
+        if next < self.order.len() {
+            return Some(self.order[next] as usize);
+        }
+        match policy.repeat {
+            RepeatMode::RepeatAll => first,
+            _ => None,
+        }
+    }
+
+    /// Индекс предыдущего трека в `items` по правилам воспроизведения.
+    ///
+    /// В перемешанном порядке «назад» идёт по истории, иначе — по индексу
+    /// порядка воспроизведения.
+    pub fn prev_index(&self, policy: &PlaybackPolicy) -> Option<usize> {
+        if self.items.is_empty() {
+            return None;
+        }
+        if policy.repeat == RepeatMode::RepeatOne {
+            return self.current_index();
+        }
+        if policy.shuffle {
+            if let Some(previous) = self.history.last() {
+                if let Some(index) = self.position_of(*previous) {
+                    return Some(index);
+                }
+            }
+        }
+        let current = self.current_index()?;
+        let position = self.order_position(current)?;
+        if position > 0 {
+            return Some(self.order[position - 1] as usize);
+        }
+        match policy.repeat {
+            RepeatMode::RepeatAll => self.order.last().map(|index| *index as usize),
+            _ => None,
+        }
+    }
+
+    /// Перевести порядок воспроизведения на новые индексы `items`.
+    ///
+    /// `mapping` — для каждого старого индекса новый; `None` — трек убран
+    /// из списка и из порядка выпадает. Порядок треков при этом не меняется:
+    /// переставляются только индексы, поэтому перемешивание (задача 6)
+    /// переживает удаление и перестановку строк.
+    fn remap_order(&mut self, mapping: &[Option<u32>]) {
+        self.order = self
+            .order
+            .iter()
+            .filter_map(|index| {
+                let old = *index as usize;
+                mapping.get(old).copied().flatten()
+            })
+            .collect();
+    }
+
+    /// Выделение.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Идентификаторы выделенных треков.
+    pub fn selected_ids(&self) -> Vec<TrackId> {
+        match &self.selection {
+            Selection::None => Vec::new(),
+            Selection::One(id) => vec![*id],
+            Selection::Many(ids) => ids.clone(),
+        }
+    }
+
+    /// Выделен ли трек.
+    pub fn is_selected(&self, id: TrackId) -> bool {
+        match &self.selection {
+            Selection::None => false,
+            Selection::One(one) => *one == id,
+            Selection::Many(ids) => ids.contains(&id),
+        }
+    }
+
+    /// Выделить трек: выделение всегда по `TrackId`.
+    ///
+    /// Неизвестный идентификатор игнорируется.
+    pub fn select(&mut self, id: TrackId) {
+        if self.position_of(id).is_none() {
+            return;
+        }
+        self.selection = Selection::One(id);
+    }
+
+    /// Переключить выделение трека.
+    pub fn toggle(&mut self, id: TrackId) {
+        if self.position_of(id).is_none() {
+            return;
+        }
+        let mut ids = self.selected_ids();
+        if ids.contains(&id) {
+            ids.retain(|other| *other != id);
+        } else {
+            ids.push(id);
+        }
+        self.selection = selection_of(ids);
+    }
+
+    /// Выделить все треки списка.
+    pub fn select_all(&mut self) {
+        let ids = self.items.iter().map(|track| track.id).collect();
+        self.selection = selection_of(ids);
+    }
+
+    /// Следующий идентификатор: монотонный счётчик.
+    fn take_id(&mut self) -> TrackId {
+        let id = TrackId(self.next_id);
+        // Счётчик не переполняется: на исчерпании `u64` идентификаторы
+        // начнут повторяться, и выделение по `TrackId` найдёт чужой трек.
+        // Предел недостижим на практике — 18 446 744 073 709 551 615 записей
+        // это сотни петабайт, — но плейлист не должен паниковать в пути ввода
+        // пользователя (`AGENTS.md` §7).
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    /// Позиция трека в порядке воспроизведения.
+    fn order_position(&self, item_index: usize) -> Option<usize> {
+        self.order
+            .iter()
+            .position(|index| *index as usize == item_index)
+    }
+}
+
+/// Собрать выделение из набора идентификаторов: пусто — `None`, один — `One`.
+fn selection_of(mut ids: Vec<TrackId>) -> Selection {
+    ids.sort_unstable();
+    ids.dedup();
+    match ids.len() {
+        0 => Selection::None,
+        1 => Selection::One(ids[0]),
+        _ => Selection::Many(ids),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Playlist, RepeatMode, Selection, TrackId};
+
+    fn playlist(count: usize) -> Playlist {
+        let mut playlist = Playlist::new();
+        for index in 0..count {
+            playlist.push(std::path::Path::new(&format!("/music/track{index}.mp3")));
+        }
+        playlist
+    }
+
+    #[test]
+    fn ids_come_from_a_counter() {
+        let mut playlist = playlist(3);
+        let first = playlist.items()[0].id;
+        let second = playlist.items()[1].id;
+
+        playlist.remove(&[first]);
+
+        // Идентификатор выдаёт счётчик, а не длина списка: после удаления
+        // новый трек получает следующий по счёту, а не индекс.
+        let third = playlist.push(std::path::Path::new("/music/new.mp3"));
+        assert_eq!(third, TrackId(3));
+        assert_eq!(second, TrackId(1));
+    }
+
+    #[test]
+    fn removed_track_keeps_its_id_out_of_the_selection() {
+        let mut playlist = playlist(3);
+        let first = playlist.items()[0].id;
+        let third = playlist.items()[2].id;
+
+        // Удаление первого трека разводит идентификаторы и индексы: трек
+        // `third` стоит теперь на позиции 1, а его идентификатор — 2.
+        playlist.remove(&[first]);
+        playlist.select(third);
+
+        // Выделение по `TrackId`: выделен именно трек с идентификатором 2,
+        // а не тот, что встал на позицию 1.
+        assert_eq!(playlist.selection(), &Selection::One(third));
+        assert!(playlist.is_selected(third));
+
+        // Удаление соседа выделение не двигает.
+        let second = playlist.items()[0].id;
+        playlist.remove(&[second]);
+        assert_eq!(playlist.selection(), &Selection::One(third));
+    }
+
+    #[test]
+    fn visible_shrinks_with_the_list() {
+        let mut playlist = playlist(3);
+        let first = playlist.items()[0].id;
+
+        playlist.remove(&[first]);
+
+        assert_eq!(playlist.visible().len(), 2);
+        assert_eq!(playlist.visible(), &[0, 1]);
+    }
+
+    #[test]
+    fn current_track_is_dropped_with_the_track() {
+        let mut playlist = playlist(2);
+        let second = playlist.items()[1].id;
+        playlist.set_current(second);
+
+        playlist.remove(&[second]);
+
+        assert_eq!(playlist.current(), None);
+        assert_eq!(playlist.current_index(), None);
+    }
+
+    #[test]
+    fn move_track_puts_the_row_on_the_target_place() {
+        let mut playlist = playlist(4);
+        playlist.move_track(0, 2);
+
+        let titles: Vec<&str> = playlist
+            .items()
+            .iter()
+            .map(|track| track.title.as_str())
+            .collect();
+        assert_eq!(titles, ["track1", "track2", "track0", "track3"]);
+    }
+
+    #[test]
+    fn next_stops_at_the_end_without_repeat() {
+        let mut playlist = playlist(2);
+        let policy = super::PlaybackPolicy {
+            repeat: RepeatMode::Sequential,
+            shuffle: false,
+        };
+        playlist.set_current(playlist.items()[1].id);
+
+        assert_eq!(playlist.next_index(&policy), None);
+    }
+
+    #[test]
+    fn search_snapshot_holds_every_field() {
+        let mut playlist = Playlist::new();
+        let id = playlist.push(std::path::Path::new("/music/Sultans of Swing.flac"));
+        let track = playlist.track_mut(id).expect("трек добавлен");
+
+        // Слепок собирается при создании трека: поля соединены разделителем,
+        // которого не бывает в запросе. Полей четыре — название, исполнитель,
+        // альбом и имя файла, — значит разделителей три.
+        assert_eq!(track.search, "Sultans of Swing\0\0\0Sultans of Swing");
+
+        track.artist = Some("Ваймар".to_string());
+        track.album = Some("Take It Easy".to_string());
+        track.rebuild_search();
+
+        assert_eq!(
+            track.search,
+            "Sultans of Swing\0Ваймар\0Take It Easy\0Sultans of Swing"
+        );
+    }
+
+    #[test]
+    fn history_leads_back_in_shuffled_order() {
+        let mut playlist = playlist(3);
+        let policy = super::PlaybackPolicy {
+            repeat: RepeatMode::Sequential,
+            shuffle: true,
+        };
+        let first = playlist.items()[0].id;
+        let second = playlist.items()[1].id;
+        playlist.set_current(first);
+        playlist.set_current(second);
+
+        assert_eq!(playlist.prev_index(&policy), Some(0));
+    }
+
+    #[test]
+    fn history_is_a_stack_not_a_log() {
+        let mut playlist = playlist(3);
+        let policy = super::PlaybackPolicy {
+            repeat: RepeatMode::Sequential,
+            shuffle: true,
+        };
+        let first = playlist.items()[0].id;
+        let second = playlist.items()[1].id;
+        let third = playlist.items()[2].id;
+        playlist.set_current(first);
+        playlist.set_current(second);
+        playlist.set_current(third);
+
+        // Первый шаг назад: история отдаёт второй трек.
+        assert_eq!(playlist.prev_index(&policy), Some(1));
+
+        // Приложение играет найденный трек — история снимает вершину.
+        playlist.set_current(second);
+
+        // Второй шаг назад уходит дальше по истории, а не возвращает третий
+        // трек: иначе «назад» шёл бы вперёд.
+        assert_eq!(playlist.prev_index(&policy), Some(0));
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut playlist = playlist(super::HISTORY_LIMIT + 10);
+
+        // Переходы по разным трекам: история растёт.
+        for index in 0..(super::HISTORY_LIMIT + 10) {
+            playlist.set_current(playlist.items()[index].id);
+        }
+
+        // История не растёт без границ: как стек отмены, она помнит только
+        // последние переходы.
+        assert_eq!(playlist.history.len(), super::HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn order_survives_the_removal_of_a_track() {
+        let mut playlist = playlist(3);
+        let second = playlist.items()[1].id;
+
+        playlist.remove(&[second]);
+
+        // Порядок воспроизведения — индексы в `items`. После удаления индексы
+        // оставшихся сдвинулись, и порядок сдвинулся вместе с ними.
+        assert_eq!(playlist.order, vec![0, 1]);
+    }
+
+    #[test]
+    fn order_survives_moving_a_row() {
+        let mut playlist = playlist(3);
+        // Перемешанный порядок: играет трек 2, потом трек 0, потом трек 1.
+        playlist.order = vec![2, 0, 1];
+
+        playlist.move_track(0, 2);
+
+        // Список переставлен: трек 0 теперь последний. Порядок воспроизведения
+        // ведёт к тем же трекам, только индексы у них новые.
+        assert_eq!(playlist.order, vec![1, 2, 0]);
+    }
 }
