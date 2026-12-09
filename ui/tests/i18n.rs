@@ -39,3 +39,54 @@ fn language_switches_without_restart() {
     i18n::set_language(Language::Ru);
     assert_eq!(i18n::language(), Language::Ru);
 }
+
+/// Формат счётчика задан ключом i18n: формат переводим, числа —
+/// данные (INV-9, спека вехи §6).
+#[test]
+fn the_counter_format_is_translated_and_numbers_are_substituted() {
+    let ru = i18n::t_with_for(
+        Language::Ru,
+        "window.playlist.counter_filtered",
+        &[("visible", "12"), ("total", "128")],
+    );
+    let en = i18n::t_with_for(
+        Language::En,
+        "window.playlist.counter_filtered",
+        &[("visible", "12"), ("total", "128")],
+    );
+
+    assert_eq!(ru, "12 из 128", "формат счётчика по-русски");
+    assert_eq!(en, "12 of 128", "формат счётчика по-английски");
+}
+
+/// Без фильтра счётчик — «M треков · суммарное время»: формат переводим,
+/// слово «треков» берётся отдельным ключом (INV-9, `docs/02-ui-spec.md` §4.2).
+#[test]
+fn the_total_counter_shows_the_count_the_word_and_the_time() {
+    let ru = i18n::t_with_for(
+        Language::Ru,
+        "window.playlist.counter_total",
+        &[("total", "128"), ("tracks", "треков"), ("time", "8:42:19")],
+    );
+    let en = i18n::t_with_for(
+        Language::En,
+        "window.playlist.counter_total",
+        &[("total", "128"), ("tracks", "tracks"), ("time", "8:42:19")],
+    );
+
+    assert_eq!(ru, "128 треков · 8:42:19", "счётчик без фильтра по-русски");
+    assert_eq!(
+        en, "128 tracks · 8:42:19",
+        "счётчик без фильтра по-английски"
+    );
+}
+
+/// Слово «треков» переводимо и в обеих локалях разное.
+#[test]
+fn the_tracks_word_is_translated() {
+    let ru = i18n::t_for(Language::Ru, "window.playlist.tracks");
+    let en = i18n::t_for(Language::En, "window.playlist.tracks");
+
+    assert_ne!(ru, "window.playlist.tracks", "ключ не найден в таблице ru");
+    assert_ne!(ru, en, "переводы ru и en совпадают");
+}

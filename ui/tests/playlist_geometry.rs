@@ -11,7 +11,9 @@ use std::sync::OnceLock;
 use egui_kittest::Harness;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::playlist::{self, PlaylistRow, PlaylistScroll, PlaylistView};
+use gladplayer_ui::widgets::playlist::{
+    self, EmptyState, PlaylistRow, PlaylistScroll, PlaylistView,
+};
 
 /// Допуск сравнения координат, px.
 const EPS: f32 = 0.01;
@@ -129,7 +131,7 @@ fn view() -> PlaylistView<'static> {
         query: "",
         counter: "128 треков · 8:42:19",
         rows: rows(),
-        empty: false,
+        empty: EmptyState::None,
         density: Density::Cozy,
         footer_time: "1:42 / 4:07",
         scroll: PlaylistScroll {

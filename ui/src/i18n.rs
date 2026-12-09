@@ -102,6 +102,27 @@ pub fn t_for(language: Language, key: &str) -> String {
         .unwrap_or_else(|| key.to_owned())
 }
 
+/// Строка по ключу с подстановкой значений: `{имя}` в шаблоне заменяется
+/// значением из списка.
+///
+/// Нужна счётчикам: числа не переводятся, а формат («N из M») — переводимая
+/// строка (INV-9). Поэтому формат лежит в таблице, а числа подставляются
+/// данные.
+pub fn t_with(key: &str, values: &[(&str, &str)]) -> String {
+    t_with_for(language(), key, values)
+}
+
+/// Строка по ключу с подстановкой значений для указанного языка.
+///
+/// Значения подставляются по имени: `{visible}` — значение `visible`.
+pub fn t_with_for(language: Language, key: &str, values: &[(&str, &str)]) -> String {
+    let mut text = t_for(language, key);
+    for (name, value) in values {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
 /// Отсортированный список ключей языка — для проверки полноты таблиц.
 pub fn keys(language: Language) -> Vec<String> {
     let mut keys: Vec<String> = table(language).keys().cloned().collect();

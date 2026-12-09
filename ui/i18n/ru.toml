@@ -37,6 +37,10 @@ window.eq.freq.10 = "16K"
 
 window.playlist.search = "Поиск"
 window.playlist.tracks = "треков"
+# Счётчик: формат переводим, числа — данные (INV-9).
+window.playlist.counter_filtered = "{visible} из {total}"
+# Без фильтра: «M треков · суммарное время» (docs/02-ui-spec.md, §4.2, L-2).
+window.playlist.counter_total = "{total} {tracks} · {time}"
 window.playlist.column.number = "#"
 window.playlist.column.title = "НАЗВАНИЕ"
 window.playlist.column.duration = "ДЛИТ."
@@ -47,6 +51,7 @@ window.playlist.all = "ВСЕ"
 window.playlist.missing = "нет файла"
 window.playlist.empty = "плейлист пуст"
 window.playlist.empty_hint = "Перетащите файлы или нажмите + ФАЙЛ"
+window.playlist.no_results = "Ничего не найдено"
 
 player.underruns = "прерывания"
 player.error.label = "Ошибка"

@@ -24,8 +24,8 @@ use crate::widgets::text::draw_tracked;
 use crate::{Density, i18n};
 
 pub use crate::widgets::playlist_rows::{
-    PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT, ROW_MARKER_RIGHT,
-    ROW_NUMBER_X, ROW_TITLE_X, ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
+    EmptyState, PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT,
+    ROW_MARKER_RIGHT, ROW_NUMBER_X, ROW_TITLE_X, ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
 };
 
 /// Ширина окна, px.
@@ -162,15 +162,20 @@ pub enum PlaylistAction {
 /// Данные окна плейлиста.
 #[derive(Clone, Debug)]
 pub struct PlaylistView<'a> {
-    /// Текст в поле поиска.
+    /// Текст в поле поиска: значение из состояния (INV-5).
+    ///
+    /// Виджет его не хранит: правка текста приходит действием
+    /// `PlaylistAction::SearchChanged`.
     pub query: &'a str,
-    /// Счётчик: «128 треков · 8:42:19» — данные, а не переводимая строка
-    /// (INV-9): это число треков и суммарное время, они не переводятся.
+    /// Счётчик: «N из M» при активном фильтре, иначе «M треков · время» —
+    /// данные, а не переводимая строка (INV-9): числа не переводятся, формат
+    /// задан ключом i18n.
     pub counter: &'a str,
     /// Строки списка: только видимые (INV-10).
     pub rows: &'a [PlaylistRow],
-    /// Список пуст.
-    pub empty: bool,
+    /// Состояние списка, когда строк нет: плейлист пуст или фильтр ничего
+    /// не нашёл (`docs/02-ui-spec.md` §4.2).
+    pub empty: EmptyState,
     /// Плотность строк.
     pub density: Density,
     /// Таймкод подвала: позиция и длительность трека.
@@ -183,7 +188,7 @@ pub struct PlaylistView<'a> {
 ///
 /// Возвращает запрошенное действие: виджет сообщает, политику решает крейт
 /// `app` (INV-5).
-pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) -> PlaylistAction {
+pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> PlaylistAction {
     // Содержимое рисуется ниже титульной полосы: начало области содержимого —
     // `окно.min.y + 29`, а координаты таблицы переводятся как
     // `y_содержимого = y_окна − 29` (C22, дизайн-спека, §6).
@@ -192,7 +197,7 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) -> PlaylistAc
     let width = window.width();
     let height = window.height();
 
-    draw_search(ui, palette, view, origin, width);
+    let search = draw_search(ui, palette, view, origin, width);
     draw_header(ui, palette, origin, width);
     // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
     // скроллбара (L-10) и пустое состояние (§4.2) — здесь они не дублируются.
@@ -209,7 +214,14 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) -> PlaylistAc
     );
     draw_footer(ui, palette, view.footer_time, origin, width, height);
 
-    scroll_action(ui, view, origin, width, height)
+    let scroll = scroll_action(ui, view, origin, width, height);
+    // Поиск важнее прокрутки: пользователь печатает запрос, а не крутит
+    // список, — за один кадр сообщается одно действие.
+    if search == PlaylistAction::None {
+        scroll
+    } else {
+        search
+    }
 }
 
 /// Колесо над списком: виджет сообщает о прокрутке, решение — в `app`.
@@ -226,7 +238,7 @@ fn scroll_action(
     width: f32,
     height: f32,
 ) -> PlaylistAction {
-    if view.empty {
+    if view.empty != EmptyState::None {
         return PlaylistAction::None;
     }
     let list = playlist_rows::list_rect(origin, width, height);
@@ -241,7 +253,17 @@ fn scroll_action(
 }
 
 /// Поле поиска и счётчик (L-1, L-2).
-fn draw_search(ui: &egui::Ui, palette: &Palette, view: &PlaylistView, origin: Pos2, width: f32) {
+///
+/// Поле — настоящий ввод egui: фон и иконку рисует виджет, текст правит
+/// `TextEdit`. Изменение текста и `Esc` — действие: политику решает крейт
+/// `app` (INV-5).
+fn draw_search(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    view: &PlaylistView,
+    origin: Pos2,
+    width: f32,
+) -> PlaylistAction {
     let painter = ui.painter();
     let field = Rect::from_min_max(
         origin + Vec2::new(SEARCH_LEFT, SEARCH_TOP - theme::TITLE_BAR_H),
@@ -260,20 +282,6 @@ fn draw_search(ui: &egui::Ui, palette: &Palette, view: &PlaylistView, origin: Po
         theme::icon::SMALL,
         theme::to_color32(palette.text_muted),
     );
-    // Пустое поле показывает плейсхолдер из i18n (INV-9).
-    let placeholder = i18n::t("window.playlist.search");
-    let text = if view.query.is_empty() {
-        placeholder.as_str()
-    } else {
-        view.query
-    };
-    painter.text(
-        Pos2::new(origin.x + SEARCH_TEXT_X, center.y),
-        Align2::LEFT_CENTER,
-        text,
-        body_font(TypeScale::footnote()),
-        theme::to_color32(palette.text_muted),
-    );
     // Счётчик привязан к правому краю окна: окно ресайзится (C1).
     painter.text(
         Pos2::new(
@@ -285,6 +293,99 @@ fn draw_search(ui: &egui::Ui, palette: &Palette, view: &PlaylistView, origin: Po
         mono_font(TypeScale::mono_caption()),
         theme::to_color32(palette.text_muted),
     );
+    search_field(ui, palette, view, field)
+}
+
+/// Буфер поля поиска.
+///
+/// Поле — настоящий ввод, а egui правит строку на месте: буфер нужен самому
+/// виджету. Источник истины — состояние приложения (INV-5): значение поля
+/// приходит в `PlaylistView`, а изменения сообщаются действием.
+#[derive(Clone, Debug, Default)]
+struct SearchBuffer {
+    /// Текст, который правит пользователь.
+    text: String,
+    /// Значение из состояния на прошлом кадре: расходится с `text` — значит,
+    /// поле изменили снаружи (очистка по `Esc`), и буфер надо переписать.
+    external: String,
+}
+
+/// Ключ буфера поля поиска в памяти egui.
+const SEARCH_BUFFER_ID: &str = "playlist.search";
+
+/// Поле ввода запроса (L-1).
+///
+/// `TextEdit` без рамки: фон и иконку рисует виджет. Значение поля приходит
+/// из состояния (`PlaylistView::query`), а правка сообщается действием
+/// `PlaylistAction::SearchChanged` — политику решает крейт `app` (INV-5).
+///
+/// `Esc` очищает поле: список возвращается целиком (спека вехи §6).
+fn search_field(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    view: &PlaylistView,
+    field: Rect,
+) -> PlaylistAction {
+    let id = ui.id().with(SEARCH_BUFFER_ID);
+    let mut buffer = ui
+        .data_mut(|data| data.get_temp::<SearchBuffer>(id))
+        .unwrap_or_default();
+    if buffer.external != view.query {
+        // Поле изменили снаружи: значение из состояния — источник истины.
+        buffer.text = view.query.to_owned();
+        buffer.external = view.query.to_owned();
+    }
+
+    // Текст начинается правее иконки (L-1): `x 36`.
+    let text_rect = Rect::from_min_max(
+        Pos2::new(field.left() + SEARCH_TEXT_X - SEARCH_LEFT, field.top()),
+        Pos2::new(field.right(), field.bottom()),
+    );
+    let mut text = buffer.text.clone();
+    let output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+            // Плейсхолдер — `textMuted` (L-1). egui берёт цвет подсказки из
+            // визуалов, поэтому он задаётся токеном палитры (INV-1).
+            ui.visuals_mut().weak_text_color = Some(theme::to_color32(palette.text_muted));
+            egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .hint_text(i18n::t("window.playlist.search"))
+                .font(egui::FontSelection::FontId(
+                    body_font(TypeScale::footnote()),
+                ))
+                .hint_text_font(egui::FontSelection::FontId(
+                    body_font(TypeScale::footnote()),
+                ))
+                .text_color(theme::to_color32(palette.text_secondary))
+                .frame(false)
+                .margin(egui::Margin::ZERO)
+                .horizontal_align(egui::Align::LEFT)
+                .vertical_align(egui::Align::Center)
+                .desired_width(text_rect.width())
+                .min_size(text_rect.size())
+                .show(ui)
+        })
+        .inner;
+
+    let mut action = PlaylistAction::None;
+    if text != buffer.text {
+        buffer.text = text.clone();
+        action = PlaylistAction::SearchChanged { text };
+    } else if ui.input(|input| input.key_pressed(egui::Key::Escape))
+        && (output.response.has_focus() || ui.memory(|memory| memory.had_focus_last_frame(id)))
+    {
+        // `Esc` очищает поле и возвращает полный список (спека вехи §6).
+        //
+        // egui сам снимает фокус с поля по `Esc` в начале кадра, поэтому
+        // «был ли фокус» проверяется по прошлому кадру: нажатие пришло
+        // в поле, если в прошлом кадре оно было сфокусировано.
+        buffer.text.clear();
+        action = PlaylistAction::SearchChanged {
+            text: String::new(),
+        };
+    }
+    ui.data_mut(|data| data.insert_temp(id, buffer));
+    action
 }
 
 /// Шапка колонок и разделитель (L-3, L-4).

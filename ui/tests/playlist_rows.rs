@@ -11,8 +11,8 @@
 
 use egui_kittest::Harness;
 use gladplayer_ui::widgets::playlist_rows::{
-    self, FOOTER_RESERVE, PlaylistRow, PlaylistScroll, ROW_MARKER_RADIUS, ROW_OVERSCAN, ROWS_TOP,
-    SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
+    self, EmptyState, FOOTER_RESERVE, PlaylistRow, PlaylistScroll, ROW_MARKER_RADIUS, ROW_OVERSCAN,
+    ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
 };
 use gladplayer_ui::{Density, i18n, theme};
 
@@ -68,7 +68,7 @@ fn visible_slice(count: usize, range: std::ops::Range<usize>) -> Vec<PlaylistRow
 /// Нарисовать строки в окне плейлиста: нарисованные фигуры.
 fn draw_list(
     rows: Vec<PlaylistRow>,
-    empty: bool,
+    empty: EmptyState,
     scroll: PlaylistScroll,
 ) -> Vec<egui::epaint::ClippedShape> {
     let mut harness = Harness::builder()
@@ -207,7 +207,7 @@ fn draws_only_visible_rows() {
     let count = range.end - range.start;
     let shapes = draw_list(
         visible_slice(BIG, range.clone()),
-        false,
+        EmptyState::None,
         scroll(0.0, BIG, range.start),
     );
     let texts = texts(&shapes);
@@ -251,7 +251,7 @@ fn draws_only_visible_rows() {
 fn draws_only_visible_rows_from_the_whole_list() {
     let visible = (LIST_H / ROW_H).ceil() as usize;
     let limit = visible + ROW_OVERSCAN;
-    let shapes = draw_list(rows(BIG), false, scroll(0.0, BIG, 0));
+    let shapes = draw_list(rows(BIG), EmptyState::None, scroll(0.0, BIG, 0));
     let texts = texts(&shapes);
     let numbers = numbers(&texts);
 
@@ -279,7 +279,7 @@ fn scrolled_list_starts_from_the_scrolled_row() {
     let expected = format!("{:02}", first_row as u32 + 1);
     let shapes = draw_list(
         visible_slice(BIG, range.clone()),
-        false,
+        EmptyState::None,
         scroll(offset, BIG, first_row),
     );
     let texts = texts(&shapes);
@@ -357,7 +357,7 @@ fn scrollbar_is_drawn_at_the_right_edge() {
     let range = visible_range(BIG, ROW_H, LIST_H, 0.0);
     let shapes = draw_list(
         visible_slice(BIG, range.clone()),
-        false,
+        EmptyState::None,
         scroll(0.0, BIG, range.start),
     );
     let border = theme::to_color32(theme::DARK.border);
@@ -378,7 +378,7 @@ fn scrollbar_is_drawn_at_the_right_edge() {
 /// Пустое состояние: две подписи по центру области списка (§4.2).
 #[test]
 fn empty_state_is_centered() {
-    let shapes = draw_list(Vec::new(), true, scroll(0.0, 0, 0));
+    let shapes = draw_list(Vec::new(), EmptyState::Empty, scroll(0.0, 0, 0));
     let texts = texts(&shapes);
     let empty = i18n::t("window.playlist.empty");
     let hint = i18n::t("window.playlist.empty_hint");
@@ -392,6 +392,61 @@ fn empty_state_is_centered() {
     let want = (ROWS_TOP + WINDOW.max.y - FOOTER_RESERVE) / 2.0;
     near(center_y, want, "центр пустого состояния");
     assert!(numbers(&texts).is_empty(), "в пустом списке нет строк");
+}
+
+/// Фильтр без результатов: одна строка «Ничего не найдено», подсказки про
+/// перетаскивание нет (`docs/02-ui-spec.md` §4.2).
+///
+/// Тест ловит смешение состояний: если бы виджет рисовал пустое состояние
+/// плейлиста, подпись была бы другой, а подсказка про файлы — лишней.
+#[test]
+fn a_filter_without_results_shows_only_the_notice() {
+    let shapes = draw_list(Vec::new(), EmptyState::NoResults, scroll(0.0, 0, 0));
+    let texts = texts(&shapes);
+    let notice = i18n::t("window.playlist.no_results");
+    let empty = i18n::t("window.playlist.empty");
+    let hint = i18n::t("window.playlist.empty_hint");
+
+    let found: Vec<_> = texts
+        .iter()
+        .filter(|(text, _, _)| *text == notice)
+        .collect();
+    assert_eq!(found.len(), 1, "одна строка «ничего не найдено»");
+    assert!(
+        texts.iter().all(|(text, _, _)| *text != hint),
+        "подсказка про перетаскивание лишняя"
+    );
+    assert!(
+        texts.iter().all(|(text, _, _)| *text != empty),
+        "список не пуст: подпись «плейлист пуст» лишняя"
+    );
+    assert!(numbers(&texts).is_empty(), "строк списка нет");
+
+    let (_, pos, size) = found[0];
+    let center_y = pos.y + size.y / 2.0;
+    let want = (ROWS_TOP + WINDOW.max.y - FOOTER_RESERVE) / 2.0;
+    near(center_y, want, "центр подписи");
+}
+
+/// Цвет строки «Ничего не найдено» — `textMuted` (§4.2, INV-1).
+#[test]
+fn the_notice_is_muted() {
+    let shapes = draw_list(Vec::new(), EmptyState::NoResults, scroll(0.0, 0, 0));
+    let notice = i18n::t("window.playlist.no_results");
+
+    let color = shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == notice => Some(text.fallback_color),
+            _ => None,
+        })
+        .expect("подпись не найдена");
+
+    assert_eq!(
+        color,
+        theme::to_color32(theme::DARK.text_muted),
+        "цвет подписи"
+    );
 }
 
 #[test]

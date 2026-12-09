@@ -65,6 +65,22 @@ pub struct PlaylistScroll {
     pub first_row: usize,
 }
 
+/// Состояние списка, когда строк нет.
+///
+/// Плейлист пуст и фильтр без результатов — разные состояния: в первом
+/// список ждёт файлов, во втором запрос ничего не нашёл
+/// (`docs/02-ui-spec.md` §4.2). Поэтому это перечисление, а не флаг.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EmptyState {
+    /// Строки есть.
+    #[default]
+    None,
+    /// Плейлист пуст целиком.
+    Empty,
+    /// Фильтр активен, но ничего не найдено.
+    NoResults,
+}
+
 /// Диапазон строк, которые рисуются: видимые плюс запас.
 ///
 /// Чистая функция: диапазон строк считает приложение, а виджет по этому же
@@ -171,6 +187,8 @@ pub struct PlaylistRow {
 /// `rows` — срез строк, который готовит приложение; виджет сам ограничивает
 /// число нарисованных строк (INV-10), `scroll` — смещение прокрутки и
 /// границы содержимого: по ним считается положение строк и ползунка.
+/// `empty` — состояние списка, когда строк нет: плейлист пуст или фильтр
+/// ничего не нашёл (`docs/02-ui-spec.md` §4.2).
 // Линт отключён намеренно: модуль не зависит от модели окна (модель появится
 // в задаче 8b), поэтому данные приходят отдельными аргументами.
 #[allow(clippy::too_many_arguments)]
@@ -178,7 +196,7 @@ pub fn draw_rows(
     ui: &egui::Ui,
     palette: &Palette,
     rows: &[PlaylistRow],
-    empty: bool,
+    empty: EmptyState,
     density: Density,
     origin: Pos2,
     width: f32,
@@ -190,26 +208,43 @@ pub fn draw_rows(
     let list_top = list.top();
     let list_bottom = list.bottom();
 
-    if empty {
-        // Пустое состояние — по центру области списка (`docs/02-ui-spec.md`,
-        // §4.2: «по центру `surface` область»): `captionSize` 11 обычным
-        // начертанием, трекинга нет.
-        let center = Pos2::new(origin.x + width / 2.0, (list_top + list_bottom) / 2.0);
-        painter.text(
-            center,
-            Align2::CENTER_CENTER,
-            i18n::t("window.playlist.empty"),
-            body_font(TypeScale::caption()),
-            theme::to_color32(palette.text_muted),
-        );
-        painter.text(
-            center + Vec2::new(0.0, EMPTY_HINT_OFFSET),
-            Align2::CENTER_CENTER,
-            i18n::t("window.playlist.empty_hint"),
-            body_font(TypeScale::footnote()),
-            theme::to_color32(palette.text_muted),
-        );
-        return;
+    // Оба пустых состояния рисуются по центру области списка
+    // (`docs/02-ui-spec.md`, §4.2).
+    let center = Pos2::new(origin.x + width / 2.0, (list_top + list_bottom) / 2.0);
+    match empty {
+        EmptyState::None => {}
+        EmptyState::Empty => {
+            // Пустое состояние — по центру `surface` область (§4.2:
+            // «по центру `surface` область»): `captionSize` 11 обычным
+            // начертанием, трекинга нет.
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                i18n::t("window.playlist.empty"),
+                body_font(TypeScale::caption()),
+                theme::to_color32(palette.text_muted),
+            );
+            painter.text(
+                center + Vec2::new(0.0, EMPTY_HINT_OFFSET),
+                Align2::CENTER_CENTER,
+                i18n::t("window.playlist.empty_hint"),
+                body_font(TypeScale::footnote()),
+                theme::to_color32(palette.text_muted),
+            );
+            return;
+        }
+        EmptyState::NoResults => {
+            // Фильтр без результатов: одна строка, подсказки про файлы нет —
+            // список не пуст, запрос ничего не нашёл (§4.2).
+            painter.text(
+                center,
+                Align2::CENTER_CENTER,
+                i18n::t("window.playlist.no_results"),
+                body_font(TypeScale::caption()),
+                theme::to_color32(palette.text_muted),
+            );
+            return;
+        }
     }
 
     let row_height = theme::size::list_row_height(density);
