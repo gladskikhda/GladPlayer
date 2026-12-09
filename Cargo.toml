@@ -44,6 +44,10 @@ criterion = "0.5.1"
 # workspace (0.25+ требует Rust 1.89).
 lofty = "0.24.0"
 
+# Нормализация строк поиска — ADR-0019: NFD + снятие комбинирующих знаков,
+# чтобы поиск не зависел от регистра и диакритики.
+unicode-normalization = "0.1.26"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
