@@ -193,10 +193,11 @@ fn select_all_and_toggle_change_the_selection() {
 fn build_search_joins_the_fields() {
     // Поля соединяются разделителем, которого не бывает в запросе: полей
     // четыре — название, исполнитель, альбом и имя файла, — значит
-    // разделителей три.
+    // разделителей три. Слепок нормализован (D3): регистр приведён к
+    // нижнему, диакритика снята.
     assert_eq!(
         build_search("Sultans of Swing", None, None, "Sultans of Swing"),
-        "Sultans of Swing\0\0\0Sultans of Swing"
+        "sultans of swing\0\0\0sultans of swing"
     );
     assert_eq!(
         build_search(
@@ -205,7 +206,7 @@ fn build_search_joins_the_fields() {
             Some("Take It Easy"),
             "Sultans of Swing"
         ),
-        "Sultans of Swing\0Ваймар\0Take It Easy\0Sultans of Swing"
+        "sultans of swing\0ваимар\0take it easy\0sultans of swing"
     );
 }
 
