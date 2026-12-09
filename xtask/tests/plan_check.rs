@@ -400,3 +400,109 @@ fn xtask_file_is_recognised() {
         "файл крейта xtask должен распознаваться: {violations:#?}"
     );
 }
+
+/// Код файла состояния плеера: им заполняется и репозиторий, и план.
+fn app_code() -> String {
+    "pub struct AppState {\n    pub volume: f32,\n}\n".to_owned()
+}
+
+/// План с одной секцией и файлом крейта `app`.
+fn app_plan() -> String {
+    format!(
+        "# План\n\
+         \n\
+         ## Глобальные ограничения\n\
+         \n\
+         ## Карта файлов\n\
+         \n\
+         **Закрытые задачи: 13.**\n\
+         \n\
+         | Файл | Ответственность | Задача |\n\
+         |---|---|---|\n\
+         | `app/src/state.rs` | состояние плеера | 13 |\n\
+         \n\
+         ## Цепочка PR\n\
+         \n\
+         ---\n\
+         \n\
+         ### Task 13: связка с интерфейсом\n\
+         \n\
+         `app/src/state.rs` — файл целиком:\n\
+         \n\
+         ```rust\n\
+         {code}```\n",
+        code = app_code()
+    )
+}
+
+/// Код файла бенчмарка: им заполняется и репозиторий, и план.
+fn bench_code() -> String {
+    "fn audio_callback(c: &mut Criterion) {}\n".to_owned()
+}
+
+/// План с одной секцией и файлом бенчмарка крейта `audio`.
+fn bench_plan() -> String {
+    format!(
+        "# План\n\
+         \n\
+         ## Глобальные ограничения\n\
+         \n\
+         ## Карта файлов\n\
+         \n\
+         **Закрытые задачи: 14.**\n\
+         \n\
+         | Файл | Ответственность | Задача |\n\
+         |---|---|---|\n\
+         | `audio/benches/callback.rs` | бюджет колбэка | 14 |\n\
+         \n\
+         ## Цепочка PR\n\
+         \n\
+         ---\n\
+         \n\
+         ### Task 14: закрытие вехи M1\n\
+         \n\
+         `audio/benches/callback.rs` — файл целиком:\n\
+         \n\
+         ```rust\n\
+         {code}```\n",
+        code = bench_code()
+    )
+}
+
+#[test]
+fn app_file_is_recognised() {
+    let dir = temp_dir("app_file_is_recognised");
+    // Файл крейта `app` — такой же код закрытой секции, как и файлы крейтов
+    // `audio`, `library` и `xtask`: сопоставлять его обязательно, иначе
+    // секция задачи 13 даёт `block-unmapped`.
+    let plan_path = fixture_at(&dir, "app/src/state.rs", &app_code(), &app_plan());
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "файл крейта app должен распознаваться: {violations:#?}"
+    );
+}
+
+#[test]
+fn bench_file_is_recognised() {
+    let dir = temp_dir("bench_file_is_recognised");
+    // Файл бенчмарка крейта `audio` — снимок бюджета колбэка в плане: он тоже
+    // сверяется с репозиторием, иначе секция задачи 14 даёт `block-unmapped`.
+    let plan_path = fixture_at(
+        &dir,
+        "audio/benches/callback.rs",
+        &bench_code(),
+        &bench_plan(),
+    );
+
+    let violations = plan_check::check_plan(&dir, &plan_path);
+    fs::remove_dir_all(&dir).ok();
+
+    assert!(
+        violations.is_empty(),
+        "файл бенчмарка должен распознаваться: {violations:#?}"
+    );
+}

@@ -36,8 +36,8 @@ pub struct Violation {
     pub message: String,
 }
 
-/// Правило: блок кода не сопоставлен с файлом крейта `audio`, `library` или
-/// `xtask`.
+/// Правило: блок кода не сопоставлен с файлом крейта `audio`, `app`, `library`
+/// или `xtask`.
 pub const UNMAPPED_RULE: &str = "block-unmapped";
 /// Правило: код в плане разошёлся с репозиторием.
 pub const MISMATCH_RULE: &str = "code-mismatch";
@@ -48,11 +48,14 @@ pub const MAP_MISSING_RULE: &str = "map-missing";
 /// Правило: в плане нет списка закрытых задач.
 pub const SCOPE_RULE: &str = "closed-tasks";
 
-/// Каталоги крейтов `audio`, `library` и `xtask`, код которых показывают
+/// Каталоги крейтов `audio`, `app`, `library` и `xtask`, код которых показывают
 /// закрытые секции.
-const CODE_ROOTS: [&str; 6] = [
+const CODE_ROOTS: [&str; 9] = [
     "audio/src/",
     "audio/tests/",
+    "audio/benches/",
+    "app/src/",
+    "app/tests/",
     "library/src/",
     "library/tests/",
     "xtask/src/",
@@ -160,7 +163,8 @@ pub fn check_plan_text(root: &Path, plan_path: &Path, text: &str) -> Vec<Violati
                     block.line,
                     UNMAPPED_RULE,
                     format!(
-                        "блок кода сопоставлен с файлом вне крейтов audio, library и xtask: {file}"
+                        "блок кода сопоставлен с файлом вне крейтов audio, app, \
+                         library и xtask: {file}"
                     ),
                 ));
                 continue;
