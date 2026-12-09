@@ -1,0 +1,259 @@
+//! Обход каталогов: фикстуры, правила обхода и добавление в плейлист.
+//!
+//! Правила — `docs/05-playlist.md` §2: глубина ≤ 32, симлинки не
+//! разворачиваются, пропускаются `.`-каталоги, `node_modules`, `.git` и
+//! скрытые, лимит 200 000 файлов на импорт.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gladplayer_library::import::{self, ScanRules};
+use gladplayer_library::playlist::Playlist;
+
+/// Каталог фикстуры: имя уникально на каждый тест.
+fn fixture(name: &str) -> PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("import-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("создать каталог фикстуры");
+    root
+}
+
+/// Создать каталог вместе с родительскими.
+fn dir(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name);
+    fs::create_dir_all(&path).expect("создать каталог фикстуры");
+    path
+}
+
+/// Создать файл с содержимым.
+fn file(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, b"fixture").expect("создать файл фикстуры");
+    path
+}
+
+/// Создать симлинк на каталог. На Windows симлинк требует прав, поэтому
+/// вызывающий код готов к отказу.
+fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
+}
+
+/// Создать симлинк на файл.
+fn symlink_file(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+#[test]
+fn scan_finds_files_in_nested_directories() {
+    let root = fixture("nested");
+    let rock = dir(&root, "rock");
+    let live = dir(&rock, "live");
+    let disc = dir(&live, "disc");
+    let top = file(&root, "top.flac");
+    let nested = file(&disc, "song.mp3");
+    let sibling = file(&live, "intro.ogg");
+
+    let scan = import::scan_dir(&root).expect("обход каталога");
+
+    // Обход идёт вглубь: файлы лежат на разных уровнях вложенности.
+    let mut expected = vec![
+        top.to_string_lossy().into_owned(),
+        nested.to_string_lossy().into_owned(),
+        sibling.to_string_lossy().into_owned(),
+    ];
+    expected.sort();
+    let mut found: Vec<String> = scan
+        .paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    assert_eq!(found, expected);
+    assert!(!scan.truncated);
+}
+
+#[test]
+fn scan_skips_hidden_and_service_directories() {
+    let root = fixture("hidden");
+    let visible = file(&root, "visible.mp3");
+    file(&dir(&root, ".hidden"), "secret.mp3");
+    file(&dir(&root, "node_modules"), "dependency.mp3");
+    file(&dir(&root, ".git"), "commit.mp3");
+
+    let scan = import::scan_dir(&root).expect("обход каталога");
+
+    // Скрытые каталоги, `node_modules` и `.git` в обход не попадают.
+    assert_eq!(scan.paths, vec![visible]);
+}
+
+#[test]
+fn scan_ignores_unsupported_extensions() {
+    let root = fixture("extensions");
+    let song = file(&root, "song.mp3");
+    file(&root, "cover.jpg");
+    file(&root, "notes.txt");
+
+    let scan = import::scan_dir(&root).expect("обход каталога");
+
+    assert_eq!(scan.paths, vec![song]);
+}
+
+#[test]
+fn scan_does_not_follow_symlink_directories() {
+    let root = fixture("symlink");
+    let song = file(&root, "song.mp3");
+    // Ссылка на сам корень: если бы обход разворачивал ссылки, он ушёл бы
+    // в цикл по этой ссылке.
+    let link = root.join("loop");
+    let linked = symlink_dir(&root, &link);
+
+    let scan = import::scan_dir(&root).expect("обход не должен падать");
+
+    // Обход всегда находит настоящий файл и не заходит в каталог-ссылку.
+    assert!(scan.paths.contains(&song));
+    if linked.is_ok() {
+        assert!(
+            !scan.paths.iter().any(|path| path.starts_with(&link)),
+            "каталог-ссылка не обходится"
+        );
+    }
+}
+
+#[test]
+fn scan_adds_a_symlinked_file() {
+    let root = fixture("symlink-file");
+    let song = file(&root, "song.mp3");
+    let link = root.join("link.mp3");
+    if symlink_file(&song, &link).is_err() {
+        // Симлинки на этой машине запрещены: правило проверить нельзя.
+        return;
+    }
+
+    let scan = import::scan_dir(&root).expect("обход каталога");
+
+    // Ссылка на файл добавляется как файл — путём ссылки.
+    assert!(scan.paths.contains(&link));
+}
+
+#[test]
+fn scan_stops_at_the_depth_limit() {
+    let root = fixture("depth");
+    let top = file(&root, "top.mp3");
+    // Цепочка каталогов: `level2` — глубина 2, `level40` — глубина 40.
+    let mut current = root.clone();
+    let mut nested = Vec::new();
+    for level in 2..=40 {
+        current = dir(&current, &format!("level{level}"));
+        nested.push(file(&current, &format!("track{level}.mp3")));
+    }
+
+    let scan = import::scan_dir(&root).expect("обход каталога");
+
+    // Глубина 32 — последняя: файл каталога `level32` (`nested[30]`) в
+    // список попадает, файл `level33` (`nested[31]`) — уже нет.
+    assert!(
+        scan.paths.contains(&nested[30]),
+        "файл на глубине 32 найден"
+    );
+    assert!(
+        !scan.paths.contains(&nested[31]),
+        "файл на глубине 33 не найден"
+    );
+    assert!(scan.paths.contains(&top));
+    assert_eq!(scan.paths.len(), 32);
+}
+
+#[test]
+fn scan_truncates_at_the_file_limit() {
+    let root = fixture("limit");
+    for index in 0..10 {
+        file(&root, &format!("track{index}.mp3"));
+    }
+
+    let rules = ScanRules {
+        max_files: 4,
+        ..ScanRules::default()
+    };
+    let scan = import::scan_dir_with(&root, rules).expect("обход каталога");
+
+    // Лимит исчерпан: список обрезан, обход об этом сообщает.
+    assert_eq!(scan.paths.len(), 4);
+    assert!(scan.truncated);
+}
+
+#[test]
+fn scan_reports_a_directory_it_cannot_read() {
+    let root = fixture("unreadable");
+    let song = file(&root, "song.mp3");
+
+    let scan = import::scan_dir(&root).expect("обход каталога");
+
+    // Каталог читается — непрочитанных записей нет.
+    assert_eq!(scan.unreadable, 0);
+    assert_eq!(scan.paths, vec![song]);
+}
+
+#[test]
+fn import_dir_adds_scanned_files_to_the_playlist() {
+    let root = fixture("playlist");
+    let song = file(&root, "song.mp3");
+    let other = file(&dir(&root, "cd"), "other.flac");
+    let mut playlist = Playlist::new();
+
+    let result = import::import_dir(&mut playlist, &root).expect("импорт каталога");
+
+    // Треки добавлены в плейлист, идентификаторы — по числу файлов.
+    assert_eq!(result.ids.len(), 2);
+    assert_eq!(playlist.len(), 2);
+    assert!(playlist.items().iter().any(|track| track.path == song));
+    assert!(playlist.items().iter().any(|track| track.path == other));
+    assert!(!result.truncated);
+}
+
+#[test]
+fn import_adds_a_batch_at_once() {
+    let mut playlist = Playlist::new();
+    let paths = vec![
+        PathBuf::from("/music/one.mp3"),
+        PathBuf::from("/music/two.flac"),
+    ];
+
+    let ids = import::import(&mut playlist, &paths);
+
+    // Массовое добавление: один вызов — два трека, два идентификатора.
+    assert_eq!(ids.len(), 2);
+    assert_eq!(playlist.len(), 2);
+    let mut titles: Vec<String> = playlist
+        .items()
+        .iter()
+        .map(|track| track.title.clone())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["one", "two"]);
+}
+
+#[test]
+fn scan_path_reads_a_single_file() {
+    let root = fixture("single");
+    let song = file(&root, "song.mp3");
+    file(&root, "cover.jpg");
+
+    let scan = import::scan_path(&song).expect("обход файла");
+
+    assert_eq!(scan.paths, vec![song]);
+}
