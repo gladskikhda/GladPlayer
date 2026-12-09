@@ -6,6 +6,7 @@ pub mod filter;
 pub mod import;
 pub mod m3u;
 pub mod playlist;
+pub mod pool;
 pub mod sort;
 pub mod tags;
 pub mod undo;
@@ -14,3 +15,6 @@ pub mod undo;
 // ними через корень крейта: очередь M1 удалена вместе с переводом
 // приложения на модель (`docs/05-playlist.md` §1).
 pub use playlist::{PlaybackPolicy, Playlist, RepeatMode, Selection, Track, TrackId, TrackState};
+// io-пул библиотеки: теги, обход каталога и чтение M3U — один канал
+// (`docs/03-architecture.md` §2, решение D4 спеки).
+pub use pool::{LibraryEvent, LibraryPool, PoolError};

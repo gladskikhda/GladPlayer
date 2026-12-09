@@ -1,0 +1,239 @@
+//! io-пул библиотеки: теги, обход каталога и чтение M3U.
+//!
+//! Три операции обслуживает один пул и один канал: сообщение пула —
+//! [`LibraryEvent`]. Аудио-движок о библиотеке не знает: у библиотеки свой
+//! канал и свой тип сообщения (`docs/03-architecture.md` §2, решение D4 спеки).
+//!
+//! Пул — rayon на два потока. Работа всегда уходит в пул и возвращается
+//! каналом: ни чтение тегов, ни обход каталога, ни чтение плейлиста не
+//! выполняются в потоке вызова. Приложение держит `Arc<LibraryPool>` и
+//! разбирает канал через `try_iter` в цикле кадра — UI-поток не ждёт диск и
+//! не декодирует (INV-4).
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use crossbeam_channel::{Receiver, Sender};
+use rayon::{ThreadPool, ThreadPoolBuilder};
+
+use crate::import::{Scan, scan_dir};
+use crate::m3u::{ReadReport, read_report};
+use crate::playlist::TrackId;
+use crate::tags::{TagBatch, TagError, TagInfo, TagReader};
+
+/// Максимум записей в одной пачке.
+///
+/// Пачка — единица обмена между пулом и приложением: ограничение держит
+/// порцию, которую приложение разбирает за кадр (спека §5.4).
+pub const BATCH_SIZE: usize = 64;
+
+/// Ёмкость канала: 16 сообщений.
+///
+/// Канал ограничен намеренно: без ограничения сообщения копились бы без
+/// счёта и съедали память на большой библиотеке. Переполнение останавливает
+/// читателей (backpressure), а не приложение: UI-поток только разбирает готовое
+/// и никогда не ждёт диск (INV-4).
+const CHANNEL_CAPACITY: usize = 16;
+
+/// Потоков в io-пуле: два (`docs/03-architecture.md` §2).
+const POOL_THREADS: usize = 2;
+
+/// Сообщение канала библиотеки: три операции — один канал.
+///
+/// Пачка тегов, результат обхода каталога и результат чтения M3U едут в одном
+/// канале: приложение разбирает его одним проходом и по виду сообщения
+/// понимает, что с ним делать.
+#[derive(Clone, Debug)]
+pub enum LibraryEvent {
+    /// Пачка прочитанных тегов.
+    Tags(TagBatch),
+    /// Результат обхода каталога.
+    Scan(Result<Scan, PoolError>),
+    /// Результат чтения M3U.
+    M3u(Result<ReadReport, PoolError>),
+}
+
+/// Ошибка io-пула.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum PoolError {
+    /// Пул не собрался: система не дала создать потоки.
+    #[error("пул не собрался: {0}")]
+    Build(String),
+    /// Диск недоступен: файла нет, нет прав, чтение оборвалось.
+    #[error("операция пула не удалась: {0}")]
+    Io(String),
+}
+
+/// Накопитель пачек: готовые записи и число задач в работе.
+#[derive(Debug, Default)]
+struct Pending {
+    /// Записи, накопленные, но ещё не отправленные.
+    items: Vec<(TrackId, Result<TagInfo, TagError>)>,
+    /// Сколько задач чтения ещё в работе.
+    tasks: usize,
+}
+
+/// io-пул библиотеки: rayon на два потока и один канал на три операции.
+///
+/// Пул владеет `Sender<LibraryEvent>` и ограниченным каналом; приложение
+/// держит `Arc<LibraryPool>` и разбирает сообщения через `try_iter` в цикле
+/// кадра — блокировки в UI-потоке нет (INV-4, решение D4 спеки).
+///
+/// Сам пул только ставит работу в очередь: чтение файлов, обход каталога и
+/// разбор плейлиста идут внутри rayon, в потоке вызова диск не читается.
+pub struct LibraryPool {
+    /// Приёмник сообщений: приложение разбирает их через `try_iter`.
+    ///
+    /// Объявлен раньше пула: при закрытии пула приёмник уходит раньше, и
+    /// читатель, застрявший в отправке, сразу получает ошибку и освобождает
+    /// поток.
+    receiver: Receiver<LibraryEvent>,
+    /// Отправитель сообщений: копии уходят в задачи пула.
+    sender: Sender<LibraryEvent>,
+    /// Пул rayon на два потока.
+    pool: Arc<ThreadPool>,
+    /// Читатель тегов: точка расширения, в тестах — подделка.
+    reader: Arc<dyn TagReader>,
+    /// Накопитель пачек: общий для задач пула.
+    pending: Arc<Mutex<Pending>>,
+}
+
+impl LibraryPool {
+    /// Собрать пул: rayon на два потока и ограниченный канал сообщений.
+    ///
+    /// Ошибка — только если система не дала создать потоки; читатель тегов
+    /// подставляется снаружи, чтобы пул можно было подменить в тестах.
+    pub fn new(reader: Arc<dyn TagReader>) -> Result<Self, PoolError> {
+        let (sender, receiver) = crossbeam_channel::bounded(CHANNEL_CAPACITY);
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(POOL_THREADS)
+            .thread_name(|index| format!("gladplayer-io-{index}"))
+            .build()
+            .map_err(|error| PoolError::Build(error.to_string()))?;
+
+        Ok(Self {
+            receiver,
+            sender,
+            pool: Arc::new(pool),
+            reader,
+            pending: Arc::new(Mutex::new(Pending::default())),
+        })
+    }
+
+    /// Поставить треки на чтение тегов.
+    ///
+    /// Принимает пары «трек — файл»: путь читается в пуле, идентификатор
+    /// возвращается в пачке. Вызов не ждёт диск и не блокируется — работа
+    /// уходит в пул, пачки приходят каналом (INV-4).
+    pub fn submit_tags(&self, requests: Vec<(TrackId, PathBuf)>) {
+        if requests.is_empty() {
+            return;
+        }
+
+        {
+            let mut pending = self
+                .pending
+                .lock()
+                .expect("инвариант: накопитель пачек не падал");
+            pending.tasks += requests.len();
+        }
+
+        for (id, path) in requests {
+            let reader = Arc::clone(&self.reader);
+            let pending = Arc::clone(&self.pending);
+            let sender = self.sender.clone();
+
+            self.pool.spawn(move || {
+                // Чтение — вне блокировки: накопитель не должен ждать диск.
+                let result = reader.read(&path);
+                let mut ready = Vec::new();
+
+                {
+                    let mut state = pending
+                        .lock()
+                        .expect("инвариант: накопитель пачек не падал");
+                    state.items.push((id, result));
+                    state.tasks -= 1;
+
+                    // Пачка уходит, когда набралось [`BATCH_SIZE`] записей…
+                    while state.items.len() >= BATCH_SIZE {
+                        let rest = state.items.split_off(BATCH_SIZE);
+                        ready.push(TagBatch {
+                            items: std::mem::replace(&mut state.items, rest),
+                        });
+                    }
+                    // …или когда последняя задача закончила работу.
+                    if state.tasks == 0 {
+                        let rest = std::mem::take(&mut state.items);
+                        if !rest.is_empty() {
+                            ready.push(TagBatch { items: rest });
+                        }
+                    }
+                }
+
+                for batch in ready {
+                    if sender.send(LibraryEvent::Tags(batch)).is_err() {
+                        // Приёмника больше нет: пачку доставлять некуда.
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Поставить каталог на обход.
+    ///
+    /// Обход идёт в пуле и возвращается сообщением [`LibraryEvent::Scan`]:
+    /// вызов не ждёт диск (INV-4). Каталог недоступен — результат с ошибкой
+    /// [`PoolError::Io`], а не паника.
+    pub fn submit_scan(&self, dir: PathBuf) {
+        let sender = self.sender.clone();
+
+        self.pool.spawn(move || {
+            let result = scan_dir(&dir)
+                .map_err(|error| PoolError::Io(format!("{}: {error}", dir.display())));
+            // Приёмника больше нет — доставлять некуда.
+            let _ = sender.send(LibraryEvent::Scan(result));
+        });
+    }
+
+    /// Поставить файл плейлиста на чтение.
+    ///
+    /// Разбор M3U идёт в пуле и возвращается сообщением [`LibraryEvent::M3u`]:
+    /// вызов не ждёт диск (INV-4). Файла нет или он не читается — результат с
+    /// ошибкой [`PoolError::Io`], а не паника.
+    pub fn submit_m3u(&self, path: PathBuf) {
+        let sender = self.sender.clone();
+
+        self.pool.spawn(move || {
+            let result = read_report(&path)
+                .map_err(|error| PoolError::Io(format!("{}: {error}", path.display())));
+            // Приёмника больше нет — доставлять некуда.
+            let _ = sender.send(LibraryEvent::M3u(result));
+        });
+    }
+
+    /// Готовые сообщения: разбор без блокировки.
+    ///
+    /// То же, что `try_iter` по каналу: забирает всё накопленное и не ждёт.
+    /// Вызывается в цикле кадра (INV-4).
+    pub fn events(&self) -> impl Iterator<Item = LibraryEvent> + '_ {
+        self.receiver().try_iter()
+    }
+
+    /// Приёмник сообщений: `try_iter` по нему не блокирует.
+    pub fn receiver(&self) -> &Receiver<LibraryEvent> {
+        &self.receiver
+    }
+}
+
+impl fmt::Debug for LibraryPool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LibraryPool")
+            .field("threads", &POOL_THREADS)
+            .field("capacity", &CHANNEL_CAPACITY)
+            .field("batch_size", &BATCH_SIZE)
+            .finish_non_exhaustive()
+    }
+}
