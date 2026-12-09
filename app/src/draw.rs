@@ -9,11 +9,13 @@ use std::time::Duration;
 
 use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
 use gladplayer_audio::{Command, Transport};
+use gladplayer_library::{Track, TrackState};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
-use gladplayer_ui::widgets::{eq, player, playlist};
+use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
+use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows};
 
 use crate::audio_client::{self, AudioClient};
 use crate::demo;
@@ -96,19 +98,131 @@ fn draw_content(
         }
         WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
         WindowKind::Playlist => {
-            // Счётчик собирается здесь: слово «треков» переводимо (INV-9).
-            let counter = demo::playlist_counter();
-            playlist::draw(ui, palette, &demo::playlist(&counter));
+            // Данные окна плейлиста — из состояния (INV-5).
+            let data = playlist_data(state, ui);
+            let view = PlaylistView {
+                // Поиск появится в задаче 13: до неё поле пустое.
+                query: "",
+                counter: &data.counter,
+                rows: &data.rows,
+                empty: data.rows.is_empty(),
+                density: state.density,
+                footer_time: &data.footer_time,
+            };
+            playlist::draw(ui, palette, &view);
         }
+    }
+}
+
+/// Данные окна плейлиста, собранные из состояния (INV-5).
+struct PlaylistData {
+    /// Счётчик: «N треков · время».
+    counter: String,
+    /// Таймкод подвала: позиция и длительность играющего трека.
+    footer_time: String,
+    /// Строки списка.
+    rows: Vec<PlaylistRow>,
+}
+
+/// Собрать данные окна плейлиста из состояния.
+fn playlist_data(state: &AppState, ui: &egui::Ui) -> PlaylistData {
+    let total: Duration = state
+        .playlist
+        .items()
+        .iter()
+        .filter_map(|track| track.duration)
+        .sum();
+    // Счётчик собирается здесь: слово «треков» переводимо (INV-9).
+    let counter = format!(
+        "{} {} · {}",
+        state.playlist.len(),
+        i18n::t("window.playlist.tracks"),
+        format_time(total)
+    );
+    let footer_time = format!(
+        "{} / {}",
+        format_time(state.position),
+        state
+            .duration
+            .map(format_time)
+            .unwrap_or_else(|| i18n::t("window.player.placeholder_dash"))
+    );
+    PlaylistData {
+        counter,
+        footer_time,
+        rows: build_rows(state, ui),
+    }
+}
+
+/// Строки окна плейлиста: только те, что влезут в окно.
+///
+/// Цикл «по всем трекам» в отрисовке запрещён (INV-10). Прокрутки ещё нет
+/// (задача 12): виджет рисует первые строки списка — столько и собираем.
+fn build_rows(state: &AppState, ui: &egui::Ui) -> Vec<PlaylistRow> {
+    let limit = visible_row_count(state, ui);
+    let current = state.playlist.current().map(|track| track.id);
+    state
+        .playlist
+        .visible()
+        .iter()
+        .take(limit)
+        .enumerate()
+        .filter_map(|(row, index)| {
+            let track = state.playlist.items().get(*index as usize)?;
+            Some(PlaylistRow {
+                number: row as u32 + 1,
+                title: track.title.clone(),
+                duration: row_duration(track),
+                playing: Some(track.id) == current,
+                selected: state.playlist.is_selected(track.id),
+            })
+        })
+        .collect()
+}
+
+/// Сколько строк влезет в окно: столько же рисует виджет (INV-10).
+fn visible_row_count(state: &AppState, ui: &egui::Ui) -> usize {
+    let height = ui.max_rect().height();
+    // Высота области списка — как в виджете (`ui::widgets::playlist_rows`).
+    let list_height = height - playlist::FOOTER_DIVIDER_OFFSET - playlist::ROWS_TOP;
+    let row_height = theme::size::list_row_height(state.density);
+    let visible = (list_height / row_height).ceil().max(0.0) as usize;
+    visible.saturating_add(playlist_rows::ROW_OVERSCAN)
+}
+
+/// Длительность строки: пока тег не прочитан — прочерк, недоступный файл —
+/// пусто, и виджет покажет «нет файла» (`docs/05-playlist.md` §3).
+fn row_duration(track: &Track) -> Option<String> {
+    if track.state == TrackState::Missing {
+        return None;
+    }
+    Some(
+        track
+            .duration
+            .map(format_time)
+            .unwrap_or_else(|| i18n::t("window.player.placeholder_dash")),
+    )
+}
+
+/// Время в виде `м:сс` или `ч:мм:сс`.
+fn format_time(duration: Duration) -> String {
+    let total = duration.as_secs();
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
     }
 }
 
 /// Данные окна проигрывателя из состояния (INV-5).
 fn player_view(state: &AppState) -> PlayerView<'_> {
     let title = state
-        .queue
-        .get(state.queue_index)
-        .map(|entry| entry.title.as_str())
+        .playlist
+        .current()
+        .map(|track| track.title.as_str())
         .unwrap_or("");
     let subtitle = state.subtitle.as_deref().unwrap_or("");
     PlayerView {

@@ -24,57 +24,51 @@ fn state_starts_stopped_and_empty() {
     let state = AppState::default();
     assert_eq!(state.transport, Transport::Stopped);
     assert_eq!(state.position, Duration::ZERO);
-    assert!(state.queue.is_empty());
+    assert!(state.playlist.is_empty());
     assert_eq!(state.policy, PlaybackPolicy::default());
 }
 
 #[test]
-fn queue_push_updates_state() {
+fn playlist_push_updates_state() {
     let mut state = AppState::default();
-    state.queue.push(Path::new("/music/track.mp3"));
-    assert_eq!(state.queue.len(), 1);
+    state.playlist.push(Path::new("/music/track.mp3"));
+    assert_eq!(state.playlist.len(), 1);
+}
+
+/// Состояние с двумя треками: играет второй.
+fn state_with_two_tracks() -> AppState {
+    let mut state = AppState::default();
+    state.playlist.push(Path::new("/music/one.mp3"));
+    let second = state.playlist.push(Path::new("/music/two.mp3"));
+    state.playlist.set_current(second);
+    state
 }
 
 #[test]
 fn repeat_one_repeats_the_same_track() {
-    let mut state = AppState {
-        queue_index: 1,
-        ..AppState::default()
-    };
-    state.queue.push(Path::new("/music/one.mp3"));
-    state.queue.push(Path::new("/music/two.mp3"));
-    state.policy.repeat = RepeatMode::One;
+    let mut state = state_with_two_tracks();
+    state.policy.repeat = RepeatMode::RepeatOne;
 
     assert_eq!(next_index(&state), Some(1));
 }
 
 #[test]
-fn off_stops_at_the_end_of_the_queue() {
-    let mut state = AppState {
-        queue_index: 1,
-        ..AppState::default()
-    };
-    state.queue.push(Path::new("/music/one.mp3"));
-    state.queue.push(Path::new("/music/two.mp3"));
+fn sequential_stops_at_the_end_of_the_playlist() {
+    let state = state_with_two_tracks();
 
     assert_eq!(next_index(&state), None);
 }
 
 #[test]
 fn repeat_all_wraps_around() {
-    let mut state = AppState {
-        queue_index: 1,
-        ..AppState::default()
-    };
-    state.queue.push(Path::new("/music/one.mp3"));
-    state.queue.push(Path::new("/music/two.mp3"));
-    state.policy.repeat = RepeatMode::All;
+    let mut state = state_with_two_tracks();
+    state.policy.repeat = RepeatMode::RepeatAll;
 
     assert_eq!(next_index(&state), Some(0));
 }
 
 #[test]
-fn empty_queue_has_no_next_track() {
+fn empty_playlist_has_no_next_track() {
     let state = AppState::default();
     assert_eq!(next_index(&state), None);
 }
@@ -177,7 +171,8 @@ fn player_window_draws_from_state() {
     let client = null_client();
     {
         let mut guard = state.lock().expect("замок не отравлен");
-        guard.queue.push(Path::new("/music/one.mp3"));
+        let id = guard.playlist.push(Path::new("/music/one.mp3"));
+        guard.playlist.set_current(id);
         guard.transport = Transport::Playing;
         guard.position = Duration::from_secs(30);
         guard.duration = Some(Duration::from_secs(120));
@@ -217,7 +212,8 @@ fn play_button_loads_the_current_track() {
     let client = null_client();
     {
         let mut guard = state.lock().expect("замок не отравлен");
-        guard.queue.push(Path::new("/music/one.mp3"));
+        let id = guard.playlist.push(Path::new("/music/one.mp3"));
+        guard.playlist.set_current(id);
     }
 
     click_player(&ctx, &state, &client, play_button());
