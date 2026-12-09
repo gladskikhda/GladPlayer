@@ -1,8 +1,11 @@
-//! Рамка окна: титульная полоса, грип перетаскивания, кнопки окна.
+//! Рамка окна: корпус, титульная полоса, грип перетаскивания, кнопки окна.
 //!
 //! Геометрия — по `docs/02-ui-spec.md`, §1. Окна без системного декора
 //! (ADR-0005), поэтому титул рисуется здесь и одновременно служит зоной
 //! перетаскивания окна.
+//!
+//! Корпус и рамка рисует сам виджет: и приложение, и golden-снимки зовут
+//! один и тот же код, поэтому снимок совпадает с тем, что видно в окне.
 
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -94,14 +97,18 @@ impl WindowFrame {
             Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + TITLE_HEIGHT));
         let painter = ui.painter();
 
+        // Корпус окна — весь прямоугольник, без скругления: клиентская
+        // область frameless-окна непрозрачна, и скруглённые углы остались бы
+        // неокрашенными — видны как чёрные точки
+        // (`docs/adr/0018-window-frame-rectangle.md`).
+        painter.rect_filled(full, CornerRadius::ZERO, theme::to_color32(palette.surface));
+
+        // Титульная полоса — без скругления: корпус окна прямой, и
+        // скруглённая полоса оставила бы неокрашенные углы — чёрные точки
+        // (`docs/adr/0018-window-frame-rectangle.md`).
         painter.rect_filled(
             title_rect,
-            CornerRadius {
-                nw: theme::radius::PANEL as u8,
-                ne: theme::radius::PANEL as u8,
-                sw: 0,
-                se: 0,
-            },
+            CornerRadius::ZERO,
             theme::to_color32(palette.panel_header),
         );
 
@@ -242,6 +249,20 @@ impl WindowFrame {
         let hit = Rect::from_center_size(glyph.center(), Vec2::splat(BUTTON_HIT));
         ui.interact(hit, id, Sense::click())
     }
+}
+
+/// Рамка окна: 1 px `border` внутри окна.
+///
+/// Отдельная функция, а не часть `WindowFrame::show`, потому что рисовать её
+/// нужно последней: содержимое окна иначе её закрывает — и окно снова
+/// сливается с фоном рабочего стола (`docs/02-ui-spec.md`, §1).
+pub fn draw_border(ui: &egui::Ui, palette: &Palette) {
+    ui.painter().rect_stroke(
+        ui.max_rect(),
+        CornerRadius::ZERO,
+        Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
+        StrokeKind::Inside,
+    );
 }
 
 /// Уникальный идентификатор виджета внутри окна.
