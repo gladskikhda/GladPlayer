@@ -18,7 +18,7 @@ use std::time::Duration;
 use gladplayer_audio::engine::Engine;
 use gladplayer_audio::event::{AudioError, EndReason, Event, Transport};
 use gladplayer_audio::{Command, TrackSource};
-use gladplayer_library::RepeatMode;
+use gladplayer_library::TrackId;
 use gladplayer_ui::i18n;
 
 use crate::state::AppState;
@@ -93,6 +93,13 @@ impl AudioClient {
     ///
     /// Вызывается в цикле кадра; блокировки нет — `try_recv` (INV-4).
     pub fn pump(&mut self, state: &mut AppState) {
+        // Файлы командной строки играют сразу: команда загрузки уходит в
+        // первом же кадре, пользователь ничего не нажимает
+        // (`docs/05-playlist.md`, §2).
+        if state.play_requested {
+            state.play_requested = false;
+            load_current(self, state);
+        }
         let Some(events) = self.engine.as_mut().map(Engine::pump_events) else {
             return;
         };
@@ -229,34 +236,43 @@ fn error_key(error: &AudioError) -> &'static str {
 /// Следующий индекс по правилам воспроизведения.
 ///
 /// Повтор и шффл решает приложение (`docs/04-audio.md`, §2): движок о
-/// порядке воспроизведения не знает. Шффл — это перетасованный заранее
-/// порядок в очереди, поэтому на выбор следующего трека он не влияет.
+/// порядке воспроизведения не знает. Порядок считает модель — она знает
+/// перемешанный порядок и историю переходов, — а политику задаёт приложение.
 pub fn next_index(state: &AppState) -> Option<usize> {
-    if state.queue.is_empty() {
-        return None;
-    }
-    if state.policy.repeat == RepeatMode::One {
-        return Some(state.queue_index);
-    }
-    let next = state.queue_index + 1;
-    if next < state.queue.len() {
-        return Some(next);
-    }
-    match state.policy.repeat {
-        RepeatMode::All => Some(0),
-        _ => None,
-    }
+    state.playlist.next_index(&state.policy)
 }
 
-/// Загрузить трек из очереди и подготовить следующий.
+/// Идентификатор следующего трека по правилам воспроизведения.
+fn next_track(state: &AppState) -> Option<TrackId> {
+    let index = next_index(state)?;
+    state.playlist.items().get(index).map(|track| track.id)
+}
+
+/// Играющий трек: если его нет — первый в списке.
+///
+/// Активный трек хранится по идентификатору, а не по индексу: фильтрация и
+/// перестановка не должны его сдвигать (`docs/05-playlist.md` §1).
+fn ensure_current(state: &mut AppState) -> Option<TrackId> {
+    if let Some(track) = state.playlist.current() {
+        return Some(track.id);
+    }
+    let id = state.playlist.items().first()?.id;
+    state.playlist.set_current(id);
+    Some(id)
+}
+
+/// Загрузить трек из плейлиста и подготовить следующий.
 ///
 /// `Load` запускает трек с начала: отдельной команды `Play` для этого не
 /// нужно — она возобновляет трек с паузы.
 pub fn load_current(client: &mut AudioClient, state: &mut AppState) {
-    let Some(entry) = state.queue.get(state.queue_index) else {
+    let Some(id) = ensure_current(state) else {
         return;
     };
-    let source = TrackSource::Path(entry.path.clone());
+    let Some(path) = state.playlist.track(id).map(|track| track.path.clone()) else {
+        return;
+    };
+    let source = TrackSource::Path(path);
     // Отсчёт прежнего трека больше не действует: движок начнёт счёт заново.
     // Прежняя позиция нужна, чтобы отличить отчёт нового трека от
     // запоздалого отчёта прежнего.
@@ -304,34 +320,34 @@ fn clamp_to_duration(position: Duration, duration: Option<Duration>) -> Duration
 
 /// Отправить `Prefetch` для следующего трека: он ляжет в pre-roll-кольцо и
 /// даст переход без паузы.
-fn prefetch_next(client: &mut AudioClient, state: &mut AppState) {
-    let Some(next) = next_index(state) else {
+fn prefetch_next(client: &mut AudioClient, state: &AppState) {
+    let Some(next) = next_track(state) else {
         return;
     };
-    let Some(entry) = state.queue.get(next) else {
+    let Some(track) = state.playlist.track(next) else {
         return;
     };
-    let source = TrackSource::Path(entry.path.clone());
+    let source = TrackSource::Path(track.path.clone());
     if let Err(error) = client.send(Command::Prefetch { source }) {
         tracing::warn!("команда prefetch не доставлена: {error}");
     }
 }
 
-/// Переход к следующему треку: индекс и pre-roll для следующего за ним.
+/// Переход к следующему треку: играющий трек и pre-roll для следующего за ним.
 ///
 /// Движок перешёл на следующий трек сам (pre-roll успел), поэтому `Load` для
 /// него не нужен: команда пришла бы для уже играющего трека и сбросила бы
-/// отсчёт заново. Приложение только ведёт модель в порядок: сдвигает индекс,
-/// сбрасывает позицию и готовит pre-roll для трека после него.
+/// отсчёт заново. Приложение только ведёт модель в порядок: назначает
+/// играющим следующий трек, сбрасывает позицию и готовит pre-roll для трека
+/// после него.
 fn advance(client: &mut AudioClient, state: &mut AppState) {
-    let Some(next) = next_index(state) else {
-        // Очередь кончилась: воспроизведение останавливается.
+    let Some(next) = next_track(state) else {
+        // Список кончился: воспроизведение останавливается.
         state.transport = Transport::Stopped;
         state.ended = false;
         return;
     };
-    state.queue_index = next;
-    state.queue.set_current(next);
+    state.playlist.set_current(next);
     // Отсчёт прежнего трека больше не действует: движок начнёт счёт заново.
     // Прежняя позиция нужна, чтобы отличить отчёт нового трека от
     // запоздалого отчёта прежнего.
@@ -348,11 +364,17 @@ mod tests {
     use gladplayer_ui::i18n::Language;
     use std::path::Path;
 
-    /// Состояние с очередью из указанных треков.
-    fn state_with_queue(paths: &[&str]) -> AppState {
+    /// Состояние с плейлистом из указанных треков.
+    ///
+    /// Играет первый трек: в очереди M1 текущим был первый элемент, а в
+    /// модели играющий трек задаётся явно (`Playlist::current`).
+    fn state_with_playlist(paths: &[&str]) -> AppState {
         let mut state = AppState::default();
         for path in paths {
-            state.queue.push(Path::new(path));
+            state.playlist.push(Path::new(path));
+        }
+        if let Some(first) = state.playlist.items().first() {
+            state.playlist.set_current(first.id);
         }
         state
     }
@@ -432,7 +454,7 @@ mod tests {
     /// принимается как начало нового трека.
     #[test]
     fn position_after_auto_transition_follows_the_new_track() {
-        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
         state.position = Duration::from_secs(180);
         let mut client = AudioClient::new_null();
 
@@ -455,11 +477,11 @@ mod tests {
         assert!(!state.track_switched);
     }
 
-    /// На конце трека приложение двигает индекс очереди и не грузит
-    /// следующий трек: переход делает движок (`docs/04-audio.md`, §10).
+    /// На конце трека приложение назначает играющим следующий трек и не
+    /// грузит его: переход делает движок (`docs/04-audio.md`, §10).
     #[test]
-    fn track_ended_advances_the_queue_without_load() {
-        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+    fn track_ended_advances_the_playlist_without_load() {
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
         let mut client = AudioClient::new_null();
 
         apply_event(
@@ -470,7 +492,7 @@ mod tests {
             &mut client,
         );
 
-        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.playlist.current_index(), Some(1));
         assert_eq!(state.position, Duration::ZERO);
         assert!(state.track_switched);
         assert!(
@@ -482,7 +504,8 @@ mod tests {
     /// На конце трека приложение готовит pre-roll для трека после играющего.
     #[test]
     fn track_ended_prefetches_the_track_after_the_next_one() {
-        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let mut state =
+            state_with_playlist(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
         let mut client = AudioClient::new_null();
 
         apply_event(
@@ -493,7 +516,7 @@ mod tests {
             &mut client,
         );
 
-        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.playlist.current_index(), Some(1));
         assert_eq!(
             sent_prefetches(&client),
             vec![TrackSource::Path("/music/three.mp3".into())]
@@ -503,7 +526,7 @@ mod tests {
     /// Движок встал на границе треков: следующий трек грузится явно.
     #[test]
     fn stopped_loads_the_next_track_explicitly() {
-        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
         let mut client = AudioClient::new_null();
 
         // Движок сообщил о конце трека и встал: pre-roll не успел.
@@ -520,17 +543,17 @@ mod tests {
             &mut client,
         );
 
-        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.playlist.current_index(), Some(1));
         assert_eq!(
             sent_loads(&client),
             vec![TrackSource::Path("/music/two.mp3".into())]
         );
     }
 
-    /// Очередь кончилась: следующего трека нет — грузить нечего.
+    /// Список кончился: следующего трека нет — грузить нечего.
     #[test]
-    fn stopped_at_the_end_of_the_queue_loads_nothing() {
-        let mut state = state_with_queue(&["/music/one.mp3"]);
+    fn stopped_at_the_end_of_the_playlist_loads_nothing() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
         let mut client = AudioClient::new_null();
 
         apply_event(
@@ -553,7 +576,7 @@ mod tests {
     /// Пользовательский стоп: движок встал, но следующий трек не грузится.
     #[test]
     fn user_stop_does_not_load_the_next_track() {
-        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
         let mut client = AudioClient::new_null();
 
         apply_event(
@@ -629,7 +652,7 @@ mod tests {
     /// должны описывать новый трек, а отсчёт — с нуля.
     #[test]
     fn the_loaded_event_after_the_auto_transition_describes_the_new_track() {
-        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
         state.duration = Some(Duration::from_secs(30));
         state.codec = Some("mp3".to_owned());
         state.position = Duration::from_secs(30);
@@ -653,9 +676,26 @@ mod tests {
             &mut client,
         );
 
-        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.playlist.current_index(), Some(1));
         assert_eq!(state.duration, Some(Duration::from_secs(212)));
         assert_eq!(state.codec.as_deref(), Some("flac"));
         assert_eq!(state.position, Duration::ZERO);
+    }
+
+    /// Файлы командной строки играют сразу: первый кадр грузит трек, ждать
+    /// кнопки play не нужно (`docs/05-playlist.md`, §2).
+    #[test]
+    fn the_startup_request_loads_the_track() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        state.play_requested = true;
+        let mut client = AudioClient::new_null();
+
+        client.pump(&mut state);
+
+        assert!(!state.play_requested, "запрос запуска одноразовый");
+        assert_eq!(
+            sent_loads(&client),
+            vec![TrackSource::Path("/music/one.mp3".into())]
+        );
     }
 }

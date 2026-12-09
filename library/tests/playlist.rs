@@ -272,3 +272,144 @@ fn selection_survives_moving_a_row() {
         Some("track0")
     );
 }
+
+// Тесты ниже перенесены из очереди M1 (`library/tests/queue.rs`): очередь
+// удалена вместе с переводом приложения на модель, а правила модели —
+// название из имени файла, длительность по идентификатору, играющий трек —
+// остаются теми же.
+
+#[test]
+fn push_without_file_name_uses_the_whole_path() {
+    let mut playlist = Playlist::new();
+    // Путь без имени файла: названия не из чего взять — берётся весь путь.
+    playlist.push(Path::new("/"));
+    assert_eq!(playlist.get(0).map(|track| track.title.as_str()), Some("/"));
+}
+
+#[test]
+fn push_with_empty_path_gives_empty_title() {
+    let mut playlist = Playlist::new();
+    // Пустой путь: имени файла нет, и взять нечего — название пустое.
+    playlist.push(Path::new(""));
+    assert_eq!(playlist.get(0).map(|track| track.title.as_str()), Some(""));
+}
+
+#[test]
+fn push_keeps_cyrillic_title() {
+    let mut playlist = Playlist::new();
+    // UTF-8 не теряется: имя файла переносится как есть.
+    playlist.push(Path::new("/music/Мишка и ноче.flac"));
+    assert_eq!(
+        playlist.get(0).map(|track| track.title.as_str()),
+        Some("Мишка и ноче")
+    );
+}
+
+#[test]
+fn push_with_several_dots_keeps_the_name() {
+    let mut playlist = Playlist::new();
+    // Срезается только последнее расширение: «a.b.mp3» → «a.b».
+    playlist.push(Path::new("/music/a.b.mp3"));
+    assert_eq!(
+        playlist.get(0).map(|track| track.title.as_str()),
+        Some("a.b")
+    );
+}
+
+#[test]
+fn push_with_trailing_dot_keeps_the_name() {
+    let mut playlist = Playlist::new();
+    // Хвостовая точка — не расширение: «track.» → «track».
+    playlist.push(Path::new("/music/track."));
+    assert_eq!(
+        playlist.get(0).map(|track| track.title.as_str()),
+        Some("track")
+    );
+}
+
+#[test]
+fn push_with_only_extension_keeps_the_name() {
+    let mut playlist = Playlist::new();
+    // Имя, начинающееся с точки, целиком: «.mp3» → «.mp3».
+    playlist.push(Path::new("/music/.mp3"));
+    assert_eq!(
+        playlist.get(0).map(|track| track.title.as_str()),
+        Some(".mp3")
+    );
+}
+
+#[test]
+fn duration_is_stored_by_id() {
+    let mut playlist = playlist(2);
+    let id = playlist.push(Path::new("/music/other.mp3"));
+    let track = playlist.track_mut(id).expect("трек добавлен");
+    track.duration = Some(std::time::Duration::from_secs(42));
+
+    // Длительность пишется в трек по идентификатору: у соседа её нет.
+    assert_eq!(
+        playlist.get(2).map(|track| track.duration),
+        Some(Some(std::time::Duration::from_secs(42)))
+    );
+    assert_eq!(playlist.get(0).map(|track| track.duration), Some(None));
+}
+
+#[test]
+fn empty_playlist_has_no_tracks() {
+    let playlist = Playlist::new();
+    let policy = PlaybackPolicy::default();
+
+    assert!(playlist.is_empty());
+    assert_eq!(playlist.len(), 0);
+    assert_eq!(playlist.current(), None);
+    assert_eq!(playlist.get(0), None);
+    assert_eq!(playlist.next_index(&policy), None);
+    assert_eq!(playlist.prev_index(&policy), None);
+}
+
+#[test]
+fn current_track_follows_set_current() {
+    let mut playlist = playlist(3);
+    let third = playlist.items()[2].id;
+
+    playlist.set_current(third);
+
+    // Играющий трек определяется идентификатором: его индекс — позиция
+    // в списке, а не счётчик.
+    assert_eq!(playlist.current_index(), Some(2));
+    assert_eq!(playlist.current().map(|track| track.id), Some(third));
+}
+
+#[test]
+fn set_current_ignores_an_unknown_id() {
+    let mut playlist = playlist(2);
+    let second = playlist.items()[1].id;
+    playlist.set_current(second);
+
+    // Чужой идентификатор игнорируется: играющим становится трек из списка.
+    let unknown = playlist.push(Path::new("/music/other.mp3"));
+    playlist.remove(&[unknown]);
+    playlist.set_current(unknown);
+
+    assert_eq!(playlist.current_index(), Some(1));
+    assert_eq!(playlist.current().map(|track| track.id), Some(second));
+}
+
+#[test]
+fn next_wraps_only_with_repeat_all() {
+    let mut playlist = playlist(3);
+    let sequential = PlaybackPolicy {
+        repeat: RepeatMode::Sequential,
+        shuffle: false,
+    };
+    let repeat_all = PlaybackPolicy {
+        repeat: RepeatMode::RepeatAll,
+        shuffle: false,
+    };
+
+    playlist.set_current(playlist.items()[0].id);
+    assert_eq!(playlist.next_index(&sequential), Some(1));
+
+    playlist.set_current(playlist.items()[2].id);
+    assert_eq!(playlist.next_index(&sequential), None);
+    assert_eq!(playlist.next_index(&repeat_all), Some(0));
+}

@@ -5,12 +5,13 @@
 //! Три окна делят одно состояние, поэтому оно лежит за `Arc<Mutex<…>>`:
 //! колбэки вьюпортов egui требуют `Send + Sync`.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use eframe::egui::{Pos2, Vec2};
 use gladplayer_audio::Transport;
-use gladplayer_library::{PlaybackPolicy, TrackQueue};
+use gladplayer_library::{PlaybackPolicy, Playlist};
 use gladplayer_store::Config;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
@@ -30,6 +31,37 @@ pub struct WindowBox {
     pub position: Pos2,
     /// Размер окна.
     pub size: Vec2,
+}
+
+/// Файлы, переданные в командной строке (`docs/05-playlist.md`, §2).
+///
+/// `slate file.mp3` — очистить список и играть; `slate --append file.mp3` —
+/// добавить файл к текущему списку и продолжить.
+#[derive(Clone, Debug, Default)]
+pub struct Startup {
+    /// Очистить список перед добавлением: `slate file.mp3`.
+    pub replace: bool,
+    /// Файлы, переданные в аргументах.
+    pub files: Vec<PathBuf>,
+}
+
+/// Запрос запуска: файлы из командной строки.
+///
+/// Аргументы разбирает главная функция (`app/src/main.rs`), а состояние
+/// создаёт `PlayerApp::new` — поэтому запрос передаётся через общее состояние
+/// процесса. Значение одноразовое: приложение стартует один раз.
+static STARTUP: Mutex<Option<Startup>> = Mutex::new(None);
+
+/// Передать файлы командной строки в состояние приложения.
+pub fn set_startup(startup: Startup) {
+    let mut guard = STARTUP.lock().unwrap_or_else(|poison| poison.into_inner());
+    *guard = Some(startup);
+}
+
+/// Забрать запрос запуска: значение одноразовое.
+fn take_startup() -> Option<Startup> {
+    let mut guard = STARTUP.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.take()
 }
 
 /// Состояние приложения.
@@ -71,12 +103,18 @@ pub struct AppState {
     pub codec: Option<String>,
     /// Подзаголовок окна проигрывателя: счётчик прерываний.
     pub subtitle: Option<String>,
-    /// Очередь воспроизведения.
-    pub queue: TrackQueue,
-    /// Индекс текущего трека в очереди.
-    pub queue_index: usize,
+    /// Плейлист: треки, видимый срез, выделение, порядок воспроизведения.
+    ///
+    /// Активный трек — `Playlist::current` (идентификатор), а не индекс в
+    /// списке: фильтрация и перестановка не должны его сдвигать
+    /// (`docs/05-playlist.md` §1).
+    pub playlist: Playlist,
     /// Правила воспроизведения: повтор и шффл.
     pub policy: PlaybackPolicy,
+    /// Играть сразу: файлы переданы в командной строке.
+    ///
+    /// Флаг снимает обмен с движком в первом же кадре (`app/src/audio_client.rs`).
+    pub play_requested: bool,
     /// Цель перемотки: до отчёта движка показывается она, а не устаревшие
     /// события, случившиеся до перемотки.
     pub seek_target: Option<Duration>,
@@ -112,9 +150,9 @@ impl Default for AppState {
             error: None,
             codec: None,
             subtitle: None,
-            queue: TrackQueue::new(),
-            queue_index: 0,
+            playlist: Playlist::new(),
             policy: PlaybackPolicy::default(),
+            play_requested: false,
             seek_target: None,
             track_switched: false,
             previous_position: Duration::ZERO,
@@ -133,14 +171,16 @@ impl AppState {
 
     /// Состояние из конфигурации: тема, плотность, видимость окон, геометрия.
     pub fn from_config(config: &Config) -> Self {
-        Self {
+        let mut state = Self {
             theme: ThemeMode::from_code(&config.ui.theme).unwrap_or(ThemeMode::System),
             density: Density::from_code(&config.ui.density).unwrap_or(Density::Cozy),
             show_eq: config.ui.show_eq,
             show_playlist: config.ui.show_playlist,
             geometry: WindowGeometry::from_config(config),
             ..Self::default()
-        }
+        };
+        state.apply_startup();
+        state
     }
 
     /// Переменные окружения важнее конфига.
@@ -153,6 +193,28 @@ impl AppState {
             && let Some(theme) = ThemeMode::from_code(&mode)
         {
             self.theme = theme;
+        }
+    }
+
+    /// Применить файлы командной строки (`docs/05-playlist.md`, §2).
+    ///
+    /// `slate file.mp3` — очистить список и играть; `slate --append file.mp3` —
+    /// добавить к текущему списку и продолжить: если играющего трека нет,
+    /// играет первый добавленный, иначе playback не прерывается.
+    fn apply_startup(&mut self) {
+        let Some(startup) = take_startup() else {
+            return;
+        };
+        if startup.replace {
+            self.playlist.clear();
+        }
+        let ids = self.playlist.extend(&startup.files);
+        if self.playlist.current().is_none() {
+            let Some(id) = ids.first() else {
+                return;
+            };
+            self.playlist.set_current(*id);
+            self.play_requested = true;
         }
     }
 }
