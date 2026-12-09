@@ -1,0 +1,229 @@
+//! Привязка состояния и правила воспроизведения (INV-5).
+//!
+//! Правила повтора и шффла решает приложение (`docs/04-audio.md`, §2): движок
+//! о порядке воспроизведения не знает. Поэтому `RepeatOne` проверяется здесь,
+//! на стороне приложения: следующим треком выбирается тот же самый.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use eframe::egui;
+use gladplayer_app::audio_client::{AudioClient, next_index};
+use gladplayer_app::draw::draw_window;
+use gladplayer_app::fonts;
+use gladplayer_app::state::{AppState, DEFAULT_VOLUME, SharedState};
+use gladplayer_app::windows;
+use gladplayer_audio::Transport;
+use gladplayer_library::{PlaybackPolicy, RepeatMode};
+use gladplayer_ui::theme;
+use gladplayer_ui::widgets::player;
+
+#[test]
+fn state_starts_stopped_and_empty() {
+    let state = AppState::default();
+    assert_eq!(state.transport, Transport::Stopped);
+    assert_eq!(state.position, Duration::ZERO);
+    assert!(state.queue.is_empty());
+    assert_eq!(state.policy, PlaybackPolicy::default());
+}
+
+#[test]
+fn queue_push_updates_state() {
+    let mut state = AppState::default();
+    state.queue.push(Path::new("/music/track.mp3"));
+    assert_eq!(state.queue.len(), 1);
+}
+
+#[test]
+fn repeat_one_repeats_the_same_track() {
+    let mut state = AppState {
+        queue_index: 1,
+        ..AppState::default()
+    };
+    state.queue.push(Path::new("/music/one.mp3"));
+    state.queue.push(Path::new("/music/two.mp3"));
+    state.policy.repeat = RepeatMode::One;
+
+    assert_eq!(next_index(&state), Some(1));
+}
+
+#[test]
+fn off_stops_at_the_end_of_the_queue() {
+    let mut state = AppState {
+        queue_index: 1,
+        ..AppState::default()
+    };
+    state.queue.push(Path::new("/music/one.mp3"));
+    state.queue.push(Path::new("/music/two.mp3"));
+
+    assert_eq!(next_index(&state), None);
+}
+
+#[test]
+fn repeat_all_wraps_around() {
+    let mut state = AppState {
+        queue_index: 1,
+        ..AppState::default()
+    };
+    state.queue.push(Path::new("/music/one.mp3"));
+    state.queue.push(Path::new("/music/two.mp3"));
+    state.policy.repeat = RepeatMode::All;
+
+    assert_eq!(next_index(&state), Some(0));
+}
+
+#[test]
+fn empty_queue_has_no_next_track() {
+    let state = AppState::default();
+    assert_eq!(next_index(&state), None);
+}
+
+#[test]
+fn volume_default_matches_the_mockup() {
+    let state = AppState::default();
+    assert_eq!(state.volume, DEFAULT_VOLUME);
+    assert_eq!(
+        state.volume, 0.68,
+        "громкость по умолчанию — как в макете (P-15)"
+    );
+}
+
+/// Состояние для тестов окна.
+fn shared_state() -> SharedState {
+    Arc::new(Mutex::new(AppState::default()))
+}
+
+/// Контекст egui с системными шрифтами приложения.
+///
+/// Шрифты обязательны: egui паникует на семействе, которому не привязан ни
+/// один шрифт, а виджеты рисуют полужирным (`docs/01-design-system.md`, §3).
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts::system_fonts());
+    ctx
+}
+
+/// Клиент без устройства вывода: команды принимаются и отбрасываются.
+fn null_client() -> Arc<Mutex<AudioClient>> {
+    Arc::new(Mutex::new(AudioClient::new_null()))
+}
+
+/// Экран окна проигрывателя: 420×170 (`docs/02-ui-spec.md`, §2).
+fn player_screen() -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(theme::size::PLAYER_W, theme::size::PLAYER_H),
+    )
+}
+
+/// Нарисовать окно проигрывателя.
+fn draw_player(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex<AudioClient>>) {
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(player_screen()),
+            ..Default::default()
+        },
+        |ctx| draw_window(ctx, windows::PLAYER, state, client),
+    );
+}
+
+/// Кликнуть точкой окна проигрывателя: нажатие и отпускание в двух кадрах.
+fn click_player(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    point: egui::Pos2,
+) {
+    // Первый кадр — пустой: egui считает взаимодействие по прямоугольникам
+    // предыдущего кадра, поэтому нажатие на ещё не нарисованный виджет не
+    // засчитывается.
+    draw_player(ctx, state, client);
+    for pressed in [true, false] {
+        let events = vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(player_screen()),
+                events,
+                ..Default::default()
+            },
+            |ctx| draw_window(ctx, windows::PLAYER, state, client),
+        );
+    }
+}
+
+/// Кнопка stop в окне проигрывателя (P-13).
+fn stop_button() -> egui::Pos2 {
+    egui::pos2(player::STOP_X, player::TRANSPORT_Y)
+}
+
+/// Кнопка play/pause в окне проигрывателя (P-11).
+fn play_button() -> egui::Pos2 {
+    egui::pos2(player::PLAY_X, player::TRANSPORT_Y)
+}
+
+#[test]
+fn player_window_draws_from_state() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.queue.push(Path::new("/music/one.mp3"));
+        guard.transport = Transport::Playing;
+        guard.position = Duration::from_secs(30);
+        guard.duration = Some(Duration::from_secs(120));
+        guard.codec = Some("FLAC".to_owned());
+    }
+
+    draw_player(&ctx, &state, &client);
+
+    // Отрисовка состояние не меняет: источник истины — AppState (INV-5).
+    let guard = state.lock().expect("замок не отравлен");
+    assert_eq!(guard.position, Duration::from_secs(30));
+    assert_eq!(guard.transport, Transport::Playing);
+}
+
+#[test]
+fn stop_button_stops_playback() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.transport = Transport::Playing;
+        guard.position = Duration::from_secs(30);
+    }
+
+    click_player(&ctx, &state, &client, stop_button());
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert_eq!(guard.transport, Transport::Stopped);
+    assert_eq!(guard.position, Duration::ZERO);
+}
+
+#[test]
+fn play_button_loads_the_current_track() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.queue.push(Path::new("/music/one.mp3"));
+    }
+
+    click_player(&ctx, &state, &client, play_button());
+
+    // Трек загружен: приложение сбросило отсчёт и ждёт новой позиции.
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(guard.track_switched, "трек не загружен");
+    assert_eq!(guard.position, Duration::ZERO);
+}
