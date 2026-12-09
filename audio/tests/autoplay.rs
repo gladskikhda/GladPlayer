@@ -9,6 +9,10 @@
 //! и часть кадров ждёт в `prefill_pending`. Переход должен состояться, и
 //! второй трек должен звучать целиком (`docs/04-audio.md`, §5).
 //!
+//! Третий сценарий — поток приложения из спеки M1, §8.5: по `TrackEnded`
+//! приложение шлёт `Prefetch` для трека после следующего. Три трека подряд,
+//! каждый должен доиграть целиком.
+//!
 //! **Режим `realtime`:** null-бэкенд зовёт колбэк с темпом реального
 //! времени, поэтому позиция и голодания кольца видны честно. Окна
 //! ожидания щедрые: перегруженный раннер отдаёт темп ниже реального
@@ -22,7 +26,7 @@ use gladplayer_audio::{Command, TrackSource};
 
 mod common;
 
-use common::{Watch, fixture_path, write_fixture};
+use common::{TRACK_FRAMES, Watch, capture_engine, fixture_path, write_fixture};
 
 /// Длительность тестового трека.
 ///
@@ -264,5 +268,98 @@ fn the_transport_reaches_playing_before_the_track_ends() {
         watch.playing,
         "транспорт не перешёл в Playing: {}",
         watch.report(started.elapsed())
+    );
+}
+
+/// Документированный поток приложения: `Prefetch` по `Event::TrackEnded`.
+///
+/// Спека M1, §8.5: по `TrackEnded` приложение шлёт `Prefetch` для трека после
+/// следующего — движок к этому моменту уже переключился сам. Три трека
+/// подряд: A играет, B готовится в кольце pre-roll, а по концу A приложение
+/// просит C.
+///
+/// Ловит дефект: сброс кольца pre-roll и его флаги адресовались физическим
+/// индексом кольца, а не ролью (текущее / pre-roll). После первой смены
+/// ролей индексы расходятся, и сброс попадает в кольцо, из которого читает
+/// колбэк: второй трек терял начало, а на стыке было голодание кольца.
+#[test]
+fn the_app_prefetch_after_track_ended_keeps_the_chain() {
+    let first = fixture_path("chain-first.wav");
+    let second = fixture_path("chain-second.wav");
+    let third = fixture_path("chain-third.wav");
+    write_fixture(&first, common::FIRST);
+    write_fixture(&second, common::SECOND);
+    write_fixture(&third, common::THIRD);
+
+    let (mut engine, backend) = capture_engine(vec![common::FIRST, common::SECOND, common::THIRD]);
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(first),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine
+        .send(Command::Prefetch {
+            source: TrackSource::Path(second),
+        })
+        .expect("команда принята");
+
+    let mut watch = Watch::default();
+    let mut requested_third = false;
+    let started = Instant::now();
+    let deadline = started + DEADLINE;
+    while watch.ended < 3 && Instant::now() < deadline {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+        // Приложение по концу трека просит следующий за следующим.
+        if !requested_third && watch.ended >= 1 {
+            engine
+                .send(Command::Prefetch {
+                    source: TrackSource::Path(third.clone()),
+                })
+                .expect("команда принята");
+            requested_third = true;
+        }
+    }
+    // Дренирование: последние кадры и счётчик голоданий приходят позже.
+    let settle_deadline = Instant::now() + SETTLE;
+    while Instant::now() < settle_deadline {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+    }
+
+    let report = format!(
+        "кадры: {} / {} / {} (ожидалось {TRACK_FRAMES} на трек), {}",
+        backend.frames(0),
+        backend.frames(1),
+        backend.frames(2),
+        watch.report(started.elapsed())
+    );
+    assert_eq!(
+        backend.frames(0),
+        TRACK_FRAMES as u64,
+        "первый трек доиграл не полностью: {report}"
+    );
+    assert_eq!(
+        backend.frames(1),
+        TRACK_FRAMES as u64,
+        "второй трек потерял кадры на стыке: {report}"
+    );
+    assert_eq!(
+        backend.frames(2),
+        TRACK_FRAMES as u64,
+        "третий трек не доиграл: {report}"
+    );
+    assert_eq!(
+        watch.ended, 3,
+        "переход состоялся не для всех треков: {report}"
+    );
+    assert_eq!(
+        watch.loaded, 1,
+        "трек перезагружали вместо перехода по pre-roll: {report}"
+    );
+    assert_eq!(
+        watch.underruns, 0,
+        "были голодания кольца — на стыке щелчок: {report}"
     );
 }
