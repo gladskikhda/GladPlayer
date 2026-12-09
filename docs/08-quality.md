@@ -36,6 +36,7 @@
 | `frame_playlist_50k` | время `ui::draw` | ≤ 1.0 мс | `ui/benches/frame.rs` |
 | `scroll_50k` | кадр при прокрутке 1000 px | ≤ 1.2 мс | `ui/benches/scroll.rs` |
 | `filter_50k` | применение фильтра | ≤ 40 мс | `library/benches/filter.rs` |
+| `import_10k` | импорт 10 000 файлов без чтения тегов | ≤ 400 мс | `library/benches/import.rs` |
 | `eq_10band` | обработка 1 с стерео 44.1 кГц | ≤ 4 мс | `audio/benches/eq.rs` |
 | `resample_44_48` | 1 с | ≤ 6 мс | `audio/benches/resample.rs` |
 | `audio_callback` | колбэк на 512 сэмплах | ≤ 5.6 мс | `audio/benches/callback.rs` |
