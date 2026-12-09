@@ -18,6 +18,10 @@
 //! своя длительность и свой кодек: без события в интерфейсе остались бы
 //! сведения прежнего трека (`docs/04-audio.md`, §5).
 //!
+//! Пятый сценарий — десять треков подряд: столько требует AC M1-4, и на
+//! третьей смене ролей колец переход может сорваться там, где цепочка из
+//! трёх треков ещё проходит (`docs/09-roadmap.md`, M1-4).
+//!
 //! **Режим `realtime`:** null-бэкенд зовёт колбэк с темпом реального
 //! времени, поэтому позиция и голодания кольца видны честно. Окна
 //! ожидания щедрые: перегруженный раннер отдаёт темп ниже реального
@@ -80,6 +84,17 @@ const FLAC_TRACK: Duration = Duration::from_millis(1000);
 
 /// Допуск на длительность трека: как в `docs/04-audio.md`, §9.
 const DURATION_TOLERANCE: Duration = Duration::from_millis(20);
+
+/// Сколько треков в цепочке: столько же, сколько требует AC M1-4.
+const CHAIN_LEN: usize = 10;
+
+/// Величина сэмпла каждого трека цепочки: своя у каждого, чтобы по ней
+/// отличить треки в выходе.
+const CHAIN_VALUES: [f32; CHAIN_LEN] = [0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50];
+
+/// Окно ожидания цепочки из десяти треков: семь секунд звука плюс запас на
+/// медленный раннер.
+const CHAIN_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Журнал важных событий: конец трека и загрузка.
 #[derive(Default)]
@@ -447,6 +462,96 @@ fn the_app_prefetch_after_track_ended_keeps_the_chain() {
     );
     assert_eq!(
         watch.loaded, 3,
+        "загрузка пришла не на каждый трек: сведения прежнего трека остались бы \
+         в интерфейсе: {report}"
+    );
+    assert_eq!(
+        watch.underruns, 0,
+        "были голодания кольца — на стыке щелчок: {report}"
+    );
+}
+
+/// Десять треков подряд: переходы без пауз и щелчков.
+///
+/// Сценарий настоящий: первый трек загружен один раз, дальше приложение
+/// просит следующий по концу текущего, а переход делает движок — без `Load`
+/// руками (AC M1-4: «10 треков подряд без пауз и щелчков»).
+///
+/// Ловит дефект: на третьей и дальней смене ролей колец переход срывается —
+/// второй кольцевой разрыв, которого не видно на цепочке из трёх треков.
+/// Третий трек подряд не доигрывает, и на стыке было голодание кольца.
+#[test]
+fn ten_tracks_play_in_a_row_without_underrun() {
+    let mut paths = Vec::new();
+    for (index, value) in CHAIN_VALUES.iter().enumerate() {
+        let path = fixture_path(&format!("chain-ten-{index:02}.wav"));
+        write_fixture(&path, *value);
+        paths.push(path);
+    }
+
+    let (mut engine, backend) = capture_engine(CHAIN_VALUES.to_vec());
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(paths[0].clone()),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine
+        .send(Command::Prefetch {
+            source: TrackSource::Path(paths[1].clone()),
+        })
+        .expect("команда принята");
+
+    let mut watch = Watch::default();
+    // Последний запрошенный трек — тот, что движок припас для перехода.
+    let mut requested = 1usize;
+    let started = Instant::now();
+    let deadline = started + CHAIN_DEADLINE;
+    while watch.ended < CHAIN_LEN && Instant::now() < deadline {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+        // Приложение по концу трека просит следующий за следующим.
+        if requested + 1 < CHAIN_LEN && watch.ended >= requested {
+            requested += 1;
+            engine
+                .send(Command::Prefetch {
+                    source: TrackSource::Path(paths[requested].clone()),
+                })
+                .expect("команда принята");
+        }
+    }
+    // Дренирование: последние кадры и счётчик голоданий приходят позже.
+    let settle_deadline = Instant::now() + SETTLE;
+    while Instant::now() < settle_deadline {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+    }
+
+    let mut frames = Vec::new();
+    for index in 0..CHAIN_LEN {
+        frames.push(backend.frames(index));
+    }
+    let report = format!(
+        "концов треков: {}, загрузок: {}, underrun: {}, кадры: {frames:?} \
+         (ожидалось {TRACK_FRAMES} на трек), прошло {:?}",
+        watch.ended,
+        watch.loaded,
+        watch.underruns,
+        started.elapsed()
+    );
+    for index in 0..CHAIN_LEN {
+        assert_eq!(
+            backend.frames(index),
+            TRACK_FRAMES as u64,
+            "трек {index} доиграл не полностью: {report}"
+        );
+    }
+    assert_eq!(
+        watch.ended, CHAIN_LEN,
+        "переход состоялся не для всех треков: {report}"
+    );
+    assert_eq!(
+        watch.loaded, CHAIN_LEN,
         "загрузка пришла не на каждый трек: сведения прежнего трека остались бы \
          в интерфейсе: {report}"
     );
