@@ -591,4 +591,71 @@ mod tests {
         let position = clamp_to_duration(Duration::from_secs(100), Some(Duration::from_secs(10)));
         assert_eq!(position, Duration::from_secs(10));
     }
+
+    /// Событие загрузки приносит длительность и кодек трека.
+    ///
+    /// Движок шлёт `Loaded` на каждый трек — и при явной загрузке, и при
+    /// авто-переходе по pre-roll. Пока события не было, в интерфейсе оставались
+    /// длительность и кодек прежнего трека, хотя играл уже следующий
+    /// (`docs/04-audio.md`, §5; спека M1, §12).
+    #[test]
+    fn the_loaded_event_updates_the_duration_and_the_codec() {
+        let mut state = AppState {
+            duration: Some(Duration::from_secs(30)),
+            codec: Some("wav".to_owned()),
+            ..AppState::default()
+        };
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::Loaded {
+                duration: Some(Duration::from_secs(180)),
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "flac",
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.duration, Some(Duration::from_secs(180)));
+        assert_eq!(state.codec.as_deref(), Some("flac"));
+    }
+
+    /// После авто-перехода сведения о треке — от нового трека.
+    ///
+    /// Порядок событий на стыке: `TrackEnded` прежнего трека, затем `Loaded`
+    /// нового (`docs/04-audio.md`, §5). Длительность и кодек в интерфейсе
+    /// должны описывать новый трек, а отсчёт — с нуля.
+    #[test]
+    fn the_loaded_event_after_the_auto_transition_describes_the_new_track() {
+        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        state.duration = Some(Duration::from_secs(30));
+        state.codec = Some("mp3".to_owned());
+        state.position = Duration::from_secs(30);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+        apply_event(
+            Event::Loaded {
+                duration: Some(Duration::from_secs(212)),
+                sample_rate: 48_000,
+                channels: 2,
+                codec: "flac",
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.duration, Some(Duration::from_secs(212)));
+        assert_eq!(state.codec.as_deref(), Some("flac"));
+        assert_eq!(state.position, Duration::ZERO);
+    }
 }
