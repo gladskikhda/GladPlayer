@@ -19,7 +19,7 @@ use gladplayer_ui::Density;
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme, ThemeMode};
 use gladplayer_ui::widgets::eq::EqView;
-use gladplayer_ui::widgets::frame::WindowFrame;
+use gladplayer_ui::widgets::frame::{self, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
 use gladplayer_ui::widgets::{eq, player, playlist};
@@ -214,16 +214,12 @@ where
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
-                    // Фон окна рисует вызывающий (INV-5) — так же, как
-                    // `app/src/draw.rs`: рамка красит только титульную полосу,
-                    // а поверхность окна — тот, кто вызывает виджет. Без неё
-                    // снимок не совпадает с макетом `design/mockup_dark.png`.
-                    ui.painter().rect_filled(
-                        ui.max_rect(),
-                        egui::CornerRadius::same(theme::radius::PANEL as u8),
-                        theme::to_color32(theme.palette.surface),
-                    );
+                    // Корпус и рамку окна рисует виджет `WindowFrame` — так
+                    // же, как `app/src/draw.rs`: один код на приложение и
+                    // снимок, поэтому снимок совпадает с тем, что видно в
+                    // окне.
                     draw(ui, theme.palette);
+                    frame::draw_border(ui, theme.palette);
                 });
         });
     harness.run();

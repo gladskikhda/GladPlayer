@@ -11,7 +11,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
 use gladplayer_audio::{Command, Transport};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
-use gladplayer_ui::widgets::frame::{FrameAction, WindowFrame};
+use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::{eq, player, playlist};
 
@@ -56,11 +56,8 @@ pub fn draw_window(
         .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             let palette = theme.palette;
-            ui.painter().rect_filled(
-                ui.max_rect(),
-                egui::CornerRadius::same(theme::radius::PANEL as u8),
-                theme::to_color32(palette.surface),
-            );
+            // Корпус окна рисует рамка (`ui::widgets::frame`) — так же, как
+            // в golden-снимках: один код на оба случая.
             let outcome = WindowFrame::new(i18n::t(spec.title_key))
                 .with_maximize(spec.kind == WindowKind::Playlist)
                 .show(ui, palette);
@@ -72,6 +69,10 @@ pub fn draw_window(
             if spec.resizable {
                 resize_handles(ui, ctx, spec);
             }
+            // Рамка окна — последней, чтобы её не закрыл контент: без неё
+            // окно сливается с фоном рабочего стола
+            // (`docs/02-ui-spec.md`, §1).
+            frame::draw_border(ui, palette);
         });
 }
 
