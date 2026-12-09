@@ -143,7 +143,8 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 
 Радиусы: `radiusTiny` 1 — почти прямой угол (столбики спектра, метка играющего
 трека); `radiusSmall` 2 — слегка скруглённый (ручка полосы EQ); `controlRadius` 3 —
-кнопки, поля, бейджи; `radius` 4 — окна и панели; `dialogRadius` 6 — диалоги и меню.
+кнопки, поля, бейджи; `radius` 4 — панели (окна — прямые углы, `ADR-0018`);
+`dialogRadius` 6 — диалоги и меню.
 Ползунки — радиус = половине высоты (капсула).
 
 Толщины обводки: `strokeHairline` 1 — разделители, рамки;

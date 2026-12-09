@@ -208,8 +208,10 @@ def i_search(cv, cx, cy, s, col):
 # ---------------------------------------------------------------- chrome
 
 def frame(cv, c, x, y, w, h, title):
-    cv.rect((x, y, x + w, y + h), fill=c["surface"], outline=c["border"], r=4)
-    cv.rect((x + 1, y + 1, x + w - 1, y + 29), fill=c["panel_header"], r=3)
+    # Углы прямые: клиентская область frameless-окна непрозрачна, и
+    # скругление оставило бы неокрашенные углы — чёрные точки (ADR-0018).
+    cv.rect((x, y, x + w, y + h), fill=c["surface"], outline=c["border"])
+    cv.rect((x + 1, y + 1, x + w - 1, y + 29), fill=c["panel_header"])
     cv.rect((x + 1, y + 24, x + w - 1, y + 29), fill=c["panel_header"])
     cv.line([(x + 1, y + 29), (x + w - 1, y + 29)], c["divider"], 1)
     # drag grip
