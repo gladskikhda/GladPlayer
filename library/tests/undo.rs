@@ -3,8 +3,10 @@
 //! Стек живёт в приложении, а не в модели: тест держит его рядом с
 //! плейлистом и отменяет операции через него.
 
-use gladplayer_library::playlist::{Playlist, Track};
-use gladplayer_library::undo::{PlaylistOp, UNDO_LIMIT, UndoStack};
+use gladplayer_library::playlist::{Playlist, Selection, Track};
+use gladplayer_library::undo::{
+    ItemIndex, PlaybackState, PlaylistOp, UNDO_LIMIT, UndoStack, VisibleRow,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,6 +14,14 @@ fn playlist(count: usize) -> Playlist {
     let mut playlist = Playlist::new();
     for index in 0..count {
         playlist.push(Path::new(&format!("/music/track{index}.mp3")));
+    }
+    playlist
+}
+
+fn named(names: &[&str]) -> Playlist {
+    let mut playlist = Playlist::new();
+    for name in names {
+        playlist.push(Path::new(&format!("/music/{name}.mp3")));
     }
     playlist
 }
@@ -83,7 +93,7 @@ fn undo_removes_the_inserted_record() {
     // Запись вынимают из списка и вставляют на другое место: отмена вставки
     // убирает её совсем.
     let removed = stack.remove_tracks(&mut playlist, &[second]);
-    assert!(stack.insert_track(&mut playlist, 0, removed[0].clone()));
+    assert!(stack.insert_track(&mut playlist, ItemIndex(0), removed[0].clone()));
     assert_eq!(playlist.len(), 2);
     assert_eq!(playlist.items()[0].id, second);
 
@@ -99,13 +109,55 @@ fn undo_returns_the_moved_row() {
     let mut playlist = playlist(4);
 
     let mut stack = UndoStack::new();
-    stack.move_row(&mut playlist, 0, 2);
+    stack.move_row(&mut playlist, VisibleRow(0), VisibleRow(2));
     assert_eq!(titles(&playlist), ["track1", "track2", "track0", "track3"]);
 
     assert!(stack.undo(&mut playlist));
 
     assert_eq!(titles(&playlist), ["track0", "track1", "track2", "track3"]);
     assert_eq!(playlist.visible(), &[0, 1, 2, 3]);
+}
+
+#[test]
+fn undo_of_a_move_under_a_filter_restores_the_true_order() {
+    let mut playlist = named(&["keep0", "hidden1", "keep2", "hidden3"]);
+    // Под фильтром видны только треки с «keep» в названии.
+    playlist.set_filter(Some("keep"));
+    assert_eq!(playlist.visible(), &[0, 2]);
+
+    let mut stack = UndoStack::new();
+    stack.move_row(&mut playlist, VisibleRow(0), VisibleRow(1));
+    assert_eq!(titles(&playlist), ["hidden1", "keep2", "keep0", "hidden3"]);
+
+    assert!(stack.undo(&mut playlist));
+
+    // Истинный порядок списка вернулся: скрытые строки не поменялись
+    // местами.
+    playlist.set_filter(None);
+    assert_eq!(titles(&playlist), ["keep0", "hidden1", "keep2", "hidden3"]);
+}
+
+#[test]
+fn undo_of_a_move_of_a_hidden_track_is_not_lost() {
+    let mut playlist = playlist(4);
+    let third = playlist.items()[2].id;
+
+    let mut stack = UndoStack::new();
+    stack.remove_tracks(&mut playlist, &[third]);
+    stack.move_row(&mut playlist, VisibleRow(0), VisibleRow(2));
+    assert_eq!(titles(&playlist), ["track1", "track3", "track0"]);
+
+    // Фильтр прячет перенесённый трек: отмена всё равно должна вернуть его
+    // на место, а не молча ничего не сделать.
+    playlist.set_filter(Some("track3"));
+    assert!(stack.undo(&mut playlist));
+    playlist.set_filter(None);
+    assert_eq!(titles(&playlist), ["track0", "track1", "track3"]);
+
+    // Стек продвинулся: следующая отмена отменяет следующую операцию.
+    assert!(stack.undo(&mut playlist));
+    assert_eq!(titles(&playlist), ["track0", "track1", "track2", "track3"]);
+    assert!(stack.is_empty());
 }
 
 #[test]
@@ -126,20 +178,49 @@ fn undo_returns_the_cleared_playlist() {
 }
 
 #[test]
-fn the_stack_holds_fifty_operations() {
-    let playlist = playlist(2);
-    let mut stack = UndoStack::new();
+fn undo_returns_the_current_track_and_the_selection() {
+    let mut playlist = playlist(4);
+    let second = playlist.items()[1].id;
+    let third = playlist.items()[2].id;
+    playlist.set_current(third);
+    playlist.set_current(second);
+    playlist.select(second);
 
-    for _ in 0..(UNDO_LIMIT + 10) {
-        stack.push(PlaylistOp::Clear {
-            tracks: playlist.items().to_vec(),
-        });
+    let mut stack = UndoStack::new();
+    stack.remove_tracks(&mut playlist, &[second]);
+    // Модель обнуляет играющий трек и чистит выделение с историей.
+    assert!(playlist.current().is_none());
+    assert_eq!(playlist.selection(), &Selection::None);
+
+    assert!(stack.undo(&mut playlist));
+
+    // Играющий трек и выделение вернулись.
+    assert_eq!(playlist.current().map(|track| track.id), Some(second));
+    assert_eq!(playlist.selection(), &Selection::One(second));
+}
+
+#[test]
+fn the_stack_forgets_the_oldest_operation() {
+    let mut playlist = playlist(UNDO_LIMIT + 1);
+    let mut stack = UndoStack::new();
+    let state = PlaybackState::capture(&playlist);
+
+    // Каждая операция — вставка своей записи: по отмене видно, какая именно
+    // операция отменена.
+    for track in playlist.items().to_vec() {
+        stack.push(PlaylistOp::insert(track, state.clone()));
+    }
+    assert_eq!(stack.len(), UNDO_LIMIT);
+
+    for _ in 0..UNDO_LIMIT {
+        assert!(stack.undo(&mut playlist));
     }
 
-    // Стек не растёт без границ: при переполнении вытесняется самая старая
-    // операция.
-    assert_eq!(stack.len(), UNDO_LIMIT);
-    assert_eq!(UNDO_LIMIT, 50);
+    // Вытеснилась самая старая операция: её запись осталась в списке. Если бы
+    // вытеснялась самая новая, в списке осталась бы последняя запись.
+    assert_eq!(playlist.len(), 1);
+    assert_eq!(playlist.items()[0].title, "track0");
+    assert!(!stack.undo(&mut playlist));
 }
 
 #[test]
@@ -179,7 +260,7 @@ fn identifiers_are_not_reused_after_undoing_an_insert() {
 
     let mut stack = UndoStack::new();
     let removed = stack.remove_tracks(&mut playlist, &[second]);
-    assert!(stack.insert_track(&mut playlist, 0, removed[0].clone()));
+    assert!(stack.insert_track(&mut playlist, ItemIndex(0), removed[0].clone()));
     assert!(stack.undo(&mut playlist));
 
     // Счётчик плейлиста не уменьшается: следующий трек получает следующий по
@@ -193,9 +274,10 @@ fn a_pushed_operation_is_applied_to_the_playlist() {
     let mut playlist = playlist(2);
     let second = playlist.items()[1].id;
     let track = playlist.track(second).expect("трек есть в списке").clone();
+    let state = PlaybackState::capture(&playlist);
 
     let mut stack = UndoStack::new();
-    stack.push(PlaylistOp::Insert { track });
+    stack.push(PlaylistOp::insert(track, state));
 
     assert!(stack.undo(&mut playlist));
 
@@ -215,7 +297,7 @@ fn a_new_track_can_be_built_outside_the_crate() {
     // Запись с новым идентификатором вставляется в список.
     let mut playlist = Playlist::new();
     let mut stack = UndoStack::new();
-    assert!(stack.insert_track(&mut playlist, 0, track));
+    assert!(stack.insert_track(&mut playlist, ItemIndex(0), track));
     assert_eq!(playlist.len(), 1);
     assert_eq!(playlist.items()[0].title, "one");
 }
