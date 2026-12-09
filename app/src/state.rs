@@ -6,8 +6,11 @@
 //! колбэки вьюпортов egui требуют `Send + Sync`.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use eframe::egui::{Pos2, Vec2};
+use gladplayer_audio::Transport;
+use gladplayer_library::{PlaybackPolicy, TrackQueue};
 use gladplayer_store::Config;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
@@ -16,6 +19,9 @@ use crate::layout::WindowGeometry;
 
 /// Общее состояние трёх окон.
 pub type SharedState = Arc<Mutex<AppState>>;
+
+/// Громкость по умолчанию — как в макете (`docs/02-ui-spec.md`, P-15).
+pub const DEFAULT_VOLUME: f32 = 0.68;
 
 /// Прямоугольник окна: позиция и размер.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +51,45 @@ pub struct AppState {
     pub playlist_restore: Option<WindowBox>,
     /// Признак несохранённой геометрии.
     pub dirty: bool,
+    /// Состояние транспорта: что делает движок сейчас.
+    pub transport: Transport,
+    /// Текущая позиция воспроизведения.
+    pub position: Duration,
+    /// Длительность текущего трека, если известна.
+    pub duration: Option<Duration>,
+    /// Громкость 0.0..=1.0.
+    pub volume: f32,
+    /// Флаг mute: громкость сохраняется, выход умножается на ноль
+    /// (`docs/04-audio.md`, §6). Команда mute появится вместе с медиа-клавишами
+    /// (M5-2), пока флаг всегда снят.
+    pub muted: bool,
+    /// Счётчик прерываний (underrun) с начала воспроизведения.
+    pub underruns: u64,
+    /// Ошибка: уже переведённая строка для интерфейса.
+    pub error: Option<String>,
+    /// Кодек текущего трека — для бейджа в интерфейсе.
+    pub codec: Option<String>,
+    /// Подзаголовок окна проигрывателя: счётчик прерываний.
+    pub subtitle: Option<String>,
+    /// Очередь воспроизведения.
+    pub queue: TrackQueue,
+    /// Индекс текущего трека в очереди.
+    pub queue_index: usize,
+    /// Правила воспроизведения: повтор и шффл.
+    pub policy: PlaybackPolicy,
+    /// Цель перемотки: до отчёта движка показывается она, а не устаревшие
+    /// события, случившиеся до перемотки.
+    pub seek_target: Option<Duration>,
+    /// Сменился трек: движок начинает отсчёт заново, и первый отчёт о
+    /// позиции будет меньше прежнего.
+    pub track_switched: bool,
+    /// Позиция до смены трека: первый отчёт движка после перехода
+    /// сравнивается с ней — отчёт прежнего трека (больший) не должен
+    /// сдвинуть позицию нового.
+    pub previous_position: Duration,
+    /// Трек только что доигран: движок остановился на границе треков и
+    /// следующий трек нужно загрузить явно.
+    pub ended: bool,
 }
 
 impl Default for AppState {
@@ -58,6 +103,22 @@ impl Default for AppState {
             geometry: WindowGeometry::default(),
             playlist_restore: None,
             dirty: false,
+            transport: Transport::Stopped,
+            position: Duration::ZERO,
+            duration: None,
+            volume: DEFAULT_VOLUME,
+            muted: false,
+            underruns: 0,
+            error: None,
+            codec: None,
+            subtitle: None,
+            queue: TrackQueue::new(),
+            queue_index: 0,
+            policy: PlaybackPolicy::default(),
+            seek_target: None,
+            track_switched: false,
+            previous_position: Duration::ZERO,
+            ended: false,
         }
     }
 }
