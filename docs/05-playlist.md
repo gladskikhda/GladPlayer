@@ -7,13 +7,13 @@ pub struct TrackId(u64);                 // монотонный счётчик,
 
 pub struct Track {
     pub id: TrackId,
-    pub source: TrackSource,
+    pub path: PathBuf,                   // путь к файлу; источник звука собирается из него
     pub title: String,                   // из тега, иначе — имя файла без расширения
     pub artist: Option<String>,
     pub album: Option<String>,
     pub duration: Option<Duration>,      // None, пока не прочитан
-    pub codec: Option<CodecInfo>,
     pub state: TrackState,
+    search: String,                      // нормализованный слепок поиска, §5
 }
 
 pub enum TrackState { Unknown, Ok, Missing, Unsupported }
@@ -24,8 +24,15 @@ pub struct Playlist {
     visible: Vec<u32>,                   // индексы после фильтрации, пересчитывается при изменении
     selection: Selection,                // всегда по TrackId, не по индексам
     current: Option<TrackId>,
+    order: Vec<u32>,                     // порядок воспроизведения, §6
+    history: Vec<TrackId>,               // история переходов назад, §6
 }
 ```
+
+Кодек в модели не хранится: его сообщает движок событием загрузки трека, и
+интерфейс берёт его оттуда. Модель живёт в крейте `library` и не зависит от
+движка — путь к файлу хранится в ней, а источник звука собирается из пути
+при загрузке трека.
 
 Почему `TrackId`, а не индекс: фильтрация и перестановка ломают индексы; выделение и играющий
 трек не должны «съезжать» при вводе в поиск.
