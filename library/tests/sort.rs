@@ -193,12 +193,12 @@ fn equal_tracks_keep_the_path_order() {
         ["/music/a.mp3", "/music/b.mp3", "/music/c.mp3"]
     );
 
-    // Направление меняет только сравнение по колонке: равные по названию
-    // треки идут по пути так же.
+    // Обратный порядок — полное обращение: равные по названию треки идут по
+    // пути в обратном порядке.
     playlist.sort(SortKey::Title, SortDir::Desc);
     assert_eq!(
         paths(&playlist),
-        ["/music/a.mp3", "/music/b.mp3", "/music/c.mp3"]
+        ["/music/c.mp3", "/music/b.mp3", "/music/a.mp3"]
     );
 }
 

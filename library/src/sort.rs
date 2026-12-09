@@ -174,21 +174,24 @@ impl Row {
 
     /// Сравнить две строки: сначала по ключу, потом по пути.
     ///
-    /// Направление меняет только сравнение по ключу: равные по колонке треки
-    /// идут по пути в одном и том же порядке — иначе порядок зависел бы от
-    /// направления, а не от колонки.
+    /// Направление обращает сравнение целиком, включая разбивку по пути:
+    /// «обратный порядок» — это полное обращение порядка, а не только смены
+    /// знака у сравнения по колонке (`docs/05-playlist.md` §9). Иначе треки с
+    /// одинаковым названием шли бы по пути одинаково в обоих направлениях, и
+    /// переворот списка был бы неполным.
     fn compare(&self, other: &Self, dir: SortDir) -> Ordering {
         let by_key = self.value.compare(&other.value);
-        let by_key = match dir {
-            SortDir::Asc => by_key,
-            SortDir::Desc => by_key.reverse(),
+        let ordering = if by_key == Ordering::Equal {
+            self.path
+                .cmp(&other.path)
+                .then(self.index.cmp(&other.index))
+        } else {
+            by_key
         };
-        if by_key != Ordering::Equal {
-            return by_key;
+        match dir {
+            SortDir::Asc => ordering,
+            SortDir::Desc => ordering.reverse(),
         }
-        self.path
-            .cmp(&other.path)
-            .then(self.index.cmp(&other.index))
     }
 }
 
