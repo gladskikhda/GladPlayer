@@ -4,6 +4,7 @@
 //! в крейте `app` (INV-5): рамка сообщает действие, `windows::outcome_for`
 //! превращает его в решение, `app` его выполняет.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
-use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
+use gladplayer_ui::widgets::playlist::{PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView};
 use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
 use crate::audio_client::{self, AudioClient};
@@ -107,11 +108,14 @@ fn draw_content(
                 query: "",
                 counter: &data.counter,
                 rows: &data.rows,
-                empty: data.rows.is_empty(),
+                empty: data.scroll.total_rows == 0,
                 density: state.density,
                 footer_time: &data.footer_time,
+                scroll: data.scroll,
             };
-            playlist::draw(ui, palette, &view);
+            // Виджет сообщает о действии, политику решает приложение (INV-5).
+            let action = playlist::draw(ui, palette, &view);
+            apply_playlist_action(state, action, &data);
         }
     }
 }
@@ -122,12 +126,18 @@ struct PlaylistData {
     counter: String,
     /// Таймкод подвала: позиция и длительность играющего трека.
     footer_time: String,
-    /// Строки списка.
+    /// Строки списка: только видимые (INV-10).
     rows: Vec<PlaylistRow>,
+    /// Прокрутка: смещение и границы содержимого.
+    scroll: PlaylistScroll,
+    /// Полная высота содержимого, px.
+    content_height: f32,
+    /// Высота области списка, px.
+    list_height: f32,
 }
 
 /// Собрать данные окна плейлиста из состояния.
-fn playlist_data(state: &AppState, ui: &egui::Ui) -> PlaylistData {
+fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
     let total: Duration = state
         .playlist
         .items()
@@ -149,30 +159,52 @@ fn playlist_data(state: &AppState, ui: &egui::Ui) -> PlaylistData {
             .map(format_time)
             .unwrap_or_else(|| i18n::t("window.player.placeholder_dash"))
     );
+
+    // Прокрутка: смещение живёт в состоянии (INV-5), а диапазон строк считает
+    // чистая функция `visible_range` (INV-10).
+    let row_height = theme::size::list_row_height(state.density);
+    let list_height = playlist_rows::list_height(ui.max_rect().height());
+    let total_rows = state.playlist.visible().len();
+    let content_height = total_rows as f32 * row_height;
+    // Смещение держим в границах содержимого: список мог сократиться (фильтр,
+    // удаление), а окно — изменить размер.
+    state.clamp_playlist_scroll(content_height, list_height);
+    let range =
+        playlist_rows::visible_range(total_rows, row_height, list_height, state.playlist_scroll);
+    let rows = build_rows(state, &range);
     PlaylistData {
         counter,
         footer_time,
-        rows: build_rows(state, ui),
+        rows,
+        scroll: PlaylistScroll {
+            offset: state.playlist_scroll,
+            total_rows,
+            first_row: range.start,
+        },
+        content_height,
+        list_height,
     }
 }
 
-/// Строки окна плейлиста: только те, что влезут в окно.
+/// Строки окна плейлиста: только видимые.
 ///
-/// Цикл «по всем трекам» в отрисовке запрещён (INV-10). Прокрутки ещё нет
-/// (задача 12): виджет рисует первые строки списка — столько и собираем.
-fn build_rows(state: &AppState, ui: &egui::Ui) -> Vec<PlaylistRow> {
-    let limit = visible_row_count(state, ui);
+/// Срез берётся по диапазону `visible_range`: цикл «по всем трекам» в
+/// отрисовке запрещён (INV-10), поэтому в кадр попадают только строки
+/// области списка плюс запас.
+fn build_rows(state: &AppState, range: &Range<usize>) -> Vec<PlaylistRow> {
     let current = state.playlist.current().map(|track| track.id);
+    let first = range.start;
     state
         .playlist
         .visible()
+        .get(range.clone())
+        .unwrap_or_default()
         .iter()
-        .take(limit)
         .enumerate()
         .filter_map(|(row, index)| {
             let track = state.playlist.items().get(*index as usize)?;
             Some(PlaylistRow {
-                number: row as u32 + 1,
+                number: first as u32 + row as u32 + 1,
                 title: track.title.clone(),
                 duration: row_duration(track),
                 playing: Some(track.id) == current,
@@ -182,14 +214,14 @@ fn build_rows(state: &AppState, ui: &egui::Ui) -> Vec<PlaylistRow> {
         .collect()
 }
 
-/// Сколько строк влезет в окно: столько же рисует виджет (INV-10).
-fn visible_row_count(state: &AppState, ui: &egui::Ui) -> usize {
-    let height = ui.max_rect().height();
-    // Высота области списка — как в виджете (`ui::widgets::playlist_rows`).
-    let list_height = height - playlist::FOOTER_DIVIDER_OFFSET - playlist::ROWS_TOP;
-    let row_height = theme::size::list_row_height(state.density);
-    let visible = (list_height / row_height).ceil().max(0.0) as usize;
-    visible.saturating_add(playlist_rows::ROW_OVERSCAN)
+/// Применить действие плейлиста: политику решает крейт `app` (INV-5).
+///
+/// В задаче 12 виджет сообщает только о прокрутке: остальные действия
+/// появятся в задачах 13–15.
+fn apply_playlist_action(state: &mut AppState, action: PlaylistAction, data: &PlaylistData) {
+    if let PlaylistAction::Scrolled { delta } = action {
+        state.scroll_playlist(delta, data.content_height, data.list_height);
+    }
 }
 
 /// Длительность строки: пока тег не прочитан — прочерк, недоступный файл —

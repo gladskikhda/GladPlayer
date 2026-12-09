@@ -21,7 +21,7 @@ use gladplayer_ui::theme::{self, Theme, ThemeMode};
 use gladplayer_ui::widgets::eq::EqView;
 use gladplayer_ui::widgets::frame::{self, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
-use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
+use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistScroll, PlaylistView};
 use gladplayer_ui::widgets::{eq, player, playlist};
 
 /// Шрифты снимка: вендоренный DejaVu.
@@ -155,6 +155,11 @@ fn playlist_view(empty: bool) -> PlaylistView<'static> {
         empty,
         density: Density::Dense,
         footer_time: "1:42 / 4:07",
+        scroll: PlaylistScroll {
+            offset: 0.0,
+            total_rows: ROWS.len(),
+            first_row: 0,
+        },
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Значения — из эталонного макета `design/make_mockup.py`. Данные окна
 //! проигрывателя и плейлиста уже берутся из `AppState` (INV-5); демо-строки
-//! списка остаются до задачи 12 — там появится виртуализация.
+//! списка остались для золотых снимков, а прокрутка в них не нужна.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use gladplayer_ui::Density;
 use gladplayer_ui::i18n;
 use gladplayer_ui::widgets::eq::{BAND_COUNT, EqView};
 use gladplayer_ui::widgets::player::{PlayerView, SPECTRUM_BARS};
-use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
+use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistScroll, PlaylistView};
 
 /// Значения полос эквалайзера: децибелы из макета, делённые на диапазон
 /// ±20 дБ (`docs/02-ui-spec.md`, §3: значение полосы — −1.0..=1.0).
@@ -62,6 +62,12 @@ pub fn playlist(counter: &str) -> PlaylistView<'_> {
         // (`design/make_mockup.py`, `cy = ry + i*24 + 12`).
         density: Density::Dense,
         footer_time: "1:42 / 4:07",
+        // Демо-список не прокручивается: смещение нулевое, строки — все.
+        scroll: PlaylistScroll {
+            offset: 0.0,
+            total_rows: ROWS.len(),
+            first_row: 0,
+        },
     }
 }
 

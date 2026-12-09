@@ -4,10 +4,14 @@
 //! обязан ограничиться диапазоном `visible_range` и обрезать лишнее по
 //! клип-ректу области списка. Харнесс — `build` (замыкание на `egui::Context`),
 //! как в `ui/tests/player_geometry.rs`.
+//!
+//! Вторая группа проверок — прокрутка: диапазон строк едет за смещением, а
+//! ползунок скроллбара (L-10) стоит у правого края окна.
 
 use egui_kittest::Harness;
 use gladplayer_ui::widgets::playlist_rows::{
-    self, FOOTER_RESERVE, PlaylistRow, ROW_MARKER_RADIUS, ROW_OVERSCAN, ROWS_TOP, visible_range,
+    self, FOOTER_RESERVE, PlaylistRow, PlaylistScroll, ROW_MARKER_RADIUS, ROW_OVERSCAN, ROWS_TOP,
+    SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
 };
 use gladplayer_ui::{Density, i18n, theme};
 
@@ -39,8 +43,33 @@ fn rows(count: usize) -> Vec<PlaylistRow> {
         .collect()
 }
 
+/// Прокрутка: смещение, число строк в содержимом и индекс первой строки среза.
+fn scroll(offset: f32, total_rows: usize, first_row: usize) -> PlaylistScroll {
+    PlaylistScroll {
+        offset,
+        total_rows,
+        first_row,
+    }
+}
+
+/// Видимый срез списка: строки диапазона `range`.
+///
+/// Виджет рисует ровно то, что ему передали: срез готовит приложение, а
+/// виджет ограничивает его диапазоном `visible_range` (INV-10).
+fn visible_slice(count: usize, range: std::ops::Range<usize>) -> Vec<PlaylistRow> {
+    rows(count)
+        .into_iter()
+        .skip(range.start)
+        .take(range.len())
+        .collect()
+}
+
 /// Нарисовать строки в окне плейлиста: нарисованные фигуры.
-fn draw_list(rows: Vec<PlaylistRow>, empty: bool) -> Vec<egui::epaint::ClippedShape> {
+fn draw_list(
+    rows: Vec<PlaylistRow>,
+    empty: bool,
+    scroll: PlaylistScroll,
+) -> Vec<egui::epaint::ClippedShape> {
     let mut harness = Harness::builder()
         .with_size(WINDOW.size())
         .build(move |ctx| {
@@ -57,6 +86,7 @@ fn draw_list(rows: Vec<PlaylistRow>, empty: bool) -> Vec<egui::epaint::ClippedSh
                         egui::Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H),
                         window.width(),
                         window.height(),
+                        scroll,
                     );
                 });
         });
@@ -88,6 +118,17 @@ fn numbers(texts: &[(String, egui::Pos2, egui::Vec2)]) -> Vec<&str> {
         .collect()
 }
 
+/// Прямоугольники со сплошной заливкой: рамка и её размеры.
+fn filled_rects(shapes: &[egui::epaint::ClippedShape], color: egui::Color32) -> Vec<egui::Rect> {
+    shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Координата совпадает с ожидаемой (с допуском `EPS`).
 fn near(actual: f32, expected: f32, what: &str) {
     assert!(
@@ -99,21 +140,58 @@ fn near(actual: f32, expected: f32, what: &str) {
 /// Диапазон `visible_range`: пустой список, короткий список, нулевые размеры.
 #[test]
 fn visible_range_covers_expected_cases() {
-    assert_eq!(visible_range(0, ROW_H, LIST_H), 0..0, "пустой список");
-    assert_eq!(visible_range(3, ROW_H, LIST_H), 0..3, "короткий список");
-    assert_eq!(visible_range(BIG, 0.0, LIST_H), 0..0, "нулевая высота");
-    assert_eq!(visible_range(BIG, ROW_H, 0.0), 0..0, "нулевая область");
+    assert_eq!(visible_range(0, ROW_H, LIST_H, 0.0), 0..0, "пустой список");
+    assert_eq!(
+        visible_range(3, ROW_H, LIST_H, 0.0),
+        0..3,
+        "короткий список"
+    );
+    assert_eq!(visible_range(BIG, 0.0, LIST_H, 0.0), 0..0, "нулевая высота");
+    assert_eq!(visible_range(BIG, ROW_H, 0.0, 0.0), 0..0, "нулевая область");
 }
 
 /// Большой список: диапазон — видимые строки плюс запас, но не весь список.
 #[test]
 fn visible_range_covers_visible_rows_and_overscan() {
     let visible = (LIST_H / ROW_H).ceil() as usize;
-    let range = visible_range(BIG, ROW_H, LIST_H);
+    let range = visible_range(BIG, ROW_H, LIST_H, 0.0);
     let count = range.end - range.start;
     assert_eq!(range.start, 0, "диапазон начинается с первой строки");
     assert_eq!(count, visible + ROW_OVERSCAN, "видимые + запас");
     assert!(range.end < BIG, "диапазон не покрывает весь список");
+}
+
+/// Прокрутка: диапазон едет за смещением, размер остаётся прежним.
+#[test]
+fn visible_range_follows_the_scroll() {
+    let visible = (LIST_H / ROW_H).ceil() as usize;
+    let offset = 1234.0;
+    let range = visible_range(BIG, ROW_H, LIST_H, offset);
+
+    assert_eq!(
+        range.start,
+        (offset / ROW_H).floor() as usize,
+        "первая строка — по смещению"
+    );
+    assert_eq!(
+        range.end - range.start,
+        visible + ROW_OVERSCAN,
+        "видимые + запас"
+    );
+    assert!(range.end <= BIG, "диапазон не выходит за список");
+}
+
+/// Смещение за пределами содержимого: диапазон остаётся в пределах списка и
+/// не показывает строк за краем.
+#[test]
+fn visible_range_never_leaves_the_list() {
+    let beyond = visible_range(BIG, ROW_H, LIST_H, 1_000_000.0);
+
+    assert!(beyond.end <= BIG, "диапазон за списком: {beyond:?}");
+    assert!(beyond.is_empty(), "за краем содержимого строк нет");
+
+    let negative = visible_range(BIG, ROW_H, LIST_H, -500.0);
+    assert_eq!(negative.start, 0, "смещение вверх не уходит в минус");
 }
 
 /// INV-10: при 10 000 строк нарисованы только видимые плюс запас.
@@ -124,11 +202,15 @@ fn visible_range_covers_visible_rows_and_overscan() {
 /// `y 88…256`.
 #[test]
 fn draws_only_visible_rows() {
-    let shapes = draw_list(rows(BIG), false);
+    let range = visible_range(BIG, ROW_H, LIST_H, 0.0);
+    let count = range.end - range.start;
+    let shapes = draw_list(
+        visible_slice(BIG, range.clone()),
+        false,
+        scroll(0.0, BIG, range.start),
+    );
     let texts = texts(&shapes);
     let numbers = numbers(&texts);
-    let range = visible_range(BIG, ROW_H, LIST_H);
-    let count = range.end - range.start;
 
     assert!(numbers.len() <= count, "нарисовано {} строк", numbers.len());
     assert!(numbers.len() >= count - ROW_OVERSCAN, "мало строк");
@@ -158,10 +240,117 @@ fn draws_only_visible_rows() {
     );
 }
 
+/// Прокрученный список: первая нарисованная строка — та, что под смещением,
+/// и стоит она выше прежней (содержимое уехало вверх).
+#[test]
+fn scrolled_list_starts_from_the_scrolled_row() {
+    let offset = 5.0 * ROW_H + 6.0;
+    let range = visible_range(BIG, ROW_H, LIST_H, offset);
+    let first_row = range.start;
+    let visible = (LIST_H / ROW_H).ceil() as usize;
+    let expected = format!("{:02}", first_row as u32 + 1);
+    let shapes = draw_list(
+        visible_slice(BIG, range.clone()),
+        false,
+        scroll(offset, BIG, first_row),
+    );
+    let texts = texts(&shapes);
+    let numbers = numbers(&texts);
+
+    assert_eq!(
+        numbers.first().copied(),
+        Some(expected.as_str()),
+        "первая строка — по смещению"
+    );
+    assert_eq!(numbers.len(), visible + ROW_OVERSCAN, "столько же строк");
+
+    let (_, pos, size) = texts
+        .iter()
+        .find(|(text, _, _)| text == "06")
+        .expect("номер шестой строки не найден");
+    let y = pos.y + size.y / 2.0;
+    let want = ROWS_TOP + first_row as f32 * ROW_H - offset + ROW_H / 2.0;
+    near(y, want, "центр первой видимой строки");
+}
+
+/// Ползунок скроллбара (L-10): ширина 3, минимальная длина 24, у правого
+/// края окна; положение — по смещению.
+#[test]
+fn scrollbar_thumb_matches_spec() {
+    let list = egui::Rect::from_min_max(
+        egui::Pos2::new(0.0, ROWS_TOP),
+        egui::Pos2::new(WINDOW.max.x, ROWS_TOP + LIST_H),
+    );
+    let content = BIG as f32 * ROW_H;
+
+    let thumb = playlist_rows::scrollbar_thumb(list, content, 0.0).expect("ползунок есть");
+    assert_eq!(thumb.width(), SCROLLBAR_WIDTH, "ширина ползунка");
+    assert!(
+        thumb.height() >= SCROLLBAR_MIN_LENGTH,
+        "минимальная длина ползунка: {}",
+        thumb.height()
+    );
+    near(
+        thumb.top(),
+        list.top(),
+        "ползунок вверху при нулевом смещении",
+    );
+    assert!(thumb.right() <= list.right(), "ползунок у правого края");
+
+    let middle = playlist_rows::scrollbar_thumb(list, content, (content - LIST_H) / 2.0)
+        .expect("ползунок есть");
+    assert!(
+        middle.top() > thumb.top() && middle.bottom() < list.bottom(),
+        "ползунок по середине содержимого"
+    );
+
+    let end =
+        playlist_rows::scrollbar_thumb(list, content, content - LIST_H).expect("ползунок есть");
+    near(end.bottom(), list.bottom(), "ползунок внизу у конца списка");
+}
+
+/// Содержимое помещается в область: ползунка нет — прокручивать нечего.
+#[test]
+fn scrollbar_is_hidden_when_the_list_fits() {
+    let list = egui::Rect::from_min_max(
+        egui::Pos2::new(0.0, ROWS_TOP),
+        egui::Pos2::new(WINDOW.max.x, ROWS_TOP + LIST_H),
+    );
+
+    assert!(
+        playlist_rows::scrollbar_thumb(list, LIST_H - 1.0, 0.0).is_none(),
+        "ползунок не нужен"
+    );
+}
+
+/// В кадре ползунок нарисован у правого края окна — шириной 3.
+#[test]
+fn scrollbar_is_drawn_at_the_right_edge() {
+    let range = visible_range(BIG, ROW_H, LIST_H, 0.0);
+    let shapes = draw_list(
+        visible_slice(BIG, range.clone()),
+        false,
+        scroll(0.0, BIG, range.start),
+    );
+    let border = theme::to_color32(theme::DARK.border);
+    let rects = filled_rects(&shapes, border);
+
+    let thumb = rects
+        .iter()
+        .find(|rect| (rect.width() - SCROLLBAR_WIDTH).abs() < EPS)
+        .expect("ползунок не найден");
+    assert!(
+        thumb.right() > WINDOW.max.x - SCROLLBAR_WIDTH * 2.0,
+        "ползунок у правого края: {:?}",
+        thumb.right()
+    );
+    assert!(thumb.height() >= SCROLLBAR_MIN_LENGTH, "длина ползунка");
+}
+
 /// Пустое состояние: две подписи по центру области списка (§4.2).
 #[test]
 fn empty_state_is_centered() {
-    let shapes = draw_list(Vec::new(), true);
+    let shapes = draw_list(Vec::new(), true, scroll(0.0, 0, 0));
     let texts = texts(&shapes);
     let empty = i18n::t("window.playlist.empty");
     let hint = i18n::t("window.playlist.empty_hint");

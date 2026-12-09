@@ -129,6 +129,11 @@ pub struct AppState {
     /// Трек только что доигран: движок остановился на границе треков и
     /// следующий трек нужно загрузить явно.
     pub ended: bool,
+    /// Смещение прокрутки списка плейлиста, px.
+    ///
+    /// Прокрутка — часть состояния интерфейса (INV-5): виджет сообщает о
+    /// ней действием, а решение принимает приложение.
+    pub playlist_scroll: f32,
 }
 
 impl Default for AppState {
@@ -158,6 +163,7 @@ impl Default for AppState {
             track_switched: false,
             previous_position: Duration::ZERO,
             ended: false,
+            playlist_scroll: 0.0,
         }
     }
 }
@@ -265,6 +271,30 @@ impl AppState {
             // пересчёт один раз на пачку, а не на каждый трек.
             self.playlist.recompute_visible();
         }
+    }
+
+    /// Прокрутить список плейлиста на дельту колеса.
+    ///
+    /// Знак дельты egui: положительная `y` двигает содержимое вниз, поэтому
+    /// смещение уменьшается — как в `egui::ScrollArea`. Дельта не округляется:
+    /// смещение меняется плавно, без рывков.
+    ///
+    /// Смещение ограничено полной высотой содержимого
+    /// (`docs/05-playlist.md`, §4): прокрутить дальше последней строки
+    /// нельзя.
+    pub fn scroll_playlist(&mut self, delta: f32, content_height: f32, list_height: f32) {
+        self.playlist_scroll -= delta;
+        self.clamp_playlist_scroll(content_height, list_height);
+    }
+
+    /// Ограничить смещение прокрутки полной высотой содержимого.
+    ///
+    /// Нужно не только при прокрутке: список мог сократиться (фильтр,
+    /// удаление), а окно — изменить размер, и тогда прежнее смещение
+    /// окажется за пределами содержимого.
+    pub fn clamp_playlist_scroll(&mut self, content_height: f32, list_height: f32) {
+        let max = (content_height - list_height).max(0.0);
+        self.playlist_scroll = self.playlist_scroll.clamp(0.0, max);
     }
 }
 
@@ -407,5 +437,53 @@ mod tests {
 
         let track = state.playlist.track(id).expect("трек в списке");
         assert_eq!(track.duration, Some(Duration::from_secs(90)));
+    }
+
+    /// Колесо вниз: смещение растёт. Знак дельты egui: положительная `y`
+    /// двигает содержимое вниз, поэтому смещение уменьшается.
+    #[test]
+    fn scrolling_down_moves_the_offset_forward() {
+        let mut state = AppState::default();
+
+        state.scroll_playlist(-24.0, 1000.0, 200.0);
+
+        assert_eq!(state.playlist_scroll, 24.0, "смещение выросло");
+    }
+
+    /// Колесо вверх: смещение уменьшается и не уходит в минус.
+    #[test]
+    fn scrolling_up_stops_at_the_top() {
+        let mut state = AppState {
+            playlist_scroll: 10.0,
+            ..AppState::default()
+        };
+
+        state.scroll_playlist(24.0, 1000.0, 200.0);
+
+        assert_eq!(state.playlist_scroll, 0.0, "выше начала не прокрутить");
+    }
+
+    /// Смещение ограничено полной высотой содержимого: ниже последней строки
+    /// список не прокручивается (`docs/05-playlist.md`, §4).
+    #[test]
+    fn scrolling_stops_at_the_content_end() {
+        let mut state = AppState::default();
+
+        state.scroll_playlist(-1000.0, 1000.0, 200.0);
+
+        assert_eq!(state.playlist_scroll, 800.0, "смещение у полной высоты");
+    }
+
+    /// Список сократился — прежнее смещение больше не годится.
+    #[test]
+    fn a_shrunken_list_pulls_the_offset_back() {
+        let mut state = AppState {
+            playlist_scroll: 500.0,
+            ..AppState::default()
+        };
+
+        state.clamp_playlist_scroll(300.0, 200.0);
+
+        assert_eq!(state.playlist_scroll, 100.0, "смещение в границах списка");
     }
 }
