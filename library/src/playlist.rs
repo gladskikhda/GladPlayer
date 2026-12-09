@@ -7,8 +7,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::filter::{Filter, normalize};
+
 /// Разделитель полей слепка поиска: в запросе его встретить нельзя.
-const SEARCH_SEPARATOR: &str = "\0";
+///
+/// Разделитель виден внутри крейта: модуль `filter` отбрасывает его в
+/// запросе, иначе слово могло бы пересечь границу поля.
+pub(crate) const SEARCH_SEPARATOR: &str = "\0";
 
 /// Сколько переходов помнит история: как стек отмены (`docs/05-playlist.md`
 /// §8), она хранит последние переходы, а не все.
@@ -56,8 +61,9 @@ pub struct Track {
     pub state: TrackState,
     /// Нормализованный слепок поиска (D3).
     ///
-    /// Виден внутри крейта: модуль `filter` пересобирает его, когда приходят
-    /// теги, — иначе слепок разошёлся бы с названием трека.
+    /// Виден внутри крейта: слепок пересобирает [`Track::rebuild_search`],
+    /// когда приходят теги (задача 8), — иначе слепок разошёлся бы с
+    /// названием трека.
     pub(crate) search: String,
 }
 
@@ -81,9 +87,10 @@ impl Track {
 
     /// Пересобрать слепок поиска — после чтения тегов.
     ///
-    /// Нормализацию строк делает модуль `filter`: он появится в задаче 3,
-    /// и пересборка станет нормализованной. Сейчас слепок собирается
-    /// из сырых строк.
+    /// Слепок нормализован (D3): правило нормализации принадлежит модулю
+    /// `filter`, иначе нормализация каждого трека на каждом нажатии клавиши
+    /// стоила бы десятков миллисекунд. Слепок пересобирается один раз на
+    /// трек — когда пришли теги, — а не на каждый кадр.
     pub fn rebuild_search(&mut self) {
         self.search = build_search(
             &self.title,
@@ -96,8 +103,8 @@ impl Track {
 
 /// Собрать слепок поиска из полей трека.
 ///
-/// Поля соединяются разделителем `'\0'`: в запросе его быть не может,
-/// поэтому слово совпадает только внутри одного поля
+/// Поля нормализуются и соединяются разделителем `'\0'`: в запросе его быть
+/// не может, поэтому слово совпадает только внутри одного поля
 /// (`docs/05-playlist.md` §5).
 pub fn build_search(
     title: &str,
@@ -111,6 +118,7 @@ pub fn build_search(
         album.unwrap_or_default(),
         file_name,
     ]
+    .map(normalize)
     .join(SEARCH_SEPARATOR)
 }
 
@@ -164,6 +172,8 @@ pub struct Playlist {
     pub(crate) items: Vec<Track>,
     /// Индексы `items` после фильтрации.
     pub(crate) visible: Vec<u32>,
+    /// Активный поисковый запрос.
+    pub(crate) filter: Option<Filter>,
     /// Выделение.
     pub(crate) selection: Selection,
     /// Играющий трек.
@@ -355,12 +365,34 @@ impl Playlist {
         &self.visible
     }
 
+    /// Применить поисковый запрос и пересчитать видимый срез.
+    ///
+    /// Пустой запрос — фильтр выключен: срез снова совпадает со всем
+    /// списком (`docs/05-playlist.md` §5). Играющий трек сохраняется по
+    /// `TrackId`: фильтрация не «съезжает» на него и не прокручивает его в
+    /// видимую область — пользователь прокручивает сам
+    /// (`docs/05-playlist.md` §4).
+    pub fn set_filter(&mut self, query: Option<&str>) {
+        self.filter = query.and_then(Filter::new);
+        self.recompute_visible();
+    }
+
     /// Пересчитать видимый срез.
     ///
-    /// Фильтра пока нет — срез совпадает со всем списком. Фильтр и правило
-    /// отбора добавятся вместе с модулем `filter`.
+    /// Без фильтра срез совпадает со всем списком; с фильтром — только
+    /// совпавшие треки, в порядке списка.
     pub fn recompute_visible(&mut self) {
-        self.visible = (0..self.items.len() as u32).collect();
+        let visible = match &self.filter {
+            Some(filter) => self
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, track)| filter.matches(track))
+                .map(|(index, _)| index as u32)
+                .collect(),
+            None => (0..self.items.len() as u32).collect(),
+        };
+        self.visible = visible;
     }
 
     /// Трек по идентификатору.
@@ -682,8 +714,9 @@ mod tests {
 
         // Слепок собирается при создании трека: поля соединены разделителем,
         // которого не бывает в запросе. Полей четыре — название, исполнитель,
-        // альбом и имя файла, — значит разделителей три.
-        assert_eq!(track.search, "Sultans of Swing\0\0\0Sultans of Swing");
+        // альбом и имя файла, — значит разделителей три. Слепок нормализован
+        // (D3): регистр приведён к нижнему, диакритика снята.
+        assert_eq!(track.search, "sultans of swing\0\0\0sultans of swing");
 
         track.artist = Some("Ваймар".to_string());
         track.album = Some("Take It Easy".to_string());
@@ -691,7 +724,7 @@ mod tests {
 
         assert_eq!(
             track.search,
-            "Sultans of Swing\0Ваймар\0Take It Easy\0Sultans of Swing"
+            "sultans of swing\0ваимар\0take it easy\0sultans of swing"
         );
     }
 
@@ -772,5 +805,23 @@ mod tests {
         // Список переставлен: трек 0 теперь последний. Порядок воспроизведения
         // ведёт к тем же трекам, только индексы у них новые.
         assert_eq!(playlist.order, vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn the_filter_survives_a_change_of_the_list() {
+        let mut playlist = Playlist::new();
+        let first = playlist.push(std::path::Path::new("/music/sultans of swing.flac"));
+        playlist.push(std::path::Path::new("/music/other.mp3"));
+
+        playlist.set_filter(Some("sultans"));
+        assert_eq!(playlist.visible, vec![0]);
+
+        // Список изменился — срез пересчитан по активному фильтру: удалённый
+        // трек ушёл из среза, новый подходящий — вошёл.
+        playlist.remove(&[first]);
+        assert!(playlist.visible.is_empty());
+
+        playlist.push(std::path::Path::new("/music/sultans reprise.mp3"));
+        assert_eq!(playlist.visible, vec![1]);
     }
 }
