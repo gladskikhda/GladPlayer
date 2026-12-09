@@ -1253,7 +1253,7 @@ mod rt_profile {
     //! **Харнесс в измеряющем процессе — однопоточный:** при нескольких
     //! потоках `libtest` после запуска потока теста аллоцирует свои учётные
     //! записи, и эти аллокации приходятся на окно измерения. Подробнее — в
-    //! `measure_in_child`.
+    //! `measure_in_child` и `wait_for_quiescence`.
 
     use std::time::{Duration, Instant};
 
@@ -1281,6 +1281,48 @@ mod rt_profile {
 
     /// Окно измерения: сколько времени колбэк работает под профилем.
     const WINDOW: Duration = Duration::from_millis(200);
+
+    /// Шг ожидания тишины в аллокациях.
+    const QUIESCENCE_STEP: Duration = Duration::from_millis(10);
+
+    /// Сколько одинаковых проб подряд считается тишиной.
+    const QUIESCENCE_STABLE: u32 = 3;
+
+    /// Сколько шагов ждать тишины, пока не сдаться.
+    const QUIESCENCE_STEPS: u32 = 200;
+
+    /// Дождаться, пока процесс перестанет аллоцировать.
+    ///
+    /// `libtest` после старта потока теста аллоцирует свои учётные записи —
+    /// таблицу running-тестов (`HashMap`) и очередь таймаутов (`VecDeque`).
+    /// Эти аллокации идут в потоке харнесса параллельно тесту, и если окно
+    /// измерения открыть раньше, они попадают в него: профиль падает, хотя наш
+    /// код не аллоцирует (наблюдалось в CI на macOS и на Ubuntu: «перевод в i16
+    /// с дизерингом аллоцировал 2 блок(ов)»).
+    ///
+    /// Поэтому перед снимком счётчика ждём, пока число выделенных блоков
+    /// перестанет меняться: три одинаковые пробы подряд означают, что харнесс
+    /// закончил свои аллокации и окно измерения можно открывать.
+    ///
+    /// `dhat::HeapStats::get()` внутри подавляет учёт собственных аллокаций,
+    /// поэтому счётчик меняется только от чужого кода.
+    fn wait_for_quiescence() {
+        let mut previous = dhat::HeapStats::get().total_blocks;
+        let mut stable = 0u32;
+        for _ in 0..QUIESCENCE_STEPS {
+            std::thread::sleep(QUIESCENCE_STEP);
+            let current = dhat::HeapStats::get().total_blocks;
+            if current == previous {
+                stable += 1;
+                if stable >= QUIESCENCE_STABLE {
+                    return;
+                }
+            } else {
+                stable = 0;
+                previous = current;
+            }
+        }
+    }
 
     /// Измерить в отдельном процессе: запустить тот же тест с переменной
     /// окружения и дождаться его результата.
@@ -1424,6 +1466,10 @@ mod rt_profile {
             "колбэк не отработал ни разу",
         );
 
+        // Тишина в аллокациях: харнесс должен закончить свои учётные записи
+        // до открытия окна измерения.
+        wait_for_quiescence();
+
         let before = dhat::HeapStats::get().total_blocks;
         let deadline = Instant::now() + WINDOW;
         while Instant::now() < deadline {
@@ -1457,6 +1503,10 @@ mod rt_profile {
 
         // Прогрев: состояние дизеринга готово до окна измерения.
         dither.convert(&input, &mut output);
+
+        // Тишина в аллокациях: харнесс должен закончить свои учётные записи
+        // до открытия окна измерения.
+        wait_for_quiescence();
 
         let before = dhat::HeapStats::get().total_blocks;
         for _ in 0..64 {
