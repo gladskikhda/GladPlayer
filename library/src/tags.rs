@@ -7,6 +7,10 @@
 //! Пока тег не прочитан, у трека `duration = None`, а состояние файла —
 //! `Unknown`. Ошибка чтения переводит трек в `Missing` (файл недоступен)
 //! или `Unsupported` (формат не поддерживается) — спека §5.2.
+//!
+//! Сам пул живёт в [`crate::pool`]: rayon на два потока и канал пачек.
+//! Приложение разбирает пачки через `try_iter` в цикле кадра: UI-поток не
+//! ждёт диск и не декодирует (INV-4, решение D4 спеки).
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -14,6 +18,8 @@ use std::time::Duration;
 
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::tag::{Accessor, Tag};
+
+use crate::playlist::TrackId;
 
 /// Что удалось прочитать из файла.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,4 +142,16 @@ fn map_error(path: &Path, error: lofty::error::LoftyError) -> TagError {
         }
         _ => TagError::Unsupported(format!("{}: {text}", path.display())),
     }
+}
+
+/// Пачка результатов чтения тегов.
+///
+/// Пачка едет в канале библиотеки как [`crate::pool::LibraryEvent::Tags`]:
+/// аудио-движок о библиотеке не знает (`docs/03-architecture.md` §2, решение
+/// D4 спеки). Ошибка одного файла едет в пачке рядом с успешными записями —
+/// остальные треки не теряются.
+#[derive(Clone, Debug)]
+pub struct TagBatch {
+    /// Результаты чтения тегов: трек и то, что прочитано (или ошибка).
+    pub items: Vec<(TrackId, Result<TagInfo, TagError>)>,
 }
