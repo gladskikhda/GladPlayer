@@ -11,7 +11,7 @@ use gladplayer_ui::Density;
 use gladplayer_ui::i18n;
 use gladplayer_ui::widgets::eq::{BAND_COUNT, EqView};
 use gladplayer_ui::widgets::player::{PlayerView, SPECTRUM_BARS};
-use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistScroll, PlaylistView};
+use gladplayer_ui::widgets::playlist::{EmptyState, PlaylistRow, PlaylistScroll, PlaylistView};
 
 /// Значения полос эквалайзера: децибелы из макета, делённые на диапазон
 /// ±20 дБ (`docs/02-ui-spec.md`, §3: значение полосы — −1.0..=1.0).
@@ -57,7 +57,7 @@ pub fn playlist(counter: &str) -> PlaylistView<'_> {
         query: "",
         counter,
         rows: ROWS.as_slice(),
-        empty: false,
+        empty: EmptyState::None,
         // Плотность `Dense`: в макете строки идут через 24 px
         // (`design/make_mockup.py`, `cy = ry + i*24 + 12`).
         density: Density::Dense,

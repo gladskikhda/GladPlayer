@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
+    self, EmptyState, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
 };
 
 /// Окно плейлиста в харнессе.
@@ -68,7 +68,7 @@ fn action_on_wheel(pointer: egui::Pos2) -> PlaylistAction {
                     query: "",
                     counter: "3 трека · 9:00",
                     rows: &rows,
-                    empty: false,
+                    empty: EmptyState::None,
                     density: Density::Cozy,
                     footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {

@@ -24,8 +24,8 @@ use crate::widgets::text::draw_tracked;
 use crate::{Density, i18n};
 
 pub use crate::widgets::playlist_rows::{
-    PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT, ROW_MARKER_RIGHT,
-    ROW_NUMBER_X, ROW_TITLE_X, ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
+    EmptyState, PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT,
+    ROW_MARKER_RIGHT, ROW_NUMBER_X, ROW_TITLE_X, ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
 };
 
 /// Ширина окна, px.
@@ -167,14 +167,15 @@ pub struct PlaylistView<'a> {
     /// Виджет его не хранит: правка текста приходит действием
     /// `PlaylistAction::SearchChanged`.
     pub query: &'a str,
-    /// Счётчик: «N из M» при активном фильтре, иначе «M» — данные, а не
-    /// переводимая строка (INV-9): числа не переводятся, формат задан ключом
-    /// i18n.
+    /// Счётчик: «N из M» при активном фильтре, иначе «M треков · время» —
+    /// данные, а не переводимая строка (INV-9): числа не переводятся, формат
+    /// задан ключом i18n.
     pub counter: &'a str,
     /// Строки списка: только видимые (INV-10).
     pub rows: &'a [PlaylistRow],
-    /// Список пуст.
-    pub empty: bool,
+    /// Состояние списка, когда строк нет: плейлист пуст или фильтр ничего
+    /// не нашёл (`docs/02-ui-spec.md` §4.2).
+    pub empty: EmptyState,
     /// Плотность строк.
     pub density: Density,
     /// Таймкод подвала: позиция и длительность трека.
@@ -237,7 +238,7 @@ fn scroll_action(
     width: f32,
     height: f32,
 ) -> PlaylistAction {
-    if view.empty {
+    if view.empty != EmptyState::None {
         return PlaylistAction::None;
     }
     let list = playlist_rows::list_rect(origin, width, height);

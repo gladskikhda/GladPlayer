@@ -15,7 +15,9 @@ use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
-use gladplayer_ui::widgets::playlist::{PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView};
+use gladplayer_ui::widgets::playlist::{
+    EmptyState, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
+};
 use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
 use crate::audio_client::{self, AudioClient};
@@ -110,7 +112,7 @@ fn draw_content(
                 query: &data.query,
                 counter: &data.counter,
                 rows: &data.rows,
-                empty: data.scroll.total_rows == 0,
+                empty: playlist_empty_state(state),
                 density: state.density,
                 footer_time: &data.footer_time,
                 scroll: data.scroll,
@@ -126,7 +128,7 @@ fn draw_content(
 struct PlaylistData {
     /// Текст в поле поиска.
     query: String,
-    /// Счётчик: «N из M» при активном фильтре, иначе «M».
+    /// Счётчик: «N из M» при активном фильтре, иначе «M треков · время».
     counter: String,
     /// Таймкод подвала: позиция и длительность играющего трека.
     footer_time: String,
@@ -178,25 +180,53 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
     }
 }
 
-/// Счётчик окна плейлиста: «N из M», если фильтр активен, иначе «M»
-/// (спека вехи §6, `docs/02-ui-spec.md` §4.2).
+/// Счётчик окна плейлиста: «N из M», если фильтр активен, иначе
+/// «M треков · суммарное время» (`docs/02-ui-spec.md` §4.2, L-2).
 ///
 /// Числа — данные, формат — переводимая строка (INV-9): формат лежит в
 /// ключе i18n, числа подставляются.
 fn playlist_counter(state: &AppState) -> String {
-    let total = state.playlist.len().to_string();
     if state.search_applied.is_some() {
         let visible = state.playlist.visible().len().to_string();
+        let total = state.playlist.len().to_string();
         i18n::t_with(
             "window.playlist.counter_filtered",
             &[("visible", visible.as_str()), ("total", total.as_str())],
         )
     } else {
+        // Суммарное время плейлиста — сумма длительностей треков.
+        let time: Duration = state
+            .playlist
+            .items()
+            .iter()
+            .filter_map(|track| track.duration)
+            .sum();
+        let total = state.playlist.len().to_string();
+        let tracks = i18n::t("window.playlist.tracks");
+        let time = format_time(time);
         i18n::t_with(
             "window.playlist.counter_total",
-            &[("total", total.as_str())],
+            &[
+                ("total", total.as_str()),
+                ("tracks", tracks.as_str()),
+                ("time", time.as_str()),
+            ],
         )
     }
+}
+
+/// Состояние списка для виджета: плейлист пуст или фильтр ничего не нашёл.
+///
+/// Это разные состояния: пустой плейлист ждёт файлов, а пустой результат
+/// фильтра — запроса, который ничего не нашёл (`docs/02-ui-spec.md` §4.2).
+fn playlist_empty_state(state: &AppState) -> EmptyState {
+    if state.playlist.is_empty() {
+        return EmptyState::Empty;
+    }
+    if state.search_applied.is_some() && state.playlist.visible().is_empty() {
+        return EmptyState::NoResults;
+    }
+    EmptyState::None
 }
 
 /// Строки окна плейлиста: только видимые.
@@ -802,12 +832,77 @@ mod tests {
         );
     }
 
-    /// Без фильтра счётчик — просто «M» (спека вехи §6).
+    /// Без фильтра счётчик — «M треков · суммарное время»
+    /// (`docs/02-ui-spec.md` §4.2, L-2).
+    ///
+    /// Формат берётся из i18n, поэтому проверка не зависит от языка.
     #[test]
-    fn the_counter_shows_only_the_total_without_a_filter() {
-        let state = state_with_two_tracks();
+    fn the_counter_shows_the_total_and_the_time_without_a_filter() {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        state.playlist.push(Path::new("/music/two.mp3"));
+        // Длительность одного трека: суммарное время плейлиста — 2:05.
+        state
+            .playlist
+            .track_mut(id)
+            .expect("трек в списке")
+            .duration = Some(Duration::from_secs(125));
 
-        let expected = i18n::t_with("window.playlist.counter_total", &[("total", "2")]);
-        assert_eq!(playlist_counter(&state), expected, "счётчик показывает «M»");
+        let tracks = i18n::t("window.playlist.tracks");
+        let expected = i18n::t_with(
+            "window.playlist.counter_total",
+            &[
+                ("total", "2"),
+                ("tracks", tracks.as_str()),
+                ("time", "2:05"),
+            ],
+        );
+        assert_eq!(
+            playlist_counter(&state),
+            expected,
+            "счётчик показывает «M треков · время»"
+        );
+    }
+
+    /// Пустой плейлист: виджет рисует состояние «плейлист пуст».
+    #[test]
+    fn an_empty_playlist_is_empty() {
+        let state = AppState::default();
+
+        assert_eq!(
+            playlist_empty_state(&state),
+            EmptyState::Empty,
+            "пустой плейлист — состояние «пусто»"
+        );
+    }
+
+    /// Фильтр ничего не нашёл: список не пуст, но показать нечего —
+    /// состояние «ничего не найдено» (`docs/02-ui-spec.md` §4.2).
+    #[test]
+    fn a_filter_without_matches_is_not_an_empty_playlist() {
+        let mut state = state_with_two_tracks();
+        state.set_search_input("нет-такого".to_owned());
+        state.apply_pending_search();
+
+        assert!(state.search_applied.is_some(), "фильтр активен");
+        assert_eq!(
+            playlist_empty_state(&state),
+            EmptyState::NoResults,
+            "фильтр без совпадений — состояние «ничего не найдено»"
+        );
+    }
+
+    /// Фильтр нашёл треки: список обычный.
+    #[test]
+    fn a_filter_with_matches_is_an_ordinary_list() {
+        let mut state = state_with_two_tracks();
+        state.set_search_input("one".to_owned());
+        state.apply_pending_search();
+
+        assert_eq!(
+            playlist_empty_state(&state),
+            EmptyState::None,
+            "есть строки — обычное состояние"
+        );
     }
 }

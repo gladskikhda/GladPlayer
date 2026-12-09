@@ -660,6 +660,47 @@ mod tests {
         assert!(state.search_applied.is_some(), "фильтр активен");
     }
 
+    /// Список ровно из 2 000 треков: задержка соблюдается — «меньше
+    /// 2 000 — мгновенно», на самой границе уже ждём
+    /// (`docs/05-playlist.md` §5).
+    #[test]
+    fn a_list_at_the_limit_waits_for_the_delay() {
+        let count = SEARCH_INSTANT_LIMIT;
+        let mut state = state_with_tracks(count);
+        let total = state.playlist.len();
+
+        state.set_search_input(query_for_last_track(count));
+
+        assert!(
+            state.pending_search_delay().is_some(),
+            "на границе список ждёт задержку"
+        );
+        assert!(
+            !state.apply_pending_search(),
+            "до задержки поиск не применяется"
+        );
+        assert_eq!(
+            state.playlist.visible().len(),
+            total,
+            "список прежний: фильтр ещё не применён"
+        );
+        assert!(state.search_applied.is_none(), "фильтр не активен");
+
+        // Задержка прошла: момент изменения отодвинут в прошлое.
+        state.search_changed_at = Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(1));
+
+        assert!(
+            state.apply_pending_search(),
+            "после задержки поиск применён"
+        );
+        assert_eq!(
+            state.playlist.visible().len(),
+            1,
+            "список сократился до найденного трека"
+        );
+        assert!(state.search_applied.is_some(), "фильтр активен");
+    }
+
     /// Смена фильтра сбрасывает прокрутку в начало (`docs/05-playlist.md` §4).
     #[test]
     fn a_new_filter_resets_the_scroll() {
@@ -682,5 +723,29 @@ mod tests {
 
         assert!(state.search_applied.is_none(), "фильтр выключен");
         assert_eq!(state.playlist.visible().len(), 10, "список полный");
+    }
+
+    /// Пустой запрос снимает уже применённый фильтр: список снова полный
+    /// (`docs/05-playlist.md` §5: «`Esc` очищает поле и возвращает полный
+    /// список»).
+    #[test]
+    fn an_empty_query_clears_the_active_filter() {
+        let mut state = state_with_tracks(10);
+        let total = state.playlist.len();
+
+        state.set_search_input(query_for_last_track(10));
+        state.apply_pending_search();
+        assert_eq!(
+            state.playlist.visible().len(),
+            1,
+            "остался только найденный трек"
+        );
+        assert!(state.search_applied.is_some(), "фильтр активен");
+
+        state.set_search_input(String::new());
+        state.apply_pending_search();
+
+        assert!(state.search_applied.is_none(), "фильтр снят");
+        assert_eq!(state.playlist.visible().len(), total, "список снова полный");
     }
 }

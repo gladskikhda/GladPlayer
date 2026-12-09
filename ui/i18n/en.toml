@@ -39,7 +39,8 @@ window.playlist.search = "Search"
 window.playlist.tracks = "tracks"
 # Counter: the format is translated, the numbers are data (INV-9).
 window.playlist.counter_filtered = "{visible} of {total}"
-window.playlist.counter_total = "{total}"
+# Without a filter: "M tracks · total time" (docs/02-ui-spec.md, §4.2, L-2).
+window.playlist.counter_total = "{total} {tracks} · {time}"
 window.playlist.column.number = "#"
 window.playlist.column.title = "TITLE"
 window.playlist.column.duration = "DUR."
@@ -50,6 +51,7 @@ window.playlist.all = "ALL"
 window.playlist.missing = "no file"
 window.playlist.empty = "playlist is empty"
 window.playlist.empty_hint = "Drop files or press + FILE"
+window.playlist.no_results = "Nothing found"
 
 player.underruns = "dropouts"
 player.error.label = "Error"

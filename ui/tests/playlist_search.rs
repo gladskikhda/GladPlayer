@@ -11,9 +11,10 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use gladplayer_ui::Density;
+use gladplayer_ui::i18n;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
+    self, EmptyState, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
 };
 
 /// Окно плейлиста в харнессе.
@@ -66,7 +67,7 @@ fn playlist_harness(query: &str) -> (Harness<'static>, Rc<RefCell<PlaylistAction
                     query: &query,
                     counter: "3",
                     rows: &rows,
-                    empty: false,
+                    empty: EmptyState::None,
                     density: Density::Cozy,
                     footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {
@@ -199,5 +200,105 @@ fn the_query_starts_at_the_spec_position() {
         "текст запроса начинается с x {}, ожидалось {}",
         position,
         playlist::SEARCH_TEXT_X
+    );
+}
+
+/// Харнесс с окном плейлиста в указанном пустом состоянии.
+fn empty_harness(empty: EmptyState) -> Harness<'static> {
+    let mut frame = 0_u32;
+    Harness::builder().with_size(WINDOW).build(move |ctx| {
+        frame += 1;
+        if frame == 1 {
+            // egui применяет новую таблицу шрифтов со следующего кадра,
+            // поэтому в первом кадре только регистрируем семейство
+            // `system-bold` (на непривязанном семействе egui паникует).
+            let mut definitions = egui::FontDefinitions::default();
+            let bold = egui::FontFamily::Name(theme::BOLD_FAMILY.into());
+            definitions
+                .families
+                .insert(bold, vec!["Ubuntu-Light".to_owned()]);
+            ctx.set_fonts(definitions);
+            return;
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| {
+                let view = PlaylistView {
+                    query: "",
+                    counter: "0 из 128",
+                    rows: &[],
+                    empty,
+                    density: Density::Cozy,
+                    footer_time: "0:00 / 3:00",
+                    scroll: PlaylistScroll {
+                        offset: 0.0,
+                        total_rows: 0,
+                        first_row: 0,
+                    },
+                };
+                playlist::draw(ui, &theme::DARK, &view);
+            });
+    })
+}
+
+/// Подписи окна: содержимое нарисованного текста.
+fn drawn_texts(harness: &Harness<'_>) -> Vec<String> {
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Фильтр без результатов: окно рисует «Ничего не найдено» и не рисует
+/// подсказку про перетаскивание файлов (`docs/02-ui-spec.md` §4.2).
+#[test]
+fn a_filter_without_results_draws_the_notice() {
+    let mut harness = empty_harness(EmptyState::NoResults);
+    harness.run();
+    let texts = drawn_texts(&harness);
+
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == &i18n::t("window.playlist.no_results")),
+        "подпись «ничего не найдено»"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == &i18n::t("window.playlist.empty_hint")),
+        "подсказка про перетаскивание лишняя"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == &i18n::t("window.playlist.empty")),
+        "подпись «плейлист пуст» лишняя"
+    );
+}
+
+/// Пустой плейлист: подсказка про перетаскивание на месте.
+#[test]
+fn an_empty_playlist_keeps_the_hint() {
+    let mut harness = empty_harness(EmptyState::Empty);
+    harness.run();
+    let texts = drawn_texts(&harness);
+
+    assert!(
+        texts
+            .iter()
+            .any(|text| text == &i18n::t("window.playlist.empty_hint")),
+        "подсказка про перетаскивание на месте"
+    );
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text == &i18n::t("window.playlist.no_results")),
+        "подпись «ничего не найдено» лишняя"
     );
 }
