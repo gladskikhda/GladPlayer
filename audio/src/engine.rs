@@ -679,7 +679,8 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
             //     текущий. Наполнять можно, только когда роли колец совпали:
             //     иначе в кольцо, из которого ещё читает колбэк, попал бы
             //     начальный кусок следующего трека.
-            if shared.active.load(Ordering::Relaxed) == write_ring {
+            let active = shared.active.load(Ordering::Relaxed);
+            if active == write_ring {
                 let prefill = if write_ring == 0 {
                     &mut prefill_producer
                 } else {
@@ -690,7 +691,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                     prefill,
                     channels,
                     &shared,
-                    1 - write_ring,
+                    1 - active,
                     &events,
                     &events_in,
                 );
@@ -889,9 +890,18 @@ fn build_render(
         // Сброс кольца pre-roll: прежний следующий трек больше не играет, и
         // его кадры не должны попасть в переход. Тишины здесь нет: текущий
         // трек играет.
+        //
+        // Сбрасывается кольцо, из которого колбэк **не** читает: после смены
+        // ролей pre-roll — это не то же кольцо, что было им до перехода.
+        // Сброс по физическому индексу попадал бы в кольцо текущего трека, и
+        // его начало терялось бы на стыке.
         let want = render_prefill_flush.load(Ordering::Acquire);
         if want != render_prefill_flushed.load(Ordering::Acquire) {
-            prefill_consumer.flush();
+            if render_active.load(Ordering::Relaxed) == 0 {
+                prefill_consumer.flush();
+            } else {
+                consumer.flush();
+            }
             render_prefill_flushed.store(want, Ordering::Release);
         }
         if render_mode.load(Ordering::Relaxed) != RING_PLAY {
@@ -1212,14 +1222,25 @@ fn switch_to_prefill(
     current.source_eof = current.next_eof;
     current.ended_sent = false;
     // Кольца меняются ролями: кольцо pre-roll теперь основное.
+    //
+    // Роль кольца объявляет `shared.active` — индекс кольца, из которого
+    // читает колбэк. Меняем его здесь же: иначе декодер и колбэк смотрят на
+    // разные кольца, и сброс кольца pre-roll (с его флагами) попадал бы в
+    // кольцо, из которого читает колбэк. Колбэк меняет роль и сам — на
+    // стыке, — и обе стороны берут новым кольцо «другое», поэтому лишней
+    // смены роли не выходит.
     *write_ring = 1 - *write_ring;
+    shared.active.store(*write_ring, Ordering::Relaxed);
     // Счётчик позиции — по кадрам, уже лежащим в новом кольце: они играют
     // первыми, а позиция нового трека начинается с нуля.
     let buffered = frames_used(*write_ring, producer, prefill_producer);
     decoded.store(buffered as u64, Ordering::Relaxed);
-    // Прежнее кольцо становится кольцом pre-roll: его готовность относилась
-    // к другому следующему треку.
+    // Прежнее кольцо становится кольцом pre-roll: его готовность и конец
+    // источника относились к другому следующему треку. Протухший `eof`
+    // маскировал бы настоящее голодание: колбэк принял бы пустое кольцо за
+    // конец трека и не посчитал бы его голодом.
     shared.ready[old_ring].store(false, Ordering::Relaxed);
+    shared.eof[old_ring].store(false, Ordering::Relaxed);
     if frames_used(old_ring, producer, prefill_producer) > 0 {
         // В прежнем кольце остались кадры: их нужно выбросить, иначе они
         // попадут в следующий переход.
@@ -1414,9 +1435,12 @@ fn apply(
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
             // Флаги кольца сброшены: трек после перемотки снова даёт кадры,
-            // а следующий трек готовится заново.
-            shared.eof[*write_ring].store(false, Ordering::Relaxed);
-            shared.ready[1 - *write_ring].store(false, Ordering::Relaxed);
+            // а следующий трек готовится заново. Кольца берутся по роли: текущее
+            // — то, из которого читает колбэк, pre-roll — то, из которого он не
+            // читает.
+            let active = shared.active.load(Ordering::Relaxed);
+            shared.eof[active].store(false, Ordering::Relaxed);
+            shared.ready[1 - active].store(false, Ordering::Relaxed);
         }
         Command::Prefetch { source } => {
             let decoder = match open_decoder(&source, shared.output_rate) {
@@ -1446,7 +1470,12 @@ fn apply(
             current.prefill_started = false;
             // Готовность прежнего pre-roll сброшена: переход по нему
             // состояться не должен — в кольце лежат кадры другого трека.
-            let prefill_ring = 1 - *write_ring;
+            //
+            // Кольцо pre-roll берётся по роли: это кольцо, из которого колбэк
+            // не читает. Физический индекс после смены ролей указывал бы на
+            // кольцо текущего трека: сброс уничтожил бы его кадры, а флаги
+            // выбили бы подтверждение «прежний трек доигран».
+            let prefill_ring = 1 - shared.active.load(Ordering::Relaxed);
             shared.ready[prefill_ring].store(false, Ordering::Relaxed);
             shared.eof[prefill_ring].store(false, Ordering::Relaxed);
             // Кольцо освобождает колбэк: пока оно полно прежними кадрами,
@@ -1885,7 +1914,10 @@ mod transition {
     use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use super::{DecoderState, RING_PLAY, Shared, Transport, apply, build_render, fill_prefill};
+    use super::{
+        DecoderState, RING_PLAY, Shared, Transport, apply, build_render, fill_prefill,
+        switch_to_prefill,
+    };
     use crate::command::Command;
     use crate::decode::SilenceDecoder;
     use crate::mixer::Mixer;
@@ -2047,6 +2079,89 @@ mod transition {
         assert!(
             !current.prefill_started,
             "pre-roll не начали готовить заново: в кольце остались кадры прежнего трека"
+        );
+    }
+
+    /// Смена колец меняет и роли: кольцо pre-roll становится текущим.
+    ///
+    /// После перехода индекс кольца pre-roll и `active` должны указывать на
+    /// разные кольца — на те, которые ими и стали. Иначе сброс кольца pre-roll
+    /// и его флаги попадают в кольцо, из которого читает колбэк: кадры
+    /// текущего трека теряются на стыке.
+    #[test]
+    fn the_ring_roles_are_consistent_after_the_switch() {
+        let channels = 2;
+        let (producer, _consumer) = RingProducer::new(channels);
+        let (prefill_producer, _prefill_consumer) = RingProducer::new(channels);
+        let shared = shared();
+        let decoded = AtomicU64::new(0);
+        let mut write_ring = 0usize;
+        let mut state = state();
+
+        switch_to_prefill(
+            &mut state,
+            &mut write_ring,
+            &decoded,
+            &producer,
+            &prefill_producer,
+            &shared,
+        );
+
+        let active = shared.active.load(Ordering::Relaxed);
+        assert_eq!(
+            active, 1,
+            "после перехода активным должно стать кольцо pre-roll"
+        );
+        assert_eq!(
+            write_ring, active,
+            "декодер пишет в одно кольцо, а колбэк читает из другого"
+        );
+        assert_ne!(
+            1 - active,
+            active,
+            "кольцо pre-roll совпало с текущим: сброс бьёт по кольцу текущего трека"
+        );
+    }
+
+    /// У переработанного кольца не остаётся протухшего конца источника.
+    ///
+    /// Прежнее кольцо становится кольцом pre-roll, и его флаги относятся к
+    /// другому треку. Протухший `eof` маскировал бы настоящее голодание:
+    /// колбэк принял бы пустое кольцо за конец трека и не посчитал бы его
+    /// голодом.
+    #[test]
+    fn the_recycled_ring_has_no_stale_end_of_source() {
+        let channels = 2;
+        let (producer, _consumer) = RingProducer::new(channels);
+        let (prefill_producer, _prefill_consumer) = RingProducer::new(channels);
+        let shared = shared();
+        let decoded = AtomicU64::new(0);
+        let mut write_ring = 0usize;
+        let mut state = state();
+
+        // До перехода прежнее кольцо — кольцо текущего трека: конец источника
+        // подтверждён, pre-roll готов.
+        shared.eof[0].store(true, Ordering::Relaxed);
+        shared.ready[0].store(true, Ordering::Relaxed);
+
+        switch_to_prefill(
+            &mut state,
+            &mut write_ring,
+            &decoded,
+            &producer,
+            &prefill_producer,
+            &shared,
+        );
+
+        assert!(
+            !shared.eof[0].load(Ordering::Relaxed),
+            "у переработанного кольца остался протухший конец источника: \
+             пустое кольцо примут за конец трека и не посчитают голодом"
+        );
+        assert!(
+            !shared.ready[0].load(Ordering::Relaxed),
+            "у переработанного кольца осталась протухшая готовность: \
+             переход пошёл бы по прежнему следующему треку"
         );
     }
 }
