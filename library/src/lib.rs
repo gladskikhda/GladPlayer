@@ -2,7 +2,18 @@
 //!
 //! Формат данных описан в `docs/05-playlist.md`.
 
+pub mod filter;
+pub mod import;
+pub mod m3u;
 pub mod playlist;
 pub mod queue;
+pub mod sort;
+pub mod tags;
+pub mod undo;
 
+pub use playlist::{Playlist, Selection, Track, TrackState};
+// Идентификатор трека пока не переехал в корень: `queue::TrackId` ещё живёт
+// в очереди M1, и задача 10 переведёт приложение на `playlist` и удалит
+// очередь. До того момента тип плейлиста доступен как
+// `gladplayer_library::playlist::TrackId`.
 pub use queue::{PlaybackPolicy, RepeatMode, TrackEntry, TrackId, TrackQueue};
