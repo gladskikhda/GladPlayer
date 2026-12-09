@@ -11,6 +11,8 @@ description = "Конфигурация и состояние сессии GladP
 [dependencies]
 toml_edit = "0.25"
 directories = "6"
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

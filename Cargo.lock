@@ -1588,8 +1588,10 @@ dependencies = [
 name = "gladplayer-library"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "gladplayer-store",
  "lofty",
+ "rayon",
  "unicode-normalization",
 ]
 
@@ -1598,6 +1600,8 @@ name = "gladplayer-store"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "serde",
+ "serde_json",
  "toml_edit",
 ]
 

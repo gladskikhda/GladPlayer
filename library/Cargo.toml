@@ -12,6 +12,8 @@ description = "Модель плейлиста, метаданные и поис
 gladplayer-store = { workspace = true }
 lofty = { workspace = true }
 unicode-normalization = { workspace = true }
+rayon = { workspace = true }
+crossbeam-channel = { workspace = true }
 
 [lints]
 workspace = true
