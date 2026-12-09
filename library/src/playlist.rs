@@ -14,9 +14,10 @@ const SEARCH_SEPARATOR: &str = "\0";
 ///
 /// Идентификатор выдаёт счётчик, а не позиция в списке: фильтрация и
 /// перестановка ломают индексы, а счётчик переживает их
-/// (`docs/05-playlist.md` §1).
+/// (`docs/05-playlist.md` §1). Поле закрытое: идентификатор выдаёт плейлист,
+/// снаружи крейта его не конструируют.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TrackId(pub u32);
+pub struct TrackId(u64);
 
 /// Состояние файла трека.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -50,7 +51,10 @@ pub struct Track {
     /// Состояние файла.
     pub state: TrackState,
     /// Нормализованный слепок поиска (D3).
-    search: String,
+    ///
+    /// Виден внутри крейта: модуль `filter` пересобирает его, когда приходят
+    /// теги, — иначе слепок разошёлся бы с названием трека.
+    pub(crate) search: String,
 }
 
 impl Track {
@@ -69,11 +73,6 @@ impl Track {
         };
         track.rebuild_search();
         track
-    }
-
-    /// Нормализованный слепок поиска.
-    pub fn search(&self) -> &str {
-        &self.search
     }
 
     /// Пересобрать слепок поиска — после чтения тегов.
@@ -152,22 +151,25 @@ pub struct PlaybackPolicy {
 }
 
 /// Плейлист: истинный порядок, видимый срез, выделение, порядок воспроизведения.
+///
+/// Поля открыты внутри крейта: модули `filter`, `sort` и `undo` работают с
+/// моделью напрямую. Снаружи крейта состояние читается через методы.
 #[derive(Clone, Debug, Default)]
 pub struct Playlist {
     /// Треки в истинном порядке.
-    items: Vec<Track>,
+    pub(crate) items: Vec<Track>,
     /// Индексы `items` после фильтрации.
-    visible: Vec<u32>,
+    pub(crate) visible: Vec<u32>,
     /// Выделение.
-    selection: Selection,
+    pub(crate) selection: Selection,
     /// Играющий трек.
-    current: Option<TrackId>,
+    pub(crate) current: Option<TrackId>,
     /// Порядок воспроизведения: индексы в `items`.
-    order: Vec<u32>,
+    pub(crate) order: Vec<u32>,
     /// История переходов назад.
-    history: Vec<TrackId>,
+    pub(crate) history: Vec<TrackId>,
     /// Счётчик идентификаторов: следующий выдаваемый `TrackId`.
-    next_id: u32,
+    next_id: u64,
 }
 
 impl Playlist {
@@ -300,14 +302,6 @@ impl Playlist {
     /// Видимый срез: индексы в `items` после фильтрации.
     pub fn visible(&self) -> &[u32] {
         &self.visible
-    }
-
-    /// Задать видимый срез: индексы в `items`.
-    ///
-    /// Модуль `filter` пересчитывает срез по запросу; без фильтра срез
-    /// совпадает со всем списком.
-    pub fn set_visible(&mut self, visible: Vec<u32>) {
-        self.visible = visible;
     }
 
     /// Пересчитать видимый срез.
@@ -502,10 +496,10 @@ impl Playlist {
     /// Следующий идентификатор: монотонный счётчик.
     fn take_id(&mut self) -> TrackId {
         let id = TrackId(self.next_id);
-        // Счётчик не переполняется: на исчерпании `u32` идентификаторы
+        // Счётчик не переполняется: на исчерпании `u64` идентификаторы
         // начнут повторяться, и выделение по `TrackId` найдёт чужой трек.
-        // Предел недостижим на практике — 4 294 967 295 записей это сотни
-        // гигабайт, — но плейлист не должен паниковать в пути ввода
+        // Предел недостижим на практике — 18 446 744 073 709 551 615 записей
+        // это сотни петабайт, — но плейлист не должен паниковать в пути ввода
         // пользователя (`AGENTS.md` §7).
         self.next_id = self.next_id.saturating_add(1);
         id
@@ -632,6 +626,27 @@ mod tests {
         playlist.set_current(playlist.items()[1].id);
 
         assert_eq!(playlist.next_index(&policy), None);
+    }
+
+    #[test]
+    fn search_snapshot_holds_every_field() {
+        let mut playlist = Playlist::new();
+        let id = playlist.push(std::path::Path::new("/music/Sultans of Swing.flac"));
+        let track = playlist.track_mut(id).expect("трек добавлен");
+
+        // Слепок собирается при создании трека: поля соединены разделителем,
+        // которого не бывает в запросе. Полей четыре — название, исполнитель,
+        // альбом и имя файла, — значит разделителей три.
+        assert_eq!(track.search, "Sultans of Swing\0\0\0Sultans of Swing");
+
+        track.artist = Some("Ваймар".to_string());
+        track.album = Some("Take It Easy".to_string());
+        track.rebuild_search();
+
+        assert_eq!(
+            track.search,
+            "Sultans of Swing\0Ваймар\0Take It Easy\0Sultans of Swing"
+        );
     }
 
     #[test]

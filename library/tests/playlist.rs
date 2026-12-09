@@ -1,7 +1,10 @@
 //! Модель плейлиста: публичный API крейта `library`.
+//!
+//! Идентификатор трека снаружи крейта не конструируется: поле закрытое.
+//! Тест берёт идентификаторы у плейлиста.
 
 use gladplayer_library::playlist::{
-    PlaybackPolicy, Playlist, RepeatMode, Selection, TrackId, TrackState, build_search,
+    PlaybackPolicy, Playlist, RepeatMode, Selection, TrackState, build_search,
 };
 use std::path::Path;
 
@@ -27,8 +30,10 @@ fn push_assigns_ids_and_titles() {
     let first = playlist.push(Path::new("/music/Sultans of Swing.flac"));
     let second = playlist.push(Path::new("/music/second.mp3"));
 
-    assert_eq!(first, TrackId(0));
-    assert_eq!(second, TrackId(1));
+    // Идентификатор выдаёт счётчик плейлиста: каждый трек получает свой,
+    // и следующий — больше предыдущего.
+    assert_ne!(first, second);
+    assert!(second > first);
     assert_eq!(playlist.len(), 2);
     assert!(!playlist.is_empty());
     // Название — имя файла без расширения, пока теги не прочитаны.
@@ -49,7 +54,7 @@ fn extend_adds_a_batch() {
 
     assert_eq!(ids.len(), 3);
     assert_eq!(playlist.len(), 3);
-    assert_eq!(playlist.items()[2].id, TrackId(2));
+    assert_eq!(playlist.items()[2].id, ids[2]);
 }
 
 #[test]
@@ -63,9 +68,10 @@ fn ids_are_not_reused_after_removal() {
 
     // Идентификатор выдаёт счётчик: после удаления новый трек получает
     // следующий по счёту, а не индекс в списке.
-    assert_eq!(fresh, TrackId(3));
-    assert_eq!(third, TrackId(2));
+    assert_ne!(fresh, first);
     assert_ne!(fresh, third);
+    assert!(fresh > third);
+    assert_eq!(playlist.len(), 3);
 }
 
 #[test]
@@ -166,6 +172,7 @@ fn select_all_and_toggle_change_the_selection() {
     let mut playlist = playlist(3);
     let first = playlist.items()[0].id;
     let second = playlist.items()[1].id;
+    let third = playlist.items()[2].id;
 
     playlist.select_all();
     assert_eq!(playlist.selected_ids().len(), 3);
@@ -179,30 +186,17 @@ fn select_all_and_toggle_change_the_selection() {
     assert!(playlist.is_selected(first));
 
     playlist.toggle(second);
-    assert_eq!(
-        playlist.selection(),
-        &Selection::Many(vec![TrackId(0), TrackId(2)])
-    );
+    assert_eq!(playlist.selection(), &Selection::Many(vec![first, third]));
 }
 
 #[test]
-fn search_snapshot_holds_every_field() {
-    let mut playlist = Playlist::new();
-    let id = playlist.push(Path::new("/music/Sultans of Swing.flac"));
-    let track = playlist.track_mut(id).expect("трек добавлен");
-
-    // Слепок собирается при создании трека: поля соединены разделителем,
-    // которого не бывает в запросе. Полей четыре — название, исполнитель,
-    // альбом и имя файла, — значит разделителей три.
-    assert_eq!(track.search(), "Sultans of Swing\0\0\0Sultans of Swing");
-
-    track.artist = Some("Ваймар".to_string());
-    track.album = Some("Take It Easy".to_string());
-    track.rebuild_search();
-
+fn build_search_joins_the_fields() {
+    // Поля соединяются разделителем, которого не бывает в запросе: полей
+    // четыре — название, исполнитель, альбом и имя файла, — значит
+    // разделителей три.
     assert_eq!(
-        track.search(),
-        "Sultans of Swing\0Ваймар\0Take It Easy\0Sultans of Swing"
+        build_search("Sultans of Swing", None, None, "Sultans of Swing"),
+        "Sultans of Swing\0\0\0Sultans of Swing"
     );
     assert_eq!(
         build_search(
@@ -211,7 +205,7 @@ fn search_snapshot_holds_every_field() {
             Some("Take It Easy"),
             "Sultans of Swing"
         ),
-        track.search()
+        "Sultans of Swing\0Ваймар\0Take It Easy\0Sultans of Swing"
     );
 }
 
