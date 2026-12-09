@@ -35,6 +35,15 @@ rubato = "0.15.0"
 # Бенчмарки — docs/08-quality.md, §1: измерение бюджетов производительности.
 criterion = "0.5.1"
 
+# Теги аудиофайлов — ADR-0019: чтение тегов mp3/flac/ogg/aac/wav без нативных
+# зависимостей. Отдельных фич на формат у lofty нет: компилируются все
+# форматы сразу, `default` — это `id3v2_compression_support` (распаковка
+# zlib-сжатых кадров ID3v2, нужна для mp3 из реальной коллекции).
+# Фича `serde` не включается: сериализуем свои типы, а не теги lofty.
+# Версия 0.24.0 — последняя с MSRV 1.85, совпадающим с `rust-version`
+# workspace (0.25+ требует Rust 1.89).
+lofty = "0.24.0"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"

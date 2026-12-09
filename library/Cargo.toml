@@ -10,6 +10,7 @@ description = "Модель плейлиста, метаданные и поис
 
 [dependencies]
 gladplayer-store = { workspace = true }
+lofty = { workspace = true }
 
 [lints]
 workspace = true
