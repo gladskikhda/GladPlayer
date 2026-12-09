@@ -4,22 +4,46 @@
 //! в крейте `app` (INV-5): рамка сообщает действие, `windows::outcome_for`
 //! превращает его в решение, `app` его выполняет.
 
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
+use gladplayer_audio::{Command, Transport};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{FrameAction, WindowFrame};
+use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::{eq, player, playlist};
 
+use crate::audio_client::{self, AudioClient};
 use crate::demo;
 use crate::layout::{self, WindowKind};
-use crate::state::{SharedState, WindowBox, lock};
+use crate::state::{AppState, SharedState, WindowBox, lock};
 use crate::windows::{self, WindowOutcome, WindowSpec};
 
 /// Толщина зоны ресайза, px.
 const RESIZE_THICKNESS: f32 = 4.0;
 
+/// Шаг seek колесом: ±5 с (`docs/02-ui-spec.md`, §2).
+const SEEK_STEP_SECONDS: f64 = 5.0;
+
+/// Шаг громкости колесом: ±2 % (`docs/02-ui-spec.md`, §2).
+const VOLUME_STEP: f32 = 0.02;
+
+/// Порог щелчка колеса: прокрутка меньше него — не шаг.
+///
+/// Берётся всплеск `raw_scroll_delta`: на один щелчок он приходит целиком
+/// (на Windows — 120 точек, на macOS — единица), а сглаженная дельта
+/// размазана по нескольким кадрам.
+const SCROLL_CLICK: f32 = 1.0;
+
 /// Отрисовать окно: рамка, заголовок, горячие клавиши.
-pub fn draw_window(ctx: &egui::Context, spec: WindowSpec, state: &SharedState) {
+pub fn draw_window(
+    ctx: &egui::Context,
+    spec: WindowSpec,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+) {
     let theme = {
         let guard = lock(state);
         Theme::resolve(guard.theme, guard.system_dark)
@@ -41,20 +65,34 @@ pub fn draw_window(ctx: &egui::Context, spec: WindowSpec, state: &SharedState) {
                 .with_maximize(spec.kind == WindowKind::Playlist)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
-            draw_content(ui, palette, spec);
+            {
+                let mut guard = lock(state);
+                draw_content(ui, palette, spec, &mut guard, client);
+            }
             if spec.resizable {
                 resize_handles(ui, ctx, spec);
             }
         });
 }
 
-/// Содержимое окна: в M0-5 это фиктивные данные (`crate::demo`).
+/// Содержимое окна: плеер берёт данные из состояния, остальные окна пока
+/// фиктивные (`crate::demo`).
 ///
 /// Что показывать, решает вызывающий (INV-5): виджет содержимого только
 /// рисует переданные данные.
-fn draw_content(ui: &mut egui::Ui, palette: &theme::Palette, spec: WindowSpec) {
+fn draw_content(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    spec: WindowSpec,
+    state: &mut AppState,
+    client: &Arc<Mutex<AudioClient>>,
+) {
     match spec.kind {
-        WindowKind::Player => player::draw(ui, palette, &demo::player()),
+        WindowKind::Player => {
+            let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+            player::draw(ui, palette, &player_view(state));
+            handle_player_input(ui, state, &mut client);
+        }
         WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
         WindowKind::Playlist => {
             // Счётчик собирается здесь: слово «треков» переводимо (INV-9).
@@ -62,6 +100,186 @@ fn draw_content(ui: &mut egui::Ui, palette: &theme::Palette, spec: WindowSpec) {
             playlist::draw(ui, palette, &demo::playlist(&counter));
         }
     }
+}
+
+/// Данные окна проигрывателя из состояния (INV-5).
+fn player_view(state: &AppState) -> PlayerView<'_> {
+    let title = state
+        .queue
+        .get(state.queue_index)
+        .map(|entry| entry.title.as_str())
+        .unwrap_or("");
+    let subtitle = state.subtitle.as_deref().unwrap_or("");
+    PlayerView {
+        title,
+        subtitle,
+        codec: state.codec.as_deref().unwrap_or(""),
+        position: state.position,
+        duration: state.duration.unwrap_or(Duration::ZERO),
+        playing: state.transport == Transport::Playing,
+        loading: state.transport == Transport::Loading,
+        volume: state.volume,
+        // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
+        spectrum: [0.0; player::SPECTRUM_BARS],
+    }
+}
+
+/// Обработать клики и колесо в окне проигрывателя.
+fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) {
+    let origin = player_origin(ui);
+
+    // Кнопка play/pause: круг радиуса 14 в точке (PLAY_X, TRANSPORT_Y).
+    let play = Rect::from_center_size(
+        origin + Vec2::new(player::PLAY_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(player::PLAY_RADIUS * 2.0),
+    );
+    if ui
+        .interact(play, ui.id().with("player.play"), egui::Sense::click())
+        .clicked()
+    {
+        toggle_play(state, client);
+    }
+
+    // Кнопка stop: квадрат со стороной иконки транспорта.
+    let stop = Rect::from_center_size(
+        origin + Vec2::new(player::STOP_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(theme::icon::MEDIUM),
+    );
+    if ui
+        .interact(stop, ui.id().with("player.stop"), egui::Sense::click())
+        .clicked()
+    {
+        stop_playback(state, client);
+    }
+
+    // Seek: клик и перетаскивание по дорожке P-5.
+    let track = seek_rect(origin);
+    let response = ui.interact(
+        track,
+        ui.id().with("player.seek"),
+        egui::Sense::click_and_drag(),
+    );
+    let pointer = response.interact_pointer_pos;
+    if response.drag_stopped() {
+        // Конец перетаскивания: позиция округляется до секунды.
+        seek_by_pointer(state, client, &track, pointer, true);
+    } else if response.dragged() {
+        // Перетаскивание ведёт указатель с собой (захват), поэтому за
+        // пределами дорожки доля просто ограничивается.
+        seek_by_pointer(state, client, &track, pointer, false);
+    } else if response.clicked() && track.contains(pointer.unwrap_or(Pos2::ZERO)) {
+        seek_by_pointer(state, client, &track, pointer, false);
+    }
+
+    // Колесо: над дорожкой — seek ±5 с, над громкостью — ±2 %.
+    let scroll = ui.input(|input| input.raw_scroll_delta.y);
+    if scroll.abs() >= SCROLL_CLICK {
+        let up = scroll > 0.0;
+        if response.hovered() {
+            let target = if up {
+                state.position + Duration::from_secs_f64(SEEK_STEP_SECONDS)
+            } else {
+                state
+                    .position
+                    .saturating_sub(Duration::from_secs_f64(SEEK_STEP_SECONDS))
+            };
+            audio_client::seek(client, state, target);
+        } else if volume_rect(origin).contains(
+            ui.input(|input| input.pointer.hover_pos())
+                .unwrap_or(Pos2::ZERO),
+        ) {
+            let delta = if up { VOLUME_STEP } else { -VOLUME_STEP };
+            state.volume = (state.volume + delta).clamp(0.0, 1.0);
+            let _ = client.send(Command::SetVolume(state.volume));
+        }
+    }
+}
+
+/// Кнопка play/pause: начать, возобновить или остановить воспроизведение.
+fn toggle_play(state: &mut AppState, client: &mut AudioClient) {
+    match state.transport {
+        Transport::Playing => {
+            let _ = client.send(Command::Pause);
+        }
+        Transport::Paused => {
+            let _ = client.send(Command::Play);
+        }
+        _ => {
+            // Трек не загружен: `Load` запускает его с начала.
+            audio_client::load_current(client, state);
+        }
+    }
+}
+
+/// Кнопка stop: остановить воспроизведение и вернуть позицию в ноль.
+fn stop_playback(state: &mut AppState, client: &mut AudioClient) {
+    let _ = client.send(Command::Stop);
+    state.transport = Transport::Stopped;
+    state.position = Duration::ZERO;
+    state.seek_target = None;
+    state.track_switched = false;
+    state.ended = false;
+}
+
+/// Начало координат содержимого окна проигрывателя.
+///
+/// Виджет (`ui::widgets::player`) считает координаты от этой точки: формула
+/// повторяет его, иначе клики попадут не туда.
+fn player_origin(ui: &egui::Ui) -> Pos2 {
+    let window = ui.max_rect();
+    Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H)
+}
+
+/// Прямоугольник дорожки seek (P-5).
+///
+/// Высота — из токенов темы: у P-5 высота дорожки 3 px, а для клика нужен
+/// пояс вокруг неё (`docs/02-ui-spec.md`, §2).
+fn seek_rect(origin: Pos2) -> Rect {
+    Rect::from_center_size(
+        origin
+            + Vec2::new(
+                (player::SEEK_LEFT + player::SEEK_RIGHT) / 2.0,
+                player::SEEK_Y - theme::TITLE_BAR_H,
+            ),
+        Vec2::new(player::SEEK_RIGHT - player::SEEK_LEFT, theme::space::MEDIUM),
+    )
+}
+
+/// Прямоугольник дорожки громкости (P-15).
+fn volume_rect(origin: Pos2) -> Rect {
+    Rect::from_center_size(
+        origin
+            + Vec2::new(
+                (player::VOLUME_TRACK_LEFT + player::VOLUME_TRACK_RIGHT) / 2.0,
+                player::TRANSPORT_Y - theme::TITLE_BAR_H,
+            ),
+        Vec2::new(
+            player::VOLUME_TRACK_RIGHT - player::VOLUME_TRACK_LEFT,
+            theme::space::MEDIUM,
+        ),
+    )
+}
+
+/// Seek по указателю: доля дорожки — время трека.
+fn seek_by_pointer(
+    state: &mut AppState,
+    client: &mut AudioClient,
+    track: &Rect,
+    pointer: Option<Pos2>,
+    round: bool,
+) {
+    let Some(pointer) = pointer else {
+        return;
+    };
+    let Some(duration) = state.duration.filter(|value| !value.is_zero()) else {
+        return;
+    };
+    let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+    let mut position = Duration::from_secs_f64(duration.as_secs_f64() * f64::from(fraction));
+    if round {
+        position = Duration::from_secs(position.as_secs_f64().round() as u64);
+    }
+    audio_client::seek(client, state, position);
 }
 
 /// Применить действие кнопок окна: политику решает крейт `app` (INV-5).
