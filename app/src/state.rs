@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use eframe::egui::{Pos2, Vec2};
 use gladplayer_audio::Transport;
-use gladplayer_library::{PlaybackPolicy, Playlist};
+use gladplayer_library::tags::{TagBatch, TagError};
+use gladplayer_library::{PlaybackPolicy, Playlist, TrackState};
 use gladplayer_store::Config;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
@@ -217,6 +218,54 @@ impl AppState {
             self.play_requested = true;
         }
     }
+
+    /// Применить пачку прочитанных тегов к плейлисту.
+    ///
+    /// Состояние файла — по результату чтения: файл недоступен —
+    /// `Missing`, формат не тот — `Unsupported`, теги прочитаны — `Ok`
+    /// (спека вехи §5.2, `docs/05-playlist.md` §3). Пока состояние
+    /// `Unknown`, у трека имя файла, а вместо длительности — прочерк.
+    ///
+    /// Название, исполнитель и альбом из тега заменяют прежние: изменилось
+    /// название — слепок поиска пересобирается, иначе фильтр искал бы по
+    /// старым полям (`library::playlist::Track::rebuild_search`).
+    pub fn apply_tag_batch(&mut self, batch: &TagBatch) {
+        let mut changed = false;
+        for (id, result) in &batch.items {
+            let Some(track) = self.playlist.track_mut(*id) else {
+                // Трека уже нет в списке: результат некуда положить.
+                continue;
+            };
+            match result {
+                Ok(info) => {
+                    if let Some(title) = &info.title {
+                        track.title = title.clone();
+                        changed = true;
+                    }
+                    if let Some(artist) = &info.artist {
+                        track.artist = Some(artist.clone());
+                        changed = true;
+                    }
+                    if let Some(album) = &info.album {
+                        track.album = Some(album.clone());
+                        changed = true;
+                    }
+                    if let Some(duration) = info.duration {
+                        track.duration = Some(duration);
+                    }
+                    track.state = TrackState::Ok;
+                    track.rebuild_search();
+                }
+                Err(TagError::Io(_)) => track.state = TrackState::Missing,
+                Err(TagError::Unsupported(_)) => track.state = TrackState::Unsupported,
+            }
+        }
+        if changed {
+            // Поля трека изменились: видимый срез мог измениться тоже —
+            // пересчёт один раз на пачку, а не на каждый трек.
+            self.playlist.recompute_visible();
+        }
+    }
 }
 
 /// Замок состояния.
@@ -225,4 +274,138 @@ impl AppState {
 /// и продолжаем работу (docs/08-quality.md, §5 — приложение не падает).
 pub fn lock(state: &SharedState) -> MutexGuard<'_, AppState> {
     state.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gladplayer_library::TrackId;
+    use gladplayer_library::tags::TagInfo;
+    use std::path::Path;
+
+    /// Состояние с одним треком: путь `/music/one.mp3`.
+    fn state_with_track() -> (AppState, TrackId) {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        (state, id)
+    }
+
+    /// Пачка с одним успешным результатом чтения.
+    fn batch(id: TrackId, info: TagInfo) -> TagBatch {
+        TagBatch {
+            items: vec![(id, Ok(info))],
+        }
+    }
+
+    /// Теги прочитаны: трек наполняется и становится `Ok`.
+    #[test]
+    fn tag_batch_fills_the_track() {
+        let (mut state, id) = state_with_track();
+
+        state.apply_tag_batch(&batch(
+            id,
+            TagInfo {
+                title: Some("Название".to_owned()),
+                artist: Some("Исполнитель".to_owned()),
+                album: Some("Альбом".to_owned()),
+                duration: Some(Duration::from_secs(120)),
+            },
+        ));
+
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.title, "Название");
+        assert_eq!(track.artist.as_deref(), Some("Исполнитель"));
+        assert_eq!(track.album.as_deref(), Some("Альбом"));
+        assert_eq!(track.duration, Some(Duration::from_secs(120)));
+        assert_eq!(track.state, TrackState::Ok);
+    }
+
+    /// Название из тега попадает в слепок поиска: по нему трек находится.
+    #[test]
+    fn tag_batch_rebuilds_the_search_snapshot() {
+        let (mut state, id) = state_with_track();
+
+        state.apply_tag_batch(&batch(
+            id,
+            TagInfo {
+                title: Some("Ваймар".to_owned()),
+                ..TagInfo::default()
+            },
+        ));
+        state.playlist.set_filter(Some("ваймар"));
+
+        assert_eq!(
+            state.playlist.visible().len(),
+            1,
+            "трек найден по названию из тега"
+        );
+    }
+
+    /// Файл недоступен: трек помечается `Missing`.
+    #[test]
+    fn io_error_marks_the_track_as_missing() {
+        let (mut state, id) = state_with_track();
+
+        state.apply_tag_batch(&TagBatch {
+            items: vec![(id, Err(TagError::Io("файла нет".to_owned())))],
+        });
+
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.state, TrackState::Missing);
+    }
+
+    /// Формат не тот: трек помечается `Unsupported`.
+    #[test]
+    fn unsupported_error_marks_the_track_as_unsupported() {
+        let (mut state, id) = state_with_track();
+
+        state.apply_tag_batch(&TagBatch {
+            items: vec![(id, Err(TagError::Unsupported("формат".to_owned())))],
+        });
+
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.state, TrackState::Unsupported);
+    }
+
+    /// Трека уже нет в списке: результат не ломает состояние.
+    #[test]
+    fn removed_track_is_ignored() {
+        let (mut state, id) = state_with_track();
+        state.playlist.remove(&[id]);
+
+        state.apply_tag_batch(&batch(
+            id,
+            TagInfo {
+                title: Some("Название".to_owned()),
+                ..TagInfo::default()
+            },
+        ));
+
+        assert!(state.playlist.is_empty());
+    }
+
+    /// Тег без длительности: известная длительность не теряется.
+    ///
+    /// Длительность из движка дописывается в трек только когда её ещё нет
+    /// (спека вехи §5.3).
+    #[test]
+    fn a_tag_without_duration_keeps_the_known_one() {
+        let (mut state, id) = state_with_track();
+        state
+            .playlist
+            .track_mut(id)
+            .expect("трек в списке")
+            .duration = Some(Duration::from_secs(90));
+
+        state.apply_tag_batch(&batch(
+            id,
+            TagInfo {
+                title: Some("Название".to_owned()),
+                ..TagInfo::default()
+            },
+        ));
+
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.duration, Some(Duration::from_secs(90)));
+    }
 }

@@ -1,0 +1,612 @@
+//! Клиент библиотеки: запросы в io-пул, разбор готовых событий (INV-4).
+//!
+//! Клиент — фасад над [`LibraryPool`]: он отправляет запросы и забирает
+//! готовые результаты через `try_iter`. В UI-потоке не читаются файлы и не
+//! обходятся каталоги — работа уходит в пул, а результаты приходят
+//! сообщениями канала (`docs/03-architecture.md` §2).
+//!
+//! Сообщения пула не несут идентификатора запроса, поэтому клиент помнит,
+//! что просил: обходы каталогов и файлы плейлиста M3U сопоставляются с
+//! пришедшими результатами по порядку запросов. Разные виды запросов лежат
+//! в разных очередях — вид сообщения и сам говорит, что пришло.
+//!
+//! Состояние плейлиста клиент не хранит: пачки применяются к [`AppState`] —
+//! единственному источнику истины для интерфейса (INV-5).
+
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gladplayer_library::import::Scan;
+use gladplayer_library::m3u::ReadReport;
+use gladplayer_library::tags::{LoftyReader, TagBatch, TagReader};
+use gladplayer_library::{LibraryEvent, LibraryPool, PoolError, TrackId, TrackState};
+use gladplayer_ui::i18n;
+
+use crate::state::AppState;
+
+/// Клиент библиотеки: фасад над io-пулом.
+///
+/// Клиент живёт между кадрами: запрос уходит в пул, результат приходит
+/// каналом и применяется к состоянию (INV-5).
+#[derive(Debug)]
+pub struct LibraryClient {
+    /// Пул библиотеки; `None` — клиент без пула.
+    pool: Option<Arc<LibraryPool>>,
+    /// Ожидающие обходы каталогов — по порядку запросов.
+    scans: VecDeque<PathBuf>,
+    /// Ожидающие файлы плейлиста M3U — по порядку запросов.
+    m3u: VecDeque<PathBuf>,
+    /// Треки, чьи теги запрошены, но ещё не пришли.
+    requested: HashSet<TrackId>,
+}
+
+impl LibraryClient {
+    /// Создать клиента с пулом и настоящим читателем тегов.
+    ///
+    /// Ошибка — пул не собрался: системе не дали создать потоки.
+    pub fn new() -> Result<Self, PoolError> {
+        Self::with_reader(Arc::new(LoftyReader))
+    }
+
+    /// Создать клиента с пулом и заданным читателем тегов.
+    ///
+    /// Читатель — точка расширения: тесты подставляют подделку, а
+    /// приложение — `lofty` (`docs/03-architecture.md` §8).
+    pub fn with_reader(reader: Arc<dyn TagReader>) -> Result<Self, PoolError> {
+        let pool = LibraryPool::new(reader)?;
+        Ok(Self {
+            pool: Some(Arc::new(pool)),
+            scans: VecDeque::new(),
+            m3u: VecDeque::new(),
+            requested: HashSet::new(),
+        })
+    }
+
+    /// Клиент без пула: запросы не уходят, результаты не приходят.
+    ///
+    /// Нужен, чтобы приложение всё равно запустилось, если потоки не
+    /// создались (`docs/08-quality.md` §5).
+    pub fn new_null() -> Self {
+        Self {
+            pool: None,
+            scans: VecDeque::new(),
+            m3u: VecDeque::new(),
+            requested: HashSet::new(),
+        }
+    }
+
+    /// Поставить треки на чтение тегов.
+    ///
+    /// Вызов не ждёт диск: работа уходит в пул, пачки приходят каналом
+    /// (INV-4).
+    pub fn submit_tags(&mut self, requests: Vec<(TrackId, PathBuf)>) {
+        let Some(pool) = &self.pool else {
+            // Пула нет: читать теги нечем.
+            return;
+        };
+        if requests.is_empty() {
+            return;
+        }
+        for (id, _) in &requests {
+            self.requested.insert(*id);
+        }
+        pool.submit_tags(requests);
+    }
+
+    /// Поставить каталог на обход.
+    ///
+    /// Обход идёт в пуле, результат приходит сообщением канала: вызов не
+    /// ждёт диск (INV-4).
+    pub fn submit_scan(&mut self, dir: PathBuf) {
+        let Some(pool) = &self.pool else {
+            return;
+        };
+        self.scans.push_back(dir.clone());
+        pool.submit_scan(dir);
+    }
+
+    /// Поставить файл плейлиста M3U на чтение.
+    ///
+    /// Разбор идёт в пуле, результат приходит сообщением канала: вызов не
+    /// ждёт диск (INV-4).
+    pub fn submit_m3u(&mut self, path: PathBuf) {
+        let Some(pool) = &self.pool else {
+            return;
+        };
+        self.m3u.push_back(path.clone());
+        pool.submit_m3u(path);
+    }
+
+    /// Поставить на чтение теги треков, у которых их ещё нет.
+    ///
+    /// Трек, которому запрос уже уходил, повторно не запрашивается: пачка
+    /// придёт один раз.
+    pub fn submit_unknown_tags(&mut self, state: &AppState) {
+        let requests: Vec<(TrackId, PathBuf)> = state
+            .playlist
+            .items()
+            .iter()
+            .filter(|track| {
+                track.state == TrackState::Unknown && !self.requested.contains(&track.id)
+            })
+            .map(|track| (track.id, track.path.clone()))
+            .collect();
+        self.submit_tags(requests);
+    }
+
+    /// Забрать готовые события пула и применить их к состоянию.
+    ///
+    /// Вызывается в цикле кадра; блокировки нет — `try_iter` (INV-4).
+    /// `true` — что-то применилось: интерфейс должен перерисоваться, иначе
+    /// пришедшие теги не появятся на экране.
+    pub fn pump(&mut self, state: &mut AppState) -> bool {
+        // Пул копируется: разбор идёт по `&LibraryPool`, а применение пачек
+        // — по `&mut self`, и без копии компилятор не даёт занять клиента
+        // на время разбора.
+        let Some(pool) = self.pool.clone() else {
+            return false;
+        };
+        let mut applied = false;
+        for event in pool.events() {
+            applied = true;
+            match event {
+                LibraryEvent::Tags(batch) => self.apply_tags(batch, state),
+                LibraryEvent::Scan(result) => self.apply_scan(result, state),
+                LibraryEvent::M3u(result) => self.apply_m3u(result, state),
+            }
+        }
+        applied
+    }
+
+    /// Применить пачку прочитанных тегов.
+    fn apply_tags(&mut self, batch: TagBatch, state: &mut AppState) {
+        for (id, _) in &batch.items {
+            // Ответ получен — трек можно запрашивать снова, если понадобится.
+            self.requested.remove(id);
+        }
+        state.apply_tag_batch(&batch);
+    }
+
+    /// Разобрать результат обхода каталога.
+    fn apply_scan(&mut self, result: Result<Scan, PoolError>, state: &mut AppState) {
+        let Some(dir) = self.scans.pop_front() else {
+            // Результат без запроса: сопоставлять не с чем.
+            return;
+        };
+        match result {
+            Ok(scan) => {
+                if scan.unreadable > 0 {
+                    // Крейт `library` логов не ведёт (спека D8): пропущенные
+                    // при обходе записи считает приложение.
+                    tracing::warn!("при обходе каталога пропущено записей: {}", scan.unreadable);
+                }
+                let paths = scan.paths;
+                self.add_tracks(state, &paths);
+                if scan.truncated {
+                    // Список обрезан по лимиту файлов — пользователь должен
+                    // знать, что список неполный (`docs/05-playlist.md` §2).
+                    state.error = Some(i18n::t("library.error.truncated"));
+                }
+            }
+            Err(error) => {
+                // Технический текст — в лог; пользователю — что просили и
+                // что не вышло (INV-9).
+                tracing::warn!("обход каталога не удался: {error}");
+                state.error = Some(format!(
+                    "{}: {}",
+                    i18n::t("library.error.scan"),
+                    dir.display()
+                ));
+            }
+        }
+    }
+
+    /// Разобрать результат чтения плейлиста M3U.
+    fn apply_m3u(&mut self, result: Result<ReadReport, PoolError>, state: &mut AppState) {
+        let Some(path) = self.m3u.pop_front() else {
+            // Результат без запроса: сопоставлять не с чем.
+            return;
+        };
+        match result {
+            Ok(report) => {
+                // Пропущенные строки — в лог: крейт `library` логов не
+                // ведёт (спека D8).
+                for broken in &report.broken {
+                    tracing::warn!(
+                        "строка плейлиста пропущена: {}:{}",
+                        broken.file.display(),
+                        broken.line
+                    );
+                }
+                let paths: Vec<PathBuf> = report
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                self.add_tracks(state, &paths);
+            }
+            Err(error) => {
+                tracing::warn!("чтение плейлиста не удалось: {error}");
+                state.error = Some(format!(
+                    "{}: {}",
+                    i18n::t("library.error.m3u"),
+                    path.display()
+                ));
+            }
+        }
+    }
+
+    /// Добавить файлы в плейлист и поставить их теги на чтение.
+    fn add_tracks(&mut self, state: &mut AppState, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let ids = state.playlist.extend(paths);
+        let requests: Vec<(TrackId, PathBuf)> = ids
+            .into_iter()
+            .zip(paths.iter())
+            .map(|(id, path)| (id, path.clone()))
+            .collect();
+        self.submit_tags(requests);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gladplayer_library::tags::{TagError, TagInfo};
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// Сколько ждать ответа пула: с запасом на медленный CI.
+    ///
+    /// Пул работает в фоне, а на Windows первый запуск платит за создание
+    /// потоков и за сканеры антивируса: ждать приходится дольше, чем обычно.
+    /// Бюджет нужен только при падении — при успехе тест возвращается сразу.
+    const WAIT_BUDGET: Duration = Duration::from_secs(5);
+
+    /// Шаг ожидания: как часто проверять состояние.
+    const WAIT_STEP: Duration = Duration::from_millis(2);
+
+    /// Читатель-подделка: отдаёт заранее заданный результат и считает
+    /// прочитанные файлы.
+    struct FakeReader {
+        /// Ответ на чтение: теги или ошибка.
+        result: Mutex<Result<TagInfo, TagError>>,
+        /// Сколько файлов прочитано.
+        reads: Mutex<usize>,
+    }
+
+    impl FakeReader {
+        /// Читатель отдаёт теги.
+        fn ok(info: TagInfo) -> Arc<FakeReader> {
+            Arc::new(Self {
+                result: Mutex::new(Ok(info)),
+                reads: Mutex::new(0),
+            })
+        }
+
+        /// Читатель отдаёт ошибку.
+        fn err(error: TagError) -> Arc<FakeReader> {
+            Arc::new(Self {
+                result: Mutex::new(Err(error)),
+                reads: Mutex::new(0),
+            })
+        }
+
+        /// Сколько файлов прочитано.
+        fn reads(&self) -> usize {
+            *self
+                .reads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+        }
+    }
+
+    impl TagReader for FakeReader {
+        fn read(&self, _path: &Path) -> Result<TagInfo, TagError> {
+            *self
+                .reads
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) += 1;
+            self.result
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        }
+    }
+
+    /// Клиент с подделкой вместо настоящего читателя.
+    fn client(reader: Arc<dyn TagReader>) -> LibraryClient {
+        LibraryClient::with_reader(reader).expect("пул собран")
+    }
+
+    /// Прокрутить насос клиента, пока условие не выполнится.
+    ///
+    /// Пул работает в фоне: результат приходит не сразу, поэтому тест ждёт
+    /// его с ограничением по времени.
+    fn pump_until(
+        client: &mut LibraryClient,
+        state: &mut AppState,
+        done: impl Fn(&AppState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + WAIT_BUDGET;
+        while Instant::now() < deadline {
+            client.pump(state);
+            if done(state) {
+                return true;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        false
+    }
+
+    /// Прокрутить насос клиента, пока что-то не применится.
+    ///
+    /// `true` — насос сообщил, что событие применено.
+    fn pump_applied(client: &mut LibraryClient, state: &mut AppState) -> bool {
+        let deadline = Instant::now() + WAIT_BUDGET;
+        while Instant::now() < deadline {
+            if client.pump(state) {
+                return true;
+            }
+            std::thread::sleep(WAIT_STEP);
+        }
+        false
+    }
+
+    /// Каталог фикстуры с одним аудиофайлом: имя уникально на каждый тест.
+    ///
+    /// Каталог убирается сам, даже если тест упал: иначе в `%TEMP%` остаются
+    /// хвосты от каждого красного прогона.
+    struct Fixture {
+        /// Путь к каталогу фикстуры.
+        path: PathBuf,
+    }
+
+    impl Fixture {
+        /// Создать каталог с одним аудиофайлом.
+        fn new(name: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |value| value.as_nanos());
+            let path = std::env::temp_dir().join(format!(
+                "gladplayer-app-{name}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("каталог фикстуры создан");
+            std::fs::write(path.join("one.mp3"), b"fixture").expect("файл фикстуры записан");
+            Self { path }
+        }
+
+        /// Путь к каталогу фикстуры.
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Уборка не должна ронять тест: каталог могли убрать заранее.
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// Теги читаются в фоне и применяются к плейлисту.
+    #[test]
+    fn tags_are_applied_to_the_playlist() {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        let mut client = client(FakeReader::ok(TagInfo {
+            title: Some("Название".to_owned()),
+            duration: Some(Duration::from_secs(90)),
+            ..TagInfo::default()
+        }));
+
+        client.submit_tags(vec![(id, PathBuf::from("/music/one.mp3"))]);
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .playlist
+                    .track(id)
+                    .is_some_and(|track| track.state == TrackState::Ok)
+            }),
+            "теги не пришли"
+        );
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.title, "Название");
+        assert_eq!(track.duration, Some(Duration::from_secs(90)));
+    }
+
+    /// Файла нет: трек помечается `Missing`.
+    #[test]
+    fn unavailable_file_is_marked_as_missing() {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        let mut client = client(FakeReader::err(TagError::Io("файла нет".to_owned())));
+
+        client.submit_tags(vec![(id, PathBuf::from("/music/one.mp3"))]);
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .playlist
+                    .track(id)
+                    .is_some_and(|track| track.state == TrackState::Missing)
+            }),
+            "состояние не проставлено"
+        );
+    }
+
+    /// Формат не тот: трек помечается `Unsupported`.
+    #[test]
+    fn unsupported_format_is_marked_as_unsupported() {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        let mut client = client(FakeReader::err(TagError::Unsupported("формат".to_owned())));
+
+        client.submit_tags(vec![(id, PathBuf::from("/music/one.mp3"))]);
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .playlist
+                    .track(id)
+                    .is_some_and(|track| track.state == TrackState::Unsupported)
+            }),
+            "состояние не проставлено"
+        );
+    }
+
+    /// Обход каталога: найденные файлы попадают в плейлист.
+    #[test]
+    fn scan_result_adds_tracks_to_the_playlist() {
+        let dir = Fixture::new("scan");
+        let mut state = AppState::default();
+        let mut client = client(FakeReader::ok(TagInfo::default()));
+
+        client.submit_scan(dir.path().to_path_buf());
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| !state.playlist.is_empty()),
+            "треки не добавились"
+        );
+        assert_eq!(state.playlist.len(), 1);
+    }
+
+    /// Недоступный каталог: пользователь видит, что именно не прочиталось.
+    #[test]
+    fn scan_error_is_reported_to_the_user() {
+        let mut state = AppState::default();
+        let mut client = client(FakeReader::ok(TagInfo::default()));
+        let dir = PathBuf::from("/нет/такого/каталога");
+
+        client.submit_scan(dir.clone());
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| state.error.is_some()),
+            "ошибка не сообщена"
+        );
+        let error = state.error.expect("ошибка есть");
+        assert!(
+            error.contains(&i18n::t("library.error.scan")),
+            "в ошибке нет слов о каталоге: {error}"
+        );
+        assert!(
+            error.contains(&dir.display().to_string()),
+            "в ошибке нет пути: {error}"
+        );
+    }
+
+    /// Недоступный файл плейлиста: пользователь видит, что не прочиталось.
+    #[test]
+    fn m3u_error_is_reported_to_the_user() {
+        let mut state = AppState::default();
+        let mut client = client(FakeReader::ok(TagInfo::default()));
+        let path = PathBuf::from("/нет/такого/плейлист.m3u");
+
+        client.submit_m3u(path.clone());
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| state.error.is_some()),
+            "ошибка не сообщена"
+        );
+        let error = state.error.expect("ошибка есть");
+        assert!(
+            error.contains(&i18n::t("library.error.m3u")),
+            "в ошибке нет слов о плейлисте: {error}"
+        );
+        assert!(
+            error.contains(&path.display().to_string()),
+            "в ошибке нет пути: {error}"
+        );
+    }
+
+    /// Чтение плейлиста: записи попадают в плейлист.
+    #[test]
+    fn m3u_result_adds_tracks_to_the_playlist() {
+        let dir = Fixture::new("m3u");
+        let playlist = dir.path().join("list.m3u");
+        std::fs::write(&playlist, "#EXTM3U\ntrack.mp3\n").expect("плейлист записан");
+        let mut state = AppState::default();
+        let mut client = client(FakeReader::ok(TagInfo::default()));
+
+        client.submit_m3u(playlist);
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| !state.playlist.is_empty()),
+            "треки не добавились"
+        );
+        assert_eq!(state.playlist.len(), 1);
+    }
+
+    /// Насос сообщает, что событие применено: без этого интерфейс не
+    /// перерисуется и теги не появятся на экране.
+    #[test]
+    fn pump_reports_applied_events() {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        let mut client = client(FakeReader::ok(TagInfo::default()));
+
+        assert!(!client.pump(&mut state), "событий ещё нет");
+
+        client.submit_tags(vec![(id, PathBuf::from("/music/one.mp3"))]);
+
+        assert!(
+            pump_applied(&mut client, &mut state),
+            "насос не сообщил о применении"
+        );
+    }
+
+    /// Теги читаются только у треков, у которых их ещё нет: прочитанный
+    /// трек повторно не запрашивается.
+    #[test]
+    fn tags_are_requested_only_for_tracks_without_them() {
+        let mut state = AppState::default();
+        let first = state.playlist.push(Path::new("/music/one.mp3"));
+        let second = state.playlist.push(Path::new("/music/two.mp3"));
+        state
+            .playlist
+            .track_mut(second)
+            .expect("трек в списке")
+            .state = TrackState::Ok;
+        let reader = FakeReader::ok(TagInfo::default());
+        let mut client = client(reader.clone());
+
+        client.submit_unknown_tags(&state);
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .playlist
+                    .track(first)
+                    .is_some_and(|track| track.state == TrackState::Ok)
+            }),
+            "теги не пришли"
+        );
+        assert_eq!(reader.reads(), 1, "прочитан только трек без тегов");
+    }
+
+    /// Клиент без пула: запросы уходят в никуда, но приложение не падает.
+    #[test]
+    fn a_client_without_a_pool_survives_requests() {
+        let mut state = AppState::default();
+        let id = state.playlist.push(Path::new("/music/one.mp3"));
+        let mut client = LibraryClient::new_null();
+
+        client.submit_tags(vec![(id, PathBuf::from("/music/one.mp3"))]);
+        client.submit_scan(PathBuf::from("/music"));
+        client.submit_m3u(PathBuf::from("/music/list.m3u"));
+
+        assert!(!client.pump(&mut state), "без пула событий не бывает");
+        assert_eq!(
+            state.playlist.track(id).map(|track| track.state),
+            Some(TrackState::Unknown),
+            "состояние трека не изменилось"
+        );
+        assert!(state.error.is_none(), "ошибки быть не должно");
+    }
+}

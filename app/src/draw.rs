@@ -15,7 +15,7 @@ use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{PlaylistRow, PlaylistView};
-use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows};
+use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
 use crate::audio_client::{self, AudioClient};
 use crate::demo;
@@ -93,7 +93,9 @@ fn draw_content(
     match spec.kind {
         WindowKind::Player => {
             let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
-            player::draw(ui, palette, &player_view(state));
+            let content = player_content(state);
+            player::draw(ui, palette, &content.view);
+            draw_error(ui, palette, &content);
             handle_player_input(ui, state, &mut client);
         }
         WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
@@ -192,8 +194,11 @@ fn visible_row_count(state: &AppState, ui: &egui::Ui) -> usize {
 
 /// Длительность строки: пока тег не прочитан — прочерк, недоступный файл —
 /// пусто, и виджет покажет «нет файла» (`docs/05-playlist.md` §3).
+///
+/// Формат не поддерживается — тоже «нет файла»: в обоих случаях виджет
+/// рисует подпись цветом `accentAttention` (спека вехи §5.2).
 fn row_duration(track: &Track) -> Option<String> {
-    if track.state == TrackState::Missing {
+    if matches!(track.state, TrackState::Missing | TrackState::Unsupported) {
         return None;
     }
     Some(
@@ -218,25 +223,67 @@ fn format_time(duration: Duration) -> String {
 }
 
 /// Данные окна проигрывателя из состояния (INV-5).
-fn player_view(state: &AppState) -> PlayerView<'_> {
-    let title = state
-        .playlist
-        .current()
-        .map(|track| track.title.as_str())
-        .unwrap_or("");
-    let subtitle = state.subtitle.as_deref().unwrap_or("");
-    PlayerView {
-        title,
-        subtitle,
-        codec: state.codec.as_deref().unwrap_or(""),
-        position: state.position,
-        duration: state.duration.unwrap_or(Duration::ZERO),
-        playing: state.transport == Transport::Playing,
-        loading: state.transport == Transport::Loading,
-        volume: state.volume,
-        // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
-        spectrum: [0.0; player::SPECTRUM_BARS],
+struct PlayerContent<'a> {
+    /// Данные виджета.
+    view: PlayerView<'a>,
+    /// Сообщение об ошибке — если есть.
+    error: Option<&'a str>,
+}
+
+/// Собрать данные окна проигрывателя из состояния (INV-5).
+///
+/// Ошибка из состояния занимает место подзаголовка: счётчик прерываний при
+/// ошибке не показывается — ошибка важнее.
+fn player_content(state: &AppState) -> PlayerContent<'_> {
+    let error = state.error.as_deref();
+    PlayerContent {
+        view: PlayerView {
+            title: state
+                .playlist
+                .current()
+                .map(|track| track.title.as_str())
+                .unwrap_or(""),
+            subtitle: match error {
+                Some(_) => "",
+                None => state.subtitle.as_deref().unwrap_or(""),
+            },
+            codec: state.codec.as_deref().unwrap_or(""),
+            position: state.position,
+            duration: state.duration.unwrap_or(Duration::ZERO),
+            playing: state.transport == Transport::Playing,
+            loading: state.transport == Transport::Loading,
+            volume: state.volume,
+            // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
+            spectrum: [0.0; player::SPECTRUM_BARS],
+        },
+        error,
     }
+}
+
+/// Сообщение об ошибке — подписью в окне проигрывателя.
+///
+/// Место — подзаголовок окна: там же счётчик прерываний, но при ошибке он
+/// не нужен. Цвет — `palette.error` (INV-1), текст уже переведён (INV-9):
+/// приложение само собирает его из ключа и пути (`app/src/library_client.rs`).
+///
+/// Баннера ошибок в макете нет (`docs/02-ui-spec.md`, §2): сообщение показано
+/// минимально — одной строкой на месте подзаголовка. Полноценный баннер
+/// появится вместе с окном настроек.
+fn draw_error(ui: &egui::Ui, palette: &theme::Palette, content: &PlayerContent<'_>) {
+    let Some(error) = content.error else {
+        return;
+    };
+    let origin = player_origin(ui);
+    let message = format!("{}: {}", i18n::t("player.error.label"), error);
+    text::draw_truncated(
+        ui,
+        origin + Vec2::new(player::SUBTITLE_X, player::SUBTITLE_Y - theme::TITLE_BAR_H),
+        egui::Align2::LEFT_CENTER,
+        &message,
+        theme::body_font(theme::TypeScale::footnote()),
+        theme::to_color32(palette.error),
+        player::TRACK_TITLE_MAX_W,
+    );
 }
 
 /// Обработать клики и колесо в окне проигрывателя.
@@ -553,4 +600,102 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
         egui::Theme::Light
     });
     theme::apply(ctx, theme);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gladplayer_library::Playlist;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// Трек с заданным состоянием файла.
+    fn track_with_state(state: TrackState) -> Track {
+        let mut playlist = Playlist::new();
+        let id = playlist.push(Path::new("/music/one.mp3"));
+        let track = playlist.track_mut(id).expect("трек в списке");
+        track.state = state;
+        playlist.items()[0].clone()
+    }
+
+    /// Файла нет или формат не тот: виджет покажет «нет файла» цветом
+    /// `accentAttention` (спека вехи §5.2).
+    #[test]
+    fn unavailable_file_has_no_duration_in_the_row() {
+        for state in [TrackState::Missing, TrackState::Unsupported] {
+            let track = track_with_state(state);
+            assert!(
+                row_duration(&track).is_none(),
+                "у трека в состоянии {state:?} длительности нет"
+            );
+        }
+    }
+
+    /// Теги ещё не прочитаны: вместо длительности — прочерк.
+    #[test]
+    fn unread_track_shows_a_placeholder() {
+        let track = track_with_state(TrackState::Unknown);
+        let placeholder = i18n::t("window.player.placeholder_dash");
+
+        assert_eq!(row_duration(&track).as_deref(), Some(placeholder.as_str()));
+    }
+
+    /// Теги прочитаны, длительность известна: в строке видно время.
+    #[test]
+    fn read_track_shows_its_duration() {
+        let mut playlist = Playlist::new();
+        let id = playlist.push(Path::new("/music/one.mp3"));
+        let track = playlist.track_mut(id).expect("трек в списке");
+        track.state = TrackState::Ok;
+        track.duration = Some(Duration::from_secs(125));
+        let track = playlist.items()[0].clone();
+
+        assert_eq!(row_duration(&track).as_deref(), Some("2:05"));
+    }
+
+    /// Теги прочитаны, но длительности в них нет: время придёт из движка,
+    /// а пока — прочерк.
+    #[test]
+    fn read_track_without_duration_shows_a_placeholder() {
+        let track = track_with_state(TrackState::Ok);
+        let placeholder = i18n::t("window.player.placeholder_dash");
+
+        assert_eq!(row_duration(&track).as_deref(), Some(placeholder.as_str()));
+    }
+
+    /// Ошибка из состояния доходит до отрисовки: она занимает подзаголовок
+    /// окна проигрывателя.
+    #[test]
+    fn an_error_reaches_the_drawing_data() {
+        let state = AppState {
+            error: Some("Не удалось прочитать каталог".to_owned()),
+            ..AppState::default()
+        };
+
+        let content = player_content(&state);
+
+        assert_eq!(
+            content.error,
+            Some("Не удалось прочитать каталог"),
+            "ошибка не попала в данные отрисовки"
+        );
+        assert!(
+            content.view.subtitle.is_empty(),
+            "подзаголовок уступает место ошибке"
+        );
+    }
+
+    /// Ошибки нет — подзаголовок на месте: счётчик прерываний виден.
+    #[test]
+    fn a_subtitle_is_kept_without_an_error() {
+        let state = AppState {
+            subtitle: Some("прерывания: 3".to_owned()),
+            ..AppState::default()
+        };
+
+        let content = player_content(&state);
+
+        assert_eq!(content.view.subtitle, "прерывания: 3");
+        assert!(content.error.is_none(), "ошибки быть не должно");
+    }
 }

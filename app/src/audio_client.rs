@@ -135,6 +135,16 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
         } => {
             state.duration = duration;
             state.codec = Some(codec.to_owned());
+            // Длительность из движка — в трек плейлиста: тег её мог не
+            // содержать, а в списке время должно быть (`docs/05-playlist.md`
+            // §3).
+            let current = state.playlist.current().map(|track| track.id);
+            if let Some(current) = current
+                && let Some(track) = state.playlist.track_mut(current)
+                && track.duration.is_none()
+            {
+                track.duration = duration;
+            }
             // Новый трек — отсчёт с нуля (INV-5).
             state.position = Duration::ZERO;
             state.seek_target = None;
@@ -643,6 +653,61 @@ mod tests {
 
         assert_eq!(state.duration, Some(Duration::from_secs(180)));
         assert_eq!(state.codec.as_deref(), Some("flac"));
+    }
+
+    /// Длительность из движка попадает в трек плейлиста.
+    ///
+    /// Тег длительности может её не содержать: тогда время восстанавливается
+    /// при первом воспроизведении (`docs/05-playlist.md`, §3).
+    #[test]
+    fn the_loaded_event_writes_the_duration_into_the_track() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+        let id = state.playlist.current().expect("играющий трек").id;
+
+        apply_event(
+            Event::Loaded {
+                duration: Some(Duration::from_secs(180)),
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "flac",
+            },
+            &mut state,
+            &mut client,
+        );
+
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.duration, Some(Duration::from_secs(180)));
+    }
+
+    /// Длительность из движка не затирает ту, что уже известна.
+    ///
+    /// Длительность из тега точнее: движок дописывает её только тогда,
+    /// когда её ещё нет (спека вехи §5.3).
+    #[test]
+    fn the_loaded_event_keeps_a_known_duration() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+        let id = state.playlist.current().expect("играющий трек").id;
+        state
+            .playlist
+            .track_mut(id)
+            .expect("трек в списке")
+            .duration = Some(Duration::from_secs(90));
+
+        apply_event(
+            Event::Loaded {
+                duration: Some(Duration::from_secs(180)),
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "flac",
+            },
+            &mut state,
+            &mut client,
+        );
+
+        let track = state.playlist.track(id).expect("трек в списке");
+        assert_eq!(track.duration, Some(Duration::from_secs(90)));
     }
 
     /// После авто-перехода сведения о треке — от нового трека.
