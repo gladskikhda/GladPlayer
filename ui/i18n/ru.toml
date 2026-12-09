@@ -49,6 +49,7 @@ window.playlist.empty = "плейлист пуст"
 window.playlist.empty_hint = "Перетащите файлы или нажмите + ФАЙЛ"
 
 player.underruns = "прерывания"
+player.error.label = "Ошибка"
 player.error.device = "Устройство вывода недоступно"
 player.error.open = "Файл не открыт"
 player.error.format = "Формат не поддерживается"

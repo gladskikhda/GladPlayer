@@ -6,12 +6,22 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gladplayer_app::library_client::LibraryClient;
 use gladplayer_app::state::AppState;
 use gladplayer_library::TrackState;
 use gladplayer_library::tags::{TagError, TagInfo, TagReader};
+
+/// Сколько ждать ответа пула: с запасом на медленный CI.
+///
+/// Пул работает в фоне, а на Windows первый запуск платит за создание
+/// потоков и за сканеры антивируса: ждать приходится дольше, чем обычно.
+/// Бюджет нужен только при падении — при успехе тест возвращается сразу.
+const WAIT_BUDGET: Duration = Duration::from_secs(5);
+
+/// Шаг ожидания: как часто проверять состояние.
+const WAIT_STEP: Duration = Duration::from_millis(2);
 
 /// Читатель-подделка: «один» читается как есть, «два» — как недоступный.
 struct FakeReader;
@@ -38,28 +48,52 @@ fn pump_until(
     state: &mut AppState,
     done: impl Fn(&AppState) -> bool,
 ) -> bool {
-    for _ in 0..500 {
+    let deadline = Instant::now() + WAIT_BUDGET;
+    while Instant::now() < deadline {
         client.pump(state);
         if done(state) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(WAIT_STEP);
     }
     false
 }
 
 /// Каталог фикстуры с одним аудиофайлом: имя уникально на каждый тест.
-fn fixture(name: &str) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |value| value.as_nanos());
-    let root = std::env::temp_dir().join(format!(
-        "gladplayer-app-it-{name}-{}-{nanos}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&root).expect("каталог фикстуры создан");
-    std::fs::write(root.join("one.mp3"), b"fixture").expect("файл фикстуры записан");
-    root
+///
+/// Каталог убирается сам, даже если тест упал: иначе в `%TEMP%` остаются
+/// хвосты от каждого красного прогона.
+struct Fixture {
+    /// Путь к каталогу фикстуры.
+    path: PathBuf,
+}
+
+impl Fixture {
+    /// Создать каталог с одним аудиофайлом.
+    fn new(name: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "gladplayer-app-it-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("каталог фикстуры создан");
+        std::fs::write(path.join("one.mp3"), b"fixture").expect("файл фикстуры записан");
+        Self { path }
+    }
+
+    /// Путь к каталогу фикстуры.
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // Уборка не должна ронять тест: каталог могли убрать заранее.
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 /// Теги из пула доливаются в плейлист, недоступный файл помечается
@@ -99,16 +133,15 @@ fn tags_from_the_pool_fill_the_playlist_and_mark_a_missing_file() {
 /// (спека вехи §4.2: «сам обход каталога — тоже работа io-пула»).
 #[test]
 fn a_scan_from_the_pool_fills_the_playlist() {
-    let dir = fixture("scan");
+    let dir = Fixture::new("scan");
     let mut state = AppState::default();
     let mut client = LibraryClient::with_reader(Arc::new(FakeReader)).expect("пул собран");
 
-    client.submit_scan(dir.clone());
+    client.submit_scan(dir.path().to_path_buf());
 
     assert!(
         pump_until(&mut client, &mut state, |state| !state.playlist.is_empty()),
         "обход не пришёл"
     );
     assert_eq!(state.playlist.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }

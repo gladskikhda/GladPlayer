@@ -258,7 +258,17 @@ mod tests {
     use gladplayer_library::tags::{TagError, TagInfo};
     use std::path::Path;
     use std::sync::Mutex;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    /// Сколько ждать ответа пула: с запасом на медленный CI.
+    ///
+    /// Пул работает в фоне, а на Windows первый запуск платит за создание
+    /// потоков и за сканеры антивируса: ждать приходится дольше, чем обычно.
+    /// Бюджет нужен только при падении — при успехе тест возвращается сразу.
+    const WAIT_BUDGET: Duration = Duration::from_secs(5);
+
+    /// Шаг ожидания: как часто проверять состояние.
+    const WAIT_STEP: Duration = Duration::from_millis(2);
 
     /// Читатель-подделка: отдаёт заранее заданный результат и считает
     /// прочитанные файлы.
@@ -322,12 +332,13 @@ mod tests {
         state: &mut AppState,
         done: impl Fn(&AppState) -> bool,
     ) -> bool {
-        for _ in 0..500 {
+        let deadline = Instant::now() + WAIT_BUDGET;
+        while Instant::now() < deadline {
             client.pump(state);
             if done(state) {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(WAIT_STEP);
         }
         false
     }
@@ -336,27 +347,51 @@ mod tests {
     ///
     /// `true` — насос сообщил, что событие применено.
     fn pump_applied(client: &mut LibraryClient, state: &mut AppState) -> bool {
-        for _ in 0..500 {
+        let deadline = Instant::now() + WAIT_BUDGET;
+        while Instant::now() < deadline {
             if client.pump(state) {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(WAIT_STEP);
         }
         false
     }
 
     /// Каталог фикстуры с одним аудиофайлом: имя уникально на каждый тест.
-    fn fixture(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |value| value.as_nanos());
-        let root = std::env::temp_dir().join(format!(
-            "gladplayer-app-{name}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("каталог фикстуры создан");
-        std::fs::write(root.join("one.mp3"), b"fixture").expect("файл фикстуры записан");
-        root
+    ///
+    /// Каталог убирается сам, даже если тест упал: иначе в `%TEMP%` остаются
+    /// хвосты от каждого красного прогона.
+    struct Fixture {
+        /// Путь к каталогу фикстуры.
+        path: PathBuf,
+    }
+
+    impl Fixture {
+        /// Создать каталог с одним аудиофайлом.
+        fn new(name: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |value| value.as_nanos());
+            let path = std::env::temp_dir().join(format!(
+                "gladplayer-app-{name}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("каталог фикстуры создан");
+            std::fs::write(path.join("one.mp3"), b"fixture").expect("файл фикстуры записан");
+            Self { path }
+        }
+
+        /// Путь к каталогу фикстуры.
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Уборка не должна ронять тест: каталог могли убрать заранее.
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 
     /// Теги читаются в фоне и применяются к плейлисту.
@@ -429,18 +464,17 @@ mod tests {
     /// Обход каталога: найденные файлы попадают в плейлист.
     #[test]
     fn scan_result_adds_tracks_to_the_playlist() {
-        let dir = fixture("scan");
+        let dir = Fixture::new("scan");
         let mut state = AppState::default();
         let mut client = client(FakeReader::ok(TagInfo::default()));
 
-        client.submit_scan(dir.clone());
+        client.submit_scan(dir.path().to_path_buf());
 
         assert!(
             pump_until(&mut client, &mut state, |state| !state.playlist.is_empty()),
             "треки не добавились"
         );
         assert_eq!(state.playlist.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Недоступный каталог: пользователь видит, что именно не прочиталось.
@@ -494,20 +528,19 @@ mod tests {
     /// Чтение плейлиста: записи попадают в плейлист.
     #[test]
     fn m3u_result_adds_tracks_to_the_playlist() {
-        let dir = fixture("m3u");
-        let playlist = dir.join("list.m3u");
+        let dir = Fixture::new("m3u");
+        let playlist = dir.path().join("list.m3u");
         std::fs::write(&playlist, "#EXTM3U\ntrack.mp3\n").expect("плейлист записан");
         let mut state = AppState::default();
         let mut client = client(FakeReader::ok(TagInfo::default()));
 
-        client.submit_m3u(playlist.clone());
+        client.submit_m3u(playlist);
 
         assert!(
             pump_until(&mut client, &mut state, |state| !state.playlist.is_empty()),
             "треки не добавились"
         );
         assert_eq!(state.playlist.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Насос сообщает, что событие применено: без этого интерфейс не

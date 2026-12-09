@@ -49,6 +49,7 @@ window.playlist.empty = "playlist is empty"
 window.playlist.empty_hint = "Drop files or press + FILE"
 
 player.underruns = "dropouts"
+player.error.label = "Error"
 player.error.device = "Output device is unavailable"
 player.error.open = "File could not be opened"
 player.error.format = "Unsupported format"
