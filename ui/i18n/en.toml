@@ -37,6 +37,9 @@ window.eq.freq.10 = "16K"
 
 window.playlist.search = "Search"
 window.playlist.tracks = "tracks"
+# Counter: the format is translated, the numbers are data (INV-9).
+window.playlist.counter_filtered = "{visible} of {total}"
+window.playlist.counter_total = "{total}"
 window.playlist.column.number = "#"
 window.playlist.column.title = "TITLE"
 window.playlist.column.duration = "DUR."

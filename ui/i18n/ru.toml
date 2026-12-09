@@ -37,6 +37,9 @@ window.eq.freq.10 = "16K"
 
 window.playlist.search = "Поиск"
 window.playlist.tracks = "треков"
+# Счётчик: формат переводим, числа — данные (INV-9).
+window.playlist.counter_filtered = "{visible} из {total}"
+window.playlist.counter_total = "{total}"
 window.playlist.column.number = "#"
 window.playlist.column.title = "НАЗВАНИЕ"
 window.playlist.column.duration = "ДЛИТ."

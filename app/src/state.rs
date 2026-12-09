@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{Pos2, Vec2};
 use gladplayer_audio::Transport;
@@ -24,6 +24,15 @@ pub type SharedState = Arc<Mutex<AppState>>;
 
 /// Громкость по умолчанию — как в макете (`docs/02-ui-spec.md`, P-15).
 pub const DEFAULT_VOLUME: f32 = 0.68;
+
+/// Задержка применения поиска, мс (`docs/05-playlist.md` §5).
+pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
+
+/// Порог списка, ниже которого поиск применяется мгновенно, треков.
+///
+/// Большой список пересчитывается на каждое нажатие, поэтому там запрос
+/// применяется с задержкой (`docs/05-playlist.md` §5).
+pub const SEARCH_INSTANT_LIMIT: usize = 2_000;
 
 /// Прямоугольник окна: позиция и размер.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -134,6 +143,16 @@ pub struct AppState {
     /// Прокрутка — часть состояния интерфейса (INV-5): виджет сообщает о
     /// ней действием, а решение принимает приложение.
     pub playlist_scroll: f32,
+    /// Текст в поле поиска: значение поля — источник истины (INV-5).
+    pub search_input: String,
+    /// Момент последнего изменения текста поиска: по нему считается
+    /// задержка применения (спека вехи §6).
+    pub search_changed_at: Option<Instant>,
+    /// Применённый поисковый запрос: `None` — фильтр выключен.
+    ///
+    /// Отличается от `search_input`, пока запрос ждёт задержки: счётчик
+    /// показывает состояние применённого фильтра, а не того, что набрано.
+    pub search_applied: Option<String>,
 }
 
 impl Default for AppState {
@@ -164,6 +183,9 @@ impl Default for AppState {
             previous_position: Duration::ZERO,
             ended: false,
             playlist_scroll: 0.0,
+            search_input: String::new(),
+            search_changed_at: None,
+            search_applied: None,
         }
     }
 }
@@ -295,6 +317,71 @@ impl AppState {
     pub fn clamp_playlist_scroll(&mut self, content_height: f32, list_height: f32) {
         let max = (content_height - list_height).max(0.0);
         self.playlist_scroll = self.playlist_scroll.clamp(0.0, max);
+    }
+
+    /// Изменился текст в поле поиска.
+    ///
+    /// Запрос запоминается сразу, а применяется с задержкой: пока идёт
+    /// ожидание, список остаётся прежним (`docs/05-playlist.md` §5).
+    pub fn set_search_input(&mut self, text: String) {
+        if text == self.search_input {
+            return;
+        }
+        self.search_input = text;
+        self.search_changed_at = Some(Instant::now());
+    }
+
+    /// Сколько осталось ждать до применения поиска: `None` — пора применять.
+    ///
+    /// `None` бывает и когда ждать нечего: запрос уже применён.
+    pub fn pending_search_delay(&self) -> Option<Duration> {
+        let changed_at = self.search_changed_at?;
+        self.search_delay(changed_at)
+    }
+
+    /// Применить поисковый запрос, если пришло время.
+    ///
+    /// Задержка — 120 мс после последнего изменения; в списке меньше
+    /// 2 000 треков поиск применяется сразу (`docs/05-playlist.md` §5).
+    /// Возвращает `true`, если запрос применён.
+    pub fn apply_pending_search(&mut self) -> bool {
+        let Some(changed_at) = self.search_changed_at else {
+            return false;
+        };
+        if self.search_delay(changed_at).is_some() {
+            return false;
+        }
+        self.search_changed_at = None;
+        self.apply_search();
+        true
+    }
+
+    /// Задержка до применения поиска: `None` — применять сейчас.
+    fn search_delay(&self, changed_at: Instant) -> Option<Duration> {
+        if self.playlist.len() < SEARCH_INSTANT_LIMIT {
+            return None;
+        }
+        let elapsed = changed_at.elapsed();
+        if elapsed >= SEARCH_DEBOUNCE {
+            return None;
+        }
+        Some(SEARCH_DEBOUNCE - elapsed)
+    }
+
+    /// Применить запрос к плейлисту.
+    ///
+    /// Фильтр активен, если в запросе есть слова: пустой запрос фильтр
+    /// выключает, и список становится полным (`library::filter::Filter`).
+    ///
+    /// Смена фильтра сбрасывает прокрутку в начало, а играющий трек
+    /// сохраняется по `TrackId` и не прокручивается в видимую область
+    /// (`docs/05-playlist.md` §4).
+    fn apply_search(&mut self) {
+        let query = self.search_input.clone();
+        let active = gladplayer_library::filter::Filter::new(&query).is_some();
+        self.playlist.set_filter(Some(&query));
+        self.search_applied = active.then_some(query);
+        self.playlist_scroll = 0.0;
     }
 }
 
@@ -485,5 +572,115 @@ mod tests {
         state.clamp_playlist_scroll(300.0, 200.0);
 
         assert_eq!(state.playlist_scroll, 100.0, "смещение в границах списка");
+    }
+
+    /// Плейлист с заданным числом треков: имена считаются от нуля.
+    ///
+    /// Имя файла входит в слепок поиска, поэтому запрос по нему находит
+    /// нужные треки (`docs/05-playlist.md` §5).
+    fn state_with_tracks(count: usize) -> AppState {
+        let mut state = AppState::default();
+        let paths: Vec<PathBuf> = (0..count)
+            .map(|index| PathBuf::from(format!("/music/трек-{index}.mp3")))
+            .collect();
+        state.playlist.extend(&paths);
+        state
+    }
+
+    /// Запрос, который находит ровно один трек: имя последнего.
+    ///
+    /// Имя целиком, а не часть: «трек-1» нашлось бы и в «трек-10».
+    fn query_for_last_track(count: usize) -> String {
+        format!("трек-{}", count - 1)
+    }
+
+    /// Задержка применения — 120 мс (`docs/05-playlist.md` §5).
+    #[test]
+    fn the_search_delay_is_120_ms() {
+        assert_eq!(SEARCH_DEBOUNCE, Duration::from_millis(120));
+    }
+
+    /// Список меньше 2 000 треков: поиск применяется сразу.
+    #[test]
+    fn a_small_list_applies_the_search_at_once() {
+        let mut state = state_with_tracks(10);
+
+        state.set_search_input(query_for_last_track(10));
+
+        assert!(
+            state.pending_search_delay().is_none(),
+            "малый список ждать не ждёт"
+        );
+        assert!(state.apply_pending_search(), "поиск применён");
+        assert_eq!(
+            state.playlist.visible().len(),
+            1,
+            "остался только найденный трек"
+        );
+        assert!(state.search_applied.is_some(), "фильтр активен");
+    }
+
+    /// Список больше 2 000 треков: поиск ждёт 120 мс после последнего
+    /// нажатия, а до этого список прежний.
+    #[test]
+    fn a_big_list_waits_for_the_delay() {
+        let count = SEARCH_INSTANT_LIMIT + 1;
+        let mut state = state_with_tracks(count);
+        let total = state.playlist.len();
+
+        state.set_search_input(query_for_last_track(count));
+
+        assert!(
+            state.pending_search_delay().is_some(),
+            "большой список ждёт задержку"
+        );
+        assert!(
+            !state.apply_pending_search(),
+            "до задержки поиск не применяется"
+        );
+        assert_eq!(
+            state.playlist.visible().len(),
+            total,
+            "список прежний: фильтр ещё не применён"
+        );
+        assert!(state.search_applied.is_none(), "фильтр не активен");
+
+        // Задержка прошла: момент изменения отодвинут в прошлое.
+        state.search_changed_at = Some(Instant::now() - SEARCH_DEBOUNCE - Duration::from_millis(1));
+
+        assert!(
+            state.apply_pending_search(),
+            "после задержки поиск применён"
+        );
+        assert_eq!(
+            state.playlist.visible().len(),
+            1,
+            "список сократился до найденного трека"
+        );
+        assert!(state.search_applied.is_some(), "фильтр активен");
+    }
+
+    /// Смена фильтра сбрасывает прокрутку в начало (`docs/05-playlist.md` §4).
+    #[test]
+    fn a_new_filter_resets_the_scroll() {
+        let mut state = state_with_tracks(10);
+        state.playlist_scroll = 500.0;
+
+        state.set_search_input(query_for_last_track(10));
+        state.apply_pending_search();
+
+        assert_eq!(state.playlist_scroll, 0.0, "прокрутка в начало");
+    }
+
+    /// Пустой запрос — фильтр выключен: список полный.
+    #[test]
+    fn an_empty_query_keeps_the_whole_list() {
+        let mut state = state_with_tracks(10);
+
+        state.set_search_input(String::new());
+        state.apply_pending_search();
+
+        assert!(state.search_applied.is_none(), "фильтр выключен");
+        assert_eq!(state.playlist.visible().len(), 10, "список полный");
     }
 }

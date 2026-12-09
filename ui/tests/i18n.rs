@@ -39,3 +39,38 @@ fn language_switches_without_restart() {
     i18n::set_language(Language::Ru);
     assert_eq!(i18n::language(), Language::Ru);
 }
+
+/// Формат счётчика задан ключом i18n: формат переводим, числа —
+/// данные (INV-9, спека вехи §6).
+#[test]
+fn the_counter_format_is_translated_and_numbers_are_substituted() {
+    let ru = i18n::t_with_for(
+        Language::Ru,
+        "window.playlist.counter_filtered",
+        &[("visible", "12"), ("total", "128")],
+    );
+    let en = i18n::t_with_for(
+        Language::En,
+        "window.playlist.counter_filtered",
+        &[("visible", "12"), ("total", "128")],
+    );
+
+    assert_eq!(ru, "12 из 128", "формат счётчика по-русски");
+    assert_eq!(en, "12 of 128", "формат счётчика по-английски");
+}
+
+/// Без фильтра счётчик — просто число треков.
+#[test]
+fn the_total_counter_is_only_a_number() {
+    for language in [Language::Ru, Language::En] {
+        assert_eq!(
+            i18n::t_with_for(
+                language,
+                "window.playlist.counter_total",
+                &[("total", "128")]
+            ),
+            "128",
+            "счётчик без фильтра — только число"
+        );
+    }
+}

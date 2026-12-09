@@ -101,11 +101,13 @@ fn draw_content(
         }
         WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
         WindowKind::Playlist => {
+            // Фильтр применяется в кадре: задержка считается от последнего
+            // изменения текста (спека вехи §6, `docs/05-playlist.md` §5).
+            update_search(ui, state);
             // Данные окна плейлиста — из состояния (INV-5).
             let data = playlist_data(state, ui);
             let view = PlaylistView {
-                // Поиск появится в задаче 13: до неё поле пустое.
-                query: "",
+                query: &data.query,
                 counter: &data.counter,
                 rows: &data.rows,
                 empty: data.scroll.total_rows == 0,
@@ -115,14 +117,16 @@ fn draw_content(
             };
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
-            apply_playlist_action(state, action, &data);
+            apply_playlist_action(ui.ctx(), state, action, &data);
         }
     }
 }
 
 /// Данные окна плейлиста, собранные из состояния (INV-5).
 struct PlaylistData {
-    /// Счётчик: «N треков · время».
+    /// Текст в поле поиска.
+    query: String,
+    /// Счётчик: «N из M» при активном фильтре, иначе «M».
     counter: String,
     /// Таймкод подвала: позиция и длительность играющего трека.
     footer_time: String,
@@ -138,19 +142,6 @@ struct PlaylistData {
 
 /// Собрать данные окна плейлиста из состояния.
 fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
-    let total: Duration = state
-        .playlist
-        .items()
-        .iter()
-        .filter_map(|track| track.duration)
-        .sum();
-    // Счётчик собирается здесь: слово «треков» переводимо (INV-9).
-    let counter = format!(
-        "{} {} · {}",
-        state.playlist.len(),
-        i18n::t("window.playlist.tracks"),
-        format_time(total)
-    );
     let footer_time = format!(
         "{} / {}",
         format_time(state.position),
@@ -173,7 +164,8 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
         playlist_rows::visible_range(total_rows, row_height, list_height, state.playlist_scroll);
     let rows = build_rows(state, &range);
     PlaylistData {
-        counter,
+        query: state.search_input.clone(),
+        counter: playlist_counter(state),
         footer_time,
         rows,
         scroll: PlaylistScroll {
@@ -183,6 +175,27 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
         },
         content_height,
         list_height,
+    }
+}
+
+/// Счётчик окна плейлиста: «N из M», если фильтр активен, иначе «M»
+/// (спека вехи §6, `docs/02-ui-spec.md` §4.2).
+///
+/// Числа — данные, формат — переводимая строка (INV-9): формат лежит в
+/// ключе i18n, числа подставляются.
+fn playlist_counter(state: &AppState) -> String {
+    let total = state.playlist.len().to_string();
+    if state.search_applied.is_some() {
+        let visible = state.playlist.visible().len().to_string();
+        i18n::t_with(
+            "window.playlist.counter_filtered",
+            &[("visible", visible.as_str()), ("total", total.as_str())],
+        )
+    } else {
+        i18n::t_with(
+            "window.playlist.counter_total",
+            &[("total", total.as_str())],
+        )
     }
 }
 
@@ -216,11 +229,41 @@ fn build_rows(state: &AppState, range: &Range<usize>) -> Vec<PlaylistRow> {
 
 /// Применить действие плейлиста: политику решает крейт `app` (INV-5).
 ///
-/// В задаче 12 виджет сообщает только о прокрутке: остальные действия
-/// появятся в задачах 13–15.
-fn apply_playlist_action(state: &mut AppState, action: PlaylistAction, data: &PlaylistData) {
-    if let PlaylistAction::Scrolled { delta } = action {
-        state.scroll_playlist(delta, data.content_height, data.list_height);
+/// В задаче 13 виджет сообщает о прокрутке и об изменении текста поиска;
+/// остальные действия появятся в задачах 14–15.
+fn apply_playlist_action(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    action: PlaylistAction,
+    data: &PlaylistData,
+) {
+    match action {
+        PlaylistAction::Scrolled { delta } => {
+            state.scroll_playlist(delta, data.content_height, data.list_height);
+        }
+        PlaylistAction::SearchChanged { text } => {
+            state.set_search_input(text);
+            // Нужен кадр: в нём запрос либо применится, либо встанет в
+            // очередь на задержку — иначе фильтр останется неприменённым
+            // (спека вехи §6).
+            ctx.request_repaint();
+        }
+        _ => {}
+    }
+}
+
+/// Применить поисковый запрос, если пришло время.
+///
+/// Пока запрос ждёт задержку, планируем перерисовку: egui сам кадры не
+/// рисует, а без перерисовки фильтр остался бы неприменённым (спека вехи §6).
+fn update_search(ui: &egui::Ui, state: &mut AppState) {
+    if let Some(delay) = state.pending_search_delay() {
+        ui.ctx().request_repaint_after(delay);
+        return;
+    }
+    if state.apply_pending_search() {
+        // Фильтр применён: список изменился — нужен кадр.
+        ui.ctx().request_repaint();
     }
 }
 
@@ -729,5 +772,42 @@ mod tests {
 
         assert_eq!(content.view.subtitle, "прерывания: 3");
         assert!(content.error.is_none(), "ошибки быть не должно");
+    }
+
+    /// Плейлист из двух треков: один найден поиском.
+    fn state_with_two_tracks() -> AppState {
+        let mut state = AppState::default();
+        state.playlist.push(Path::new("/music/one.mp3"));
+        state.playlist.push(Path::new("/music/two.mp3"));
+        state
+    }
+
+    /// Активный фильтр: счётчик показывает «N из M» (спека вехи §6).
+    ///
+    /// Формат берётся из i18n, поэтому проверка не зависит от языка.
+    #[test]
+    fn the_counter_shows_the_visible_and_the_total_counts() {
+        let mut state = state_with_two_tracks();
+        state.set_search_input("one".to_owned());
+        state.apply_pending_search();
+
+        let expected = i18n::t_with(
+            "window.playlist.counter_filtered",
+            &[("visible", "1"), ("total", "2")],
+        );
+        assert_eq!(
+            playlist_counter(&state),
+            expected,
+            "счётчик показывает «N из M»"
+        );
+    }
+
+    /// Без фильтра счётчик — просто «M» (спека вехи §6).
+    #[test]
+    fn the_counter_shows_only_the_total_without_a_filter() {
+        let state = state_with_two_tracks();
+
+        let expected = i18n::t_with("window.playlist.counter_total", &[("total", "2")]);
+        assert_eq!(playlist_counter(&state), expected, "счётчик показывает «M»");
     }
 }
