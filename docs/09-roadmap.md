@@ -160,12 +160,16 @@ AC: план не растёт более чем на 200 строк на зад
 Зона кода: `xtask/src/plan_check.rs`, `docs/superpowers/plans/`, `docs/adr/`.
 
 **M7-2 — область `plan-check`.** `CODE_ROOTS` покрывает `audio/src/`,
-`audio/tests/`, `library/src/`, `library/tests/`, `xtask/src/`, `xtask/tests/` —
-но не `audio/benches/` и не `docs/adr/`: снимок бенчмарка и снимок ADR в плане
-не сверяются.
-AC: снимок файла из `audio/benches/` сверяется побайтово; снимок ADR
-сверяется; негативный контроль — подмена файла ловится.
-Зона кода: `xtask/src/plan_check.rs`, `audio/benches/`, `docs/adr/`.
+`audio/tests/`, `audio/benches/`, `app/src/`, `app/tests/`, `library/src/`,
+`library/tests/`, `xtask/src/`, `xtask/tests/`; не покрывает `docs/adr/` — снимок
+ADR в плане не сверяется.
+AC: снимок ADR сверяется; негативный контроль — подмена файла ловится.
+Зона кода: `xtask/src/plan_check.rs`, `docs/adr/`.
+
+Часть M7-2 сделана при закрытии вехи M1 (2026-12-09): чтобы закрыть секции 13 и 14,
+`CODE_ROOTS` дополнен каталогами `app/src/`, `app/tests/` и `audio/benches/` — без
+этого `plan-check` давал бы `block-unmapped` на плане, который описывает саму задачу
+13 и бенчмарк задачи 14. Остался пробел `docs/adr/`.
 
 ---
 
