@@ -13,14 +13,21 @@
 //! приложение шлёт `Prefetch` для трека после следующего. Три трека подряд,
 //! каждый должен доиграть целиком.
 //!
+//! Четвёртый сценарий — сведения о треке: событие `Loaded` приходит на
+//! каждый трек, и при явной загрузке, и при авто-переходе. У каждого трека
+//! своя длительность и свой кодек: без события в интерфейсе остались бы
+//! сведения прежнего трека (`docs/04-audio.md`, §5).
+//!
 //! **Режим `realtime`:** null-бэкенд зовёт колбэк с темпом реального
 //! времени, поэтому позиция и голодания кольца видны честно. Окна
 //! ожидания щедрые: перегруженный раннер отдаёт темп ниже реального
 //! времени, и тест не должен падать из-за планировщика ОС.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gladplayer_audio::engine::Engine;
+use gladplayer_audio::event::Event;
 use gladplayer_audio::output::null::{NullBackend, NullMode};
 use gladplayer_audio::{Command, TrackSource};
 
@@ -61,6 +68,88 @@ const POLL: Duration = Duration::from_millis(20);
 /// Пауза после концов треков: движок шлёт счётчик underrun раз в секунду,
 /// поэтому ждём дольше секунды, чтобы последний тик попал в события.
 const SETTLE: Duration = Duration::from_millis(1500);
+
+/// Длительность WAV-фикстуры: столько же, сколько `common::FIXTURE_SECONDS`.
+const WAV_TRACK: Duration = Duration::from_millis(700);
+
+/// Длительность тишины второго трека: она длиннее первого и кодек другой.
+const SECOND_TRACK: Duration = Duration::from_millis(1200);
+
+/// Длительность эталонного FLAC: одна секунда (`audio/tests/fixtures/README.md`).
+const FLAC_TRACK: Duration = Duration::from_millis(1000);
+
+/// Допуск на длительность трека: как в `docs/04-audio.md`, §9.
+const DURATION_TOLERANCE: Duration = Duration::from_millis(20);
+
+/// Журнал важных событий: конец трека и загрузка.
+#[derive(Default)]
+struct Journal {
+    /// События в том порядке, в каком их прислал движок.
+    events: Vec<Event>,
+}
+
+impl Journal {
+    /// Забрать события движка и оставить важные.
+    fn pump(&mut self, engine: &mut Engine) {
+        for event in engine.pump_events() {
+            match event {
+                Event::TrackEnded { .. } | Event::Loaded { .. } => self.events.push(event),
+                _ => {}
+            }
+        }
+    }
+
+    /// Сколько треков доиграло.
+    fn ended(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, Event::TrackEnded { .. }))
+            .count()
+    }
+
+    /// События загрузки в порядке следования.
+    fn loaded(&self) -> Vec<&Event> {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, Event::Loaded { .. }))
+            .collect()
+    }
+
+    /// Отчёт для сообщения об ошибке: видно, что именно произошло.
+    fn report(&self) -> String {
+        format!("{:?}", self.events)
+    }
+}
+
+/// Проверить сведения о треке: длительность с допуском, частоту, каналы, кодек.
+fn assert_track(event: &Event, duration: Duration, codec: &str, report: &str) {
+    let Event::Loaded {
+        duration: actual,
+        sample_rate,
+        channels,
+        codec: actual_codec,
+    } = event
+    else {
+        panic!("событие не о загрузке: {report}");
+    };
+    let actual = actual.expect("длительность трека известна");
+    assert!(
+        actual.abs_diff(duration) <= DURATION_TOLERANCE,
+        "длительность {actual:?}, ожидалось {duration:?}: сведения от прежнего трека: {report}"
+    );
+    assert_eq!(
+        *sample_rate, 48_000,
+        "частота {sample_rate} Гц, ожидалось 48000: сведения от прежнего трека: {report}"
+    );
+    assert_eq!(
+        *channels, 2,
+        "каналов {channels}, ожидалось два: сведения от прежнего трека: {report}"
+    );
+    assert_eq!(
+        *actual_codec, codec,
+        "кодек {actual_codec:?}, ожидалось {codec:?}: сведения от прежнего трека: {report}"
+    );
+}
 
 /// Дождаться концов двух треков и дренировать события.
 ///
@@ -120,8 +209,9 @@ fn next_track_plays_itself_after_the_current_one_ends() {
     );
     assert_eq!(
         watch.loaded,
-        1,
-        "трек перезагружали вместо перехода по pre-roll: {}",
+        2,
+        "загрузка пришла не на каждый трек: сведения прежнего трека остались бы \
+         в интерфейсе: {}",
         watch.report(elapsed)
     );
     assert_eq!(
@@ -228,8 +318,9 @@ fn next_file_track_plays_after_the_current_one_ends() {
     );
     assert_eq!(
         watch.loaded,
-        1,
-        "трек перезагружали вместо перехода по pre-roll: {}",
+        2,
+        "загрузка пришла не на каждый трек: сведения прежнего трека остались бы \
+         в интерфейсе: {}",
         watch.report(elapsed)
     );
     assert_eq!(
@@ -355,11 +446,115 @@ fn the_app_prefetch_after_track_ended_keeps_the_chain() {
         "переход состоялся не для всех треков: {report}"
     );
     assert_eq!(
-        watch.loaded, 1,
-        "трек перезагружали вместо перехода по pre-roll: {report}"
+        watch.loaded, 3,
+        "загрузка пришла не на каждый трек: сведения прежнего трека остались бы \
+         в интерфейсе: {report}"
     );
     assert_eq!(
         watch.underruns, 0,
         "были голодания кольца — на стыке щелчок: {report}"
     );
+}
+
+/// Сведения о треке приходят на каждый трек: и при загрузке, и при переходе.
+///
+/// Три трека подряд, у каждого своя длительность и свой кодек: WAV-файл,
+/// тишина и FLAC. Событие `Loaded` должно прийти трижды — при явной загрузке
+/// первого трека и при двух авто-переходах, — и каждый раз сведениями своего
+/// трека (`docs/04-audio.md`, §5).
+///
+/// Порядок тоже важен: конец прежнего трека приходит раньше загрузки
+/// следующего, иначе приложение откатит интерфейс к уже доигравшему треку.
+///
+/// Ловит дефект: без события на авто-переходе длительность и кодек в
+/// интерфейсе остались бы от прежнего трека — а играет уже следующий.
+#[test]
+fn every_track_reports_its_own_loaded_event() {
+    let first = fixture_path("loaded-first.wav");
+    write_fixture(&first, common::FIRST);
+    // Третий трек — эталонный FLAC из репозитория: у него свой кодек и своя
+    // длительность (`audio/tests/fixtures/README.md`).
+    let third = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/binaries/tone_48000_mono.flac");
+
+    let mut engine = engine();
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(first),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    // Второй трек — тишина: у него другой кодек и другая длительность.
+    engine
+        .send(Command::Prefetch {
+            source: TrackSource::Silent {
+                duration: SECOND_TRACK,
+            },
+        })
+        .expect("команда принята");
+
+    let mut journal = Journal::default();
+    let mut requested_third = false;
+    let started = Instant::now();
+    let deadline = started + DEADLINE;
+    while journal.ended() < 3 && Instant::now() < deadline {
+        std::thread::sleep(POLL);
+        journal.pump(&mut engine);
+        // Приложение по концу трека просит следующий за следующим.
+        if !requested_third && journal.ended() >= 1 {
+            engine
+                .send(Command::Prefetch {
+                    source: TrackSource::Path(third.clone()),
+                })
+                .expect("команда принята");
+            requested_third = true;
+        }
+    }
+    // Дренирование: последние кадры и события приходят позже.
+    let settle_deadline = Instant::now() + SETTLE;
+    while Instant::now() < settle_deadline {
+        std::thread::sleep(POLL);
+        journal.pump(&mut engine);
+    }
+
+    let report = journal.report();
+    assert_eq!(
+        journal.ended(),
+        3,
+        "переход состоялся не для всех треков: {report}"
+    );
+
+    // Порядок: загрузка трека идёт после конца прежнего.
+    let kinds: Vec<&str> = journal
+        .events
+        .iter()
+        .map(|event| match event {
+            Event::TrackEnded { .. } => "конец",
+            _ => "загрузка",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "загрузка",
+            "конец",
+            "загрузка",
+            "конец",
+            "загрузка",
+            "конец"
+        ],
+        "нарушен порядок событий: загрузка нового трека должна идти после \
+         конца прежнего: {report}"
+    );
+
+    // Сведения: у каждого трека свои.
+    let loaded = journal.loaded();
+    assert_eq!(
+        loaded.len(),
+        3,
+        "загрузка пришла не на каждый трек: {report}"
+    );
+    assert_track(loaded[0], WAV_TRACK, "WAV", &report);
+    assert_track(loaded[1], SECOND_TRACK, "SILENCE", &report);
+    assert_track(loaded[2], FLAC_TRACK, "FLAC", &report);
 }
