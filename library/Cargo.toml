@@ -17,3 +17,8 @@ crossbeam-channel = { workspace = true }
 
 [lints]
 workspace = true
+
+# Бенчмарки бюджетов (docs/08-quality.md, §3) — задача 17:
+# `library/benches/filter.rs` и `library/benches/import.rs`.
+[dev-dependencies]
+criterion = { workspace = true }
