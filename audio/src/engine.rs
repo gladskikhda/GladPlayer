@@ -742,14 +742,29 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                     if ready && has_next {
                         // Переход: следующий трек становится текущим, кольца
                         // меняются ролями.
-                        switch_to_prefill(
+                        if let Some(info) = switch_to_prefill(
                             &mut state,
                             &mut write_ring,
                             &decoded,
                             &producer,
                             &prefill_producer,
                             &shared,
-                        );
+                        ) {
+                            // Событие загрузки — на каждый трек: и при явной
+                            // загрузке, и при авто-переходе. Без него
+                            // длительность и кодек в интерфейсе остались бы
+                            // от прежнего трека (`docs/04-audio.md`, §5).
+                            send_event(
+                                &events,
+                                &events_in,
+                                Event::Loaded {
+                                    duration: info.duration,
+                                    sample_rate: info.sample_rate,
+                                    channels: OUTPUT_CHANNELS as u8,
+                                    codec: info.codec,
+                                },
+                            );
+                        }
                     } else {
                         // Следующего трека нет: движок встаёт — приложение
                         // пришлёт `Load` (`docs/04-audio.md`, §10).
@@ -1187,6 +1202,21 @@ fn decode_block(state: &mut DecoderState) -> Result<Option<Vec<f32>>, AudioError
     }
 }
 
+/// Сведения о треке, который стал текущим после перехода.
+///
+/// Движок отдаёт их приложению событием `Event::Loaded`: без этого в
+/// интерфейсе остались бы длительность и кодек прежнего трека, а играет уже
+/// следующий (`docs/04-audio.md`, §5).
+#[derive(Clone, Copy, Debug)]
+struct TrackInfo {
+    /// Оценка длительности, если известна.
+    duration: Option<Duration>,
+    /// Частота файла, Гц.
+    sample_rate: u32,
+    /// Кодек файла — для бейджа в интерфейсе.
+    codec: &'static str,
+}
+
 /// Переход на следующий трек: pre-roll становится текущим.
 ///
 /// Кольца меняются ролями, декодер следующего трека становится текущим,
@@ -1195,6 +1225,9 @@ fn decode_block(state: &mut DecoderState) -> Result<Option<Vec<f32>>, AudioError
 /// Переход происходит, когда кольцо уходящего трека опустело: его кадры
 /// дошли до устройства, и только теперь «конец трека» — факт, а не намёк
 /// (`docs/04-audio.md`, §2).
+///
+/// Возвращает сведения о новом текущем треке: их отдаёт приложению вызывающий
+/// код событием `Event::Loaded`. `None` — перехода не было.
 fn switch_to_prefill(
     state: &mut Option<DecoderState>,
     write_ring: &mut usize,
@@ -1202,15 +1235,19 @@ fn switch_to_prefill(
     producer: &RingProducer,
     prefill_producer: &RingProducer,
     shared: &Shared,
-) {
-    let Some(current) = state.as_mut() else {
-        return;
-    };
-    let Some(next) = current.next.take() else {
-        return;
-    };
+) -> Option<TrackInfo> {
+    let current = state.as_mut()?;
+    let next = current.next.take()?;
     let old_ring = *write_ring;
     current.decoder = next;
+    // Сведения о новом текущем треке: их отдаёт приложению вызывающий код
+    // событием `Event::Loaded`. Длительность и кодек — от нового декодера,
+    // а не от прежнего: в интерфейсе показывается играющий трек.
+    let info = TrackInfo {
+        duration: current.decoder.duration_hint(),
+        sample_rate: current.decoder.sample_rate(),
+        codec: current.decoder.codec(),
+    };
     // Хвост следующего трека — блок, который не поместился в кольцо
     // pre-roll, — не теряется: он переходит в хвост нового текущего трека
     // и будет записан в кольцо, когда в нём освободится место. Иначе на
@@ -1255,6 +1292,7 @@ fn switch_to_prefill(
         current.prefill_started = false;
         shared.request_prefill_flush();
     }
+    Some(info)
 }
 
 /// Декодировать блок у указанного декодера. Паника перехватывается: поток не
@@ -1919,7 +1957,8 @@ mod transition {
         switch_to_prefill,
     };
     use crate::command::Command;
-    use crate::decode::SilenceDecoder;
+    use crate::decode::{SilenceDecoder, TrackDecoder};
+    use crate::event::AudioError;
     use crate::mixer::Mixer;
     use crate::ring::{RingProducer, UnderrunCounter};
     use crate::track::TrackSource;
@@ -1958,15 +1997,23 @@ mod transition {
 
     /// Состояние декодера с подготовленным следующим треком.
     fn state() -> Option<DecoderState> {
+        state_with(
+            Box::new(SilenceDecoder::new(Duration::from_secs(1), 48_000)),
+            Box::new(SilenceDecoder::new(Duration::from_secs(1), 48_000)),
+        )
+    }
+
+    /// Состояние декодера с заданными текущим и следующим треками.
+    fn state_with(
+        current: Box<dyn TrackDecoder>,
+        next: Box<dyn TrackDecoder>,
+    ) -> Option<DecoderState> {
         Some(DecoderState {
-            decoder: Box::new(SilenceDecoder::new(Duration::from_secs(1), 48_000)),
+            decoder: current,
             transport: Transport::Playing,
             pending: Vec::new(),
             position_base: Duration::ZERO,
-            next: Some(Box::new(SilenceDecoder::new(
-                Duration::from_secs(1),
-                48_000,
-            ))),
+            next: Some(next),
             prefill_pending: Vec::new(),
             deferred_next: None,
             next_eof: false,
@@ -1974,6 +2021,38 @@ mod transition {
             ended_sent: false,
             prefill_started: false,
         })
+    }
+
+    /// Декодер-заглушка: сведения о треке заданы явно.
+    ///
+    /// Нужен, чтобы у текущего и следующего трека были разные сведения: по
+    /// ним видно, чей декодер стал текущим после смены колец.
+    struct StubDecoder {
+        duration: Duration,
+        sample_rate: u32,
+        codec: &'static str,
+    }
+
+    impl TrackDecoder for StubDecoder {
+        fn decode_next(&mut self) -> Result<Option<Vec<f32>>, AudioError> {
+            Ok(None)
+        }
+
+        fn duration_hint(&self) -> Option<Duration> {
+            Some(self.duration)
+        }
+
+        fn sample_rate(&self) -> u32 {
+            self.sample_rate
+        }
+
+        fn codec(&self) -> &'static str {
+            self.codec
+        }
+
+        fn seek(&mut self, _position: Duration) -> Result<(), AudioError> {
+            Ok(())
+        }
     }
 
     /// Хвост уходящего трека доходит до устройства.
@@ -2162,6 +2241,71 @@ mod transition {
             !shared.ready[0].load(Ordering::Relaxed),
             "у переработанного кольца осталась протухшая готовность: \
              переход пошёл бы по прежнему следующему треку"
+        );
+    }
+
+    /// После смены колец сведения — от нового текущего трека.
+    ///
+    /// Сведения о треке движок отдаёт событием `Event::Loaded` при переходе.
+    /// Если бы они достались прежнему треку, в интерфейсе остались бы чужие
+    /// длительность и кодек — при том, что играет уже следующий трек
+    /// (`docs/04-audio.md`, §5).
+    #[test]
+    fn the_track_info_after_the_switch_belongs_to_the_new_track() {
+        let channels = 2;
+        let (producer, _consumer) = RingProducer::new(channels);
+        let (prefill_producer, _prefill_consumer) = RingProducer::new(channels);
+        let shared = shared();
+        let decoded = AtomicU64::new(0);
+        let mut write_ring = 0usize;
+        let mut state = state_with(
+            Box::new(StubDecoder {
+                duration: Duration::from_secs(1),
+                sample_rate: 44_100,
+                codec: "MP3",
+            }),
+            Box::new(StubDecoder {
+                duration: Duration::from_secs(7),
+                sample_rate: 48_000,
+                codec: "FLAC",
+            }),
+        );
+
+        let info = switch_to_prefill(
+            &mut state,
+            &mut write_ring,
+            &decoded,
+            &producer,
+            &prefill_producer,
+            &shared,
+        )
+        .expect("переход состоялся: следующий трек был подготовлен");
+
+        assert_eq!(
+            info.duration,
+            Some(Duration::from_secs(7)),
+            "длительность взята от прежнего трека: в интерфейсе она должна \
+             быть от нового"
+        );
+        assert_eq!(info.sample_rate, 48_000, "частота взята от прежнего трека");
+        assert_eq!(info.codec, "FLAC", "кодек взят от прежнего трека");
+
+        // Сведения совпадают со сведениями текущего декодера после перехода.
+        let current = state.as_ref().expect("состояние на месте");
+        assert_eq!(
+            current.decoder.duration_hint(),
+            info.duration,
+            "сведения разошлись с текущим декодером после смены колец"
+        );
+        assert_eq!(
+            current.decoder.sample_rate(),
+            info.sample_rate,
+            "сведения разошлись с текущим декодером после смены колец"
+        );
+        assert_eq!(
+            current.decoder.codec(),
+            info.codec,
+            "сведения разошлись с текущим декодером после смены колец"
         );
     }
 }
