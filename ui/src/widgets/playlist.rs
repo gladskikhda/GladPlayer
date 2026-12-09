@@ -4,11 +4,18 @@
 //! окна — поле поиска, счётчик, шапка колонок и подвал; строки списка рисует
 //! модуль `playlist_rows` (виртуализация, INV-10).
 //!
+//! Виджет сообщает о действии (`PlaylistAction`), политику решает крейт
+//! `app`: так же, как рамка окна сообщает `FrameAction`
+//! (`docs/superpowers/specs/2026-12-09-m2-playlist-design.md`, §10.2).
+//!
 //! Координаты констант — от верхнего левого угла окна. Содержимое рисуется
 //! ниже титульной полосы: начало координат — `окно.min.y + 29`, а каждая
 //! координата `y` переводится один раз, как `y − theme::TITLE_BAR_H` (C22).
 
-use egui::{Align2, CornerRadius, Pos2, Rect, Vec2};
+use std::path::PathBuf;
+
+use egui::{Align2, CornerRadius, Modifiers, Pos2, Rect, Vec2};
+use gladplayer_library::TrackId;
 
 use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
 use crate::widgets::icons::Icon;
@@ -17,8 +24,8 @@ use crate::widgets::text::draw_tracked;
 use crate::{Density, i18n};
 
 pub use crate::widgets::playlist_rows::{
-    PlaylistRow, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT, ROW_MARKER_RIGHT, ROW_NUMBER_X,
-    ROW_TITLE_X, ROWS_TOP,
+    PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT, ROW_MARKER_RIGHT,
+    ROW_NUMBER_X, ROW_TITLE_X, ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
 };
 
 /// Ширина окна, px.
@@ -82,6 +89,76 @@ pub const PLAY_RADIUS: f32 = 10.0;
 /// Отступ разделителей от краёв окна, px.
 const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 
+/// Кнопка подвала плейлиста (L-7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaylistButton {
+    /// «+ ФАЙЛ»: добавить файлы в список.
+    Add,
+    /// «− ФАЙЛ»: убрать выделенное из списка.
+    Remove,
+    /// «ВСЕ»: выделить всё.
+    All,
+}
+
+/// Действие плейлиста.
+///
+/// Виджет только сообщает, что произошло; политику решает крейт `app`
+/// (INV-5) — так же, как `FrameAction` у рамки окна.
+///
+/// Форма — по дизайн-спеке вехи, §10.2. В задаче 12 виджет сообщает только о
+/// прокрутке: остальные действия появятся в задачах 13–15.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum PlaylistAction {
+    /// Ничего не произошло.
+    #[default]
+    None,
+    /// Клик по строке: выделение.
+    RowClicked {
+        /// Трек, по которому кликнули.
+        id: TrackId,
+        /// Индекс строки в видимом списке.
+        index: u32,
+        /// Клавиши-модификаторы в момент клика.
+        modifiers: Modifiers,
+    },
+    /// Двойной клик: играть трек.
+    RowActivated {
+        /// Трек, который нужно включить.
+        id: TrackId,
+    },
+    /// Клавиатурная навигация: переместить выделение.
+    SelectionMoved {
+        /// Новый выделенный трек; `None` — выделения нет.
+        id: Option<TrackId>,
+    },
+    /// Прокрутка списка.
+    Scrolled {
+        /// Дельта колеса, px (`egui::InputState::smooth_scroll_delta`).
+        delta: f32,
+    },
+    /// Изменился текст поиска.
+    SearchChanged {
+        /// Новый текст запроса.
+        text: String,
+    },
+    /// Нажата кнопка подвала.
+    Button(PlaylistButton),
+    /// Строку перетащили на новое место.
+    RowMoved {
+        /// Откуда перетащили (индекс в видимом списке).
+        from: u32,
+        /// Куда перетащили (индекс в видимом списке).
+        to: u32,
+    },
+    /// В окно бросили файлы.
+    FilesDropped {
+        /// Пути брошенных файлов.
+        paths: Vec<PathBuf>,
+        /// Индекс строки, между которой вставлять; `None` — в конец.
+        index: Option<u32>,
+    },
+}
+
 /// Данные окна плейлиста.
 #[derive(Clone, Debug)]
 pub struct PlaylistView<'a> {
@@ -90,7 +167,7 @@ pub struct PlaylistView<'a> {
     /// Счётчик: «128 треков · 8:42:19» — данные, а не переводимая строка
     /// (INV-9): это число треков и суммарное время, они не переводятся.
     pub counter: &'a str,
-    /// Строки списка.
+    /// Строки списка: только видимые (INV-10).
     pub rows: &'a [PlaylistRow],
     /// Список пуст.
     pub empty: bool,
@@ -98,10 +175,15 @@ pub struct PlaylistView<'a> {
     pub density: Density,
     /// Таймкод подвала: позиция и длительность трека.
     pub footer_time: &'a str,
+    /// Прокрутка: смещение и границы содержимого.
+    pub scroll: PlaylistScroll,
 }
 
 /// Нарисовать окно плейлиста.
-pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) {
+///
+/// Возвращает запрошенное действие: виджет сообщает, политику решает крейт
+/// `app` (INV-5).
+pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) -> PlaylistAction {
     // Содержимое рисуется ниже титульной полосы: начало области содержимого —
     // `окно.min.y + 29`, а координаты таблицы переводятся как
     // `y_содержимого = y_окна − 29` (C22, дизайн-спека, §6).
@@ -112,8 +194,8 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) {
 
     draw_search(ui, palette, view, origin, width);
     draw_header(ui, palette, origin, width);
-    // Строки рисует модуль строк: там виртуализация (INV-10) и пустое
-    // состояние (§4.2) — здесь они не дублируются.
+    // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
+    // скроллбара (L-10) и пустое состояние (§4.2) — здесь они не дублируются.
     playlist_rows::draw_rows(
         ui,
         palette,
@@ -123,8 +205,39 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlaylistView) {
         origin,
         width,
         height,
+        view.scroll,
     );
     draw_footer(ui, palette, view.footer_time, origin, width, height);
+
+    scroll_action(ui, view, origin, width, height)
+}
+
+/// Колесо над списком: виджет сообщает о прокрутке, решение — в `app`.
+///
+/// Берётся сглаженная дельта egui (`smooth_scroll_delta`): она размазана по
+/// кадрам, поэтому список идёт плавно, без рывков.
+///
+/// Знак дельты egui: положительная `y` двигает содержимое вниз, поэтому
+/// смещение прокрутки уменьшается — как в `egui::ScrollArea`.
+fn scroll_action(
+    ui: &egui::Ui,
+    view: &PlaylistView,
+    origin: Pos2,
+    width: f32,
+    height: f32,
+) -> PlaylistAction {
+    if view.empty {
+        return PlaylistAction::None;
+    }
+    let list = playlist_rows::list_rect(origin, width, height);
+    if !ui.rect_contains_pointer(list) {
+        return PlaylistAction::None;
+    }
+    let delta = ui.input(|input| input.smooth_scroll_delta.y);
+    if delta == 0.0 {
+        return PlaylistAction::None;
+    }
+    PlaylistAction::Scrolled { delta }
 }
 
 /// Поле поиска и счётчик (L-1, L-2).

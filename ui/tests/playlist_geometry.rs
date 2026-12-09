@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use egui_kittest::Harness;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::playlist::{self, PlaylistRow, PlaylistView};
+use gladplayer_ui::widgets::playlist::{self, PlaylistRow, PlaylistScroll, PlaylistView};
 
 /// Допуск сравнения координат, px.
 const EPS: f32 = 0.01;
@@ -132,6 +132,11 @@ fn view() -> PlaylistView<'static> {
         empty: false,
         density: Density::Cozy,
         footer_time: "1:42 / 4:07",
+        scroll: PlaylistScroll {
+            offset: 0.0,
+            total_rows: 7,
+            first_row: 0,
+        },
     }
 }
 
@@ -225,6 +230,50 @@ fn assert_near(actual: f32, expected: f32, what: &str) {
     assert!(
         (actual - expected).abs() < EPS,
         "{what}: ожидалось {expected}, получено {actual}"
+    );
+}
+
+/// L-10: ползунок скроллбара — ширина 3, без трека, минимальная длина 24.
+#[test]
+fn scrollbar_matches_spec() {
+    assert_eq!(playlist::SCROLLBAR_WIDTH, 3.0, "ширина ползунка");
+    assert_eq!(
+        playlist::SCROLLBAR_MIN_LENGTH,
+        24.0,
+        "минимальная длина ползунка"
+    );
+}
+
+/// §4.2: в кадре только видимые строки плюс 2 строки запаса.
+///
+/// Константа закреплена числом: проверка против самой себя ничего не
+/// сторожит — смена значения в коде прошла бы незамеченной.
+#[test]
+fn overscan_matches_spec() {
+    assert_eq!(
+        gladplayer_ui::widgets::playlist_rows::ROW_OVERSCAN,
+        2,
+        "число строк запаса сверху и снизу"
+    );
+}
+
+/// Правая граница окна: ползунок скроллбара стоит у неё (L-10).
+#[test]
+fn scrollbar_sits_at_the_right_edge() {
+    let list = gladplayer_ui::widgets::playlist_rows::list_rect(
+        egui::Pos2::ZERO,
+        playlist::WIDTH,
+        playlist::HEIGHT,
+    );
+    let content = 10_000.0 * theme::size::list_row_height(Density::Cozy);
+    let thumb = gladplayer_ui::widgets::playlist_rows::scrollbar_thumb(list, content, 0.0)
+        .expect("ползунок есть");
+
+    assert_eq!(thumb.width(), playlist::SCROLLBAR_WIDTH, "ширина ползунка");
+    assert!(
+        thumb.right() <= playlist::WIDTH && thumb.right() > playlist::WIDTH - 8.0,
+        "ползунок у правого края: {}",
+        thumb.right()
     );
 }
 

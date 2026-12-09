@@ -1,7 +1,13 @@
-//! Строки плейлиста: модель строки, виртуализация и отрисовка.
+//! Строки плейлиста: модель строки, виртуализация, скроллбар и пустое
+//! состояние.
 //!
-//! Виджет рисует только видимые строки (INV-10): диапазон считает чистая
-//! функция `visible_range`, лишнее обрезается по клип-ректу области списка.
+//! Виджет рисует только видимые строки (INV-10): диапазон строк считает
+//! приложение чистой функцией `visible_range`, а виджет по тому же диапазону
+//! ограничивает число нарисованных строк — даже если ему передали весь
+//! список. Лишнее обрезается ещё и по клип-ректу области списка.
+//! Смещение прокрутки приходит из состояния приложения (INV-5): виджет не
+//! хранит прокрутку у себя — он рисует по переданному смещению и сообщает о
+//! прокрутке действием.
 
 use std::ops::Range;
 
@@ -32,6 +38,11 @@ pub const FOOTER_RESERVE: f32 = 36.0;
 /// `docs/02-ui-spec.md`, §4.2: «в кадре только видимые + 2 строки запаса».
 pub const ROW_OVERSCAN: usize = 2;
 
+/// Ширина ползунка скроллбара, px (L-10).
+pub const SCROLLBAR_WIDTH: f32 = 3.0;
+/// Минимальная длина ползунка скроллбара, px (L-10).
+pub const SCROLLBAR_MIN_LENGTH: f32 = 24.0;
+
 /// Внутренний отступ фона выделенной строки, px.
 const ROW_INSET: f32 = theme::space::TINY;
 /// Половина высоты метки играющего трека, px (высота 14, §4.1).
@@ -39,20 +50,100 @@ const MARKER_HALF_H: f32 = 7.0;
 /// Смещение подсказки пустого состояния от центра области, px.
 const EMPTY_HINT_OFFSET: f32 = 18.0;
 
+/// Прокрутка списка: смещение и границы содержимого.
+///
+/// Смещение живёт в состоянии приложения (INV-5): виджет не хранит
+/// прокрутку у себя — он рисует по переданному смещению и сообщает о
+/// прокрутке действием.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlaylistScroll {
+    /// Смещение от начала содержимого, px.
+    pub offset: f32,
+    /// Число строк в содержимом (полный видимый список).
+    pub total_rows: usize,
+    /// Индекс первой строки среза `rows` в содержимом.
+    pub first_row: usize,
+}
+
 /// Диапазон строк, которые рисуются: видимые плюс запас.
 ///
-/// Чистая функция — её проверяет тест на большом списке. INV-10 запрещает
-/// цикл «по всем трекам» в отрисовке, поэтому виджет рисует только строки,
-/// попадающие в область списка, а остальное обрезается по клип-ректу.
-/// Смещения прокрутки нет: в M0-5 рисуется фиксированный набор (дизайн-спека,
-/// §10.7); виртуализация по прокрутке — задача M1.
-pub fn visible_range(rows: usize, row_height: f32, list_height: f32) -> Range<usize> {
+/// Чистая функция: диапазон строк считает приложение, а виджет по этому же
+/// диапазону ограничивает число нарисованных строк — INV-10 запрещает цикл
+/// «по всем трекам» в отрисовке. Лишнее обрезается ещё и по клип-ректу
+/// области списка.
+///
+/// `scroll_y` — смещение прокрутки от начала содержимого, px
+/// (`docs/05-playlist.md`, §4): `first = floor(scroll_y / row_h)`,
+/// `count = ceil(viewport_h / row_h) + 2`. Диапазон всегда в пределах
+/// `0..rows`: смещение за пределами содержимого даёт пустой диапазон, а не
+/// выход за список.
+pub fn visible_range(
+    rows: usize,
+    row_height: f32,
+    list_height: f32,
+    scroll_y: f32,
+) -> Range<usize> {
     if rows == 0 || row_height <= 0.0 || list_height <= 0.0 {
         return 0..0;
     }
+    let scroll_y = scroll_y.max(0.0);
+    let first = (scroll_y / row_height).floor() as usize;
     let visible = (list_height / row_height).ceil() as usize;
-    let last = visible.saturating_add(ROW_OVERSCAN).min(rows);
-    0..last
+    let count = visible.saturating_add(ROW_OVERSCAN);
+    let start = first.min(rows);
+    let end = start.saturating_add(count).min(rows);
+    start..end
+}
+
+/// Высота области списка в окне высотой `height`, px.
+///
+/// Область списка — от `ROWS_TOP` до разделителя подвала. Формула одна на
+/// виджет и приложение: иначе диапазон строк и ползунок скроллбара считались
+/// бы по разным высотам.
+pub fn list_height(height: f32) -> f32 {
+    height - FOOTER_RESERVE - ROWS_TOP
+}
+
+/// Прямоугольник области списка в координатах содержимого окна.
+///
+/// `origin` — начало координат содержимого (под титульной полосой), поэтому
+/// координаты таблицы переводятся один раз, как `y - theme::TITLE_BAR_H`
+/// (C22).
+pub fn list_rect(origin: Pos2, width: f32, height: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(origin.x, origin.y + ROWS_TOP - theme::TITLE_BAR_H),
+        Pos2::new(
+            origin.x + width,
+            origin.y + height - FOOTER_RESERVE - theme::TITLE_BAR_H,
+        ),
+    )
+}
+
+/// Прямоугольник ползунка скроллбара (L-10).
+///
+/// `None`, когда прокручивать нечего: содержимое помещается в область.
+///
+/// Длина ползунка пропорциональна видимой доле содержимого, но не короче
+/// `SCROLLBAR_MIN_LENGTH`; положение — по смещению. Трека нет: рисуется
+/// только ползунок.
+pub fn scrollbar_thumb(list: Rect, content_height: f32, offset: f32) -> Option<Rect> {
+    let viewport = list.height();
+    if viewport <= 0.0 || content_height <= viewport {
+        return None;
+    }
+    let length = (viewport * viewport / content_height)
+        .max(SCROLLBAR_MIN_LENGTH)
+        .min(viewport);
+    let max_offset = content_height - viewport;
+    let progress = (offset / max_offset).clamp(0.0, 1.0);
+    let top = list.top() + (viewport - length) * progress;
+    // Ползунок у правого края окна (L-10). Отступ на толщину рамки окна:
+    // рамка рисуется последней и закрыла бы внешний пиксель полоски.
+    let right = list.right() - theme::stroke::HAIRLINE;
+    Some(Rect::from_min_max(
+        Pos2::new(right - SCROLLBAR_WIDTH, top),
+        Pos2::new(right, top + length),
+    ))
 }
 
 /// Строка плейлиста.
@@ -70,12 +161,16 @@ pub struct PlaylistRow {
     pub selected: bool,
 }
 
-/// Нарисовать строки списка.
+/// Нарисовать строки списка и ползунок скроллбара.
 ///
 /// Начало координат — верх области содержимого (ниже титульной полосы);
 /// координаты таблицы переводятся как `y - theme::TITLE_BAR_H` (C22).
 /// Ширина и высота — размеры окна: правые колонки считаются от правого края,
 /// потому что окно ресайзится.
+///
+/// `rows` — срез строк, который готовит приложение; виджет сам ограничивает
+/// число нарисованных строк (INV-10), `scroll` — смещение прокрутки и
+/// границы содержимого: по ним считается положение строк и ползунка.
 // Линт отключён намеренно: модуль не зависит от модели окна (модель появится
 // в задаче 8b), поэтому данные приходят отдельными аргументами.
 #[allow(clippy::too_many_arguments)]
@@ -88,10 +183,12 @@ pub fn draw_rows(
     origin: Pos2,
     width: f32,
     height: f32,
+    scroll: PlaylistScroll,
 ) {
     let painter = ui.painter();
-    let list_top = origin.y + ROWS_TOP - theme::TITLE_BAR_H;
-    let list_bottom = origin.y + height - FOOTER_RESERVE - theme::TITLE_BAR_H;
+    let list = list_rect(origin, width, height);
+    let list_top = list.top();
+    let list_bottom = list.bottom();
 
     if empty {
         // Пустое состояние — по центру области списка (`docs/02-ui-spec.md`,
@@ -117,22 +214,31 @@ pub fn draw_rows(
 
     let row_height = theme::size::list_row_height(density);
 
-    // INV-10: рисуются только видимые строки (плюс запас). Диапазон считает
-    // чистая функция `visible_range`, лишнее обрезается по клип-ректу.
-    let range = visible_range(rows.len(), row_height, list_bottom - list_top);
-    let clip = Rect::from_min_max(
-        Pos2::new(origin.x, list_top),
-        Pos2::new(origin.x + width, list_bottom),
-    );
-    let painter = painter.with_clip_rect(clip);
+    // INV-10: в кадре только видимые строки (плюс запас). Диапазон строк
+    // считает приложение чистой функцией `visible_range`, а виджет по тому же
+    // диапазону ограничивает число нарисованных строк: даже если передали
+    // весь список, в кадр попадут только «видимые + запас». Лишнее обрезается
+    // ещё и по клип-ректу области списка.
+    //
+    // Высота области — та же формула `list_height`, что и у приложения: иначе
+    // виджет считал бы лимит по одной высоте, а приложение — по другой.
+    let limit = visible_range(
+        scroll.total_rows,
+        row_height,
+        list_height(height),
+        scroll.offset,
+    )
+    .len();
+    let painter = painter.with_clip_rect(list);
 
     // Колонка длительности привязана к правому краю окна: ширина меняется
     // при ресайзе, поэтому координата считается от ширины.
     let duration_x = origin.x + width - ROW_DURATION_RIGHT_OFFSET;
 
-    for index in range {
-        let row = &rows[index];
-        let top = list_top + index as f32 * row_height;
+    for (offset, row) in rows.iter().take(limit).enumerate() {
+        // Номер строки в содержимом: срез начинается с `first_row`.
+        let index = scroll.first_row + offset;
+        let top = list_top + index as f32 * row_height - scroll.offset;
         let center = Pos2::new(origin.x, top + row_height / 2.0);
 
         if row.selected || row.playing {
@@ -210,5 +316,17 @@ pub fn draw_rows(
             duration_font,
             duration_color,
         );
+    }
+
+    // Скроллбар L-10: только ползунок, без трека. Цвет — `border`, при
+    // наведении `textMuted`.
+    let content_height = scroll.total_rows as f32 * row_height;
+    if let Some(thumb) = scrollbar_thumb(list, content_height, scroll.offset) {
+        let color = if ui.rect_contains_pointer(thumb) {
+            palette.text_muted
+        } else {
+            palette.border
+        };
+        painter.rect_filled(thumb, CornerRadius::ZERO, theme::to_color32(color));
     }
 }
