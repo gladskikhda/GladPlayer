@@ -10,6 +10,16 @@ description = "Модель плейлиста, метаданные и поис
 
 [dependencies]
 gladplayer-store = { workspace = true }
+lofty = { workspace = true }
+unicode-normalization = { workspace = true }
+rayon = { workspace = true }
+crossbeam-channel = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true
+
+# Бенчмарки бюджетов (docs/08-quality.md, §3) — задача 17:
+# `library/benches/filter.rs` и `library/benches/import.rs`.
+[dev-dependencies]
+criterion = { workspace = true }
