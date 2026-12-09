@@ -37,6 +37,11 @@ const SEEK_TOLERANCE: Duration = Duration::from_secs(1);
 pub struct AudioClient {
     /// Движок; `None` — клиент без устройства вывода.
     engine: Option<Engine>,
+    /// Отправленные команды — для тестов крейта.
+    ///
+    /// В обычной сборке поля нет: записывать команды в проде незачем.
+    #[cfg(test)]
+    sent: Vec<Command>,
 }
 
 impl std::fmt::Debug for AudioClient {
@@ -57,6 +62,8 @@ impl AudioClient {
         let backend = gladplayer_audio::output::select_backend(None);
         Ok(Self {
             engine: Some(Engine::start(backend)?),
+            #[cfg(test)]
+            sent: Vec::new(),
         })
     }
 
@@ -65,11 +72,17 @@ impl AudioClient {
     /// Нужен, чтобы приложение запускалось на машине без звуковой карты
     /// (CI, тесты).
     pub fn new_null() -> Self {
-        Self { engine: None }
+        Self {
+            engine: None,
+            #[cfg(test)]
+            sent: Vec::new(),
+        }
     }
 
     /// Отправить команду. Ошибка — команда не доставлена.
     pub fn send(&mut self, command: Command) -> Result<(), AudioError> {
+        #[cfg(test)]
+        self.sent.push(command.clone());
         match self.engine.as_mut() {
             Some(engine) => engine.send(command),
             None => Ok(()),
@@ -88,6 +101,12 @@ impl AudioClient {
         for event in events {
             apply_event(event, state, self);
         }
+    }
+
+    /// Команды, отправленные клиенту, — для тестов крейта.
+    #[cfg(test)]
+    fn sent_commands(&self) -> &[Command] {
+        &self.sent
     }
 }
 
@@ -322,4 +341,254 @@ fn advance(client: &mut AudioClient, state: &mut AppState) {
     state.track_switched = true;
     // Готовим следующий за ним: он ляжет в pre-roll при следующем переходе.
     prefetch_next(client, state);
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gladplayer_ui::i18n::Language;
+    use std::path::Path;
+
+    /// Состояние с очередью из указанных треков.
+    fn state_with_queue(paths: &[&str]) -> AppState {
+        let mut state = AppState::default();
+        for path in paths {
+            state.queue.push(Path::new(path));
+        }
+        state
+    }
+
+    /// Отправленные команды загрузки с их источниками.
+    fn sent_loads(client: &AudioClient) -> Vec<TrackSource> {
+        client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Load { source, .. } => Some(source.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Отправленные команды `Prefetch` с их источниками.
+    fn sent_prefetches(client: &AudioClient) -> Vec<TrackSource> {
+        client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Prefetch { source } => Some(source.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Позиция не откатывается назад без причины.
+    #[test]
+    fn stale_position_is_ignored() {
+        let mut state = AppState {
+            position: Duration::from_secs(30),
+            ..AppState::default()
+        };
+
+        apply_position(Duration::from_secs(29), &mut state);
+
+        assert_eq!(state.position, Duration::from_secs(30));
+    }
+
+    /// После перемотки принимается отчёт рядом с целью, устаревший — нет.
+    #[test]
+    fn position_after_seek_is_accepted() {
+        let mut state = AppState {
+            position: Duration::from_secs(60),
+            seek_target: Some(Duration::from_secs(10)),
+            ..AppState::default()
+        };
+
+        // Событие до перемотки: цель ещё не достигнута.
+        apply_position(Duration::from_secs(59), &mut state);
+        assert_eq!(state.position, Duration::from_secs(60));
+
+        // Отчёт рядом с целью: перемотка состоялась.
+        apply_position(Duration::from_millis(10_100), &mut state);
+        assert_eq!(state.position, Duration::from_millis(10_100));
+    }
+
+    /// Новый трек начинает отсчёт заново.
+    #[test]
+    fn position_resets_after_track_switch() {
+        let mut state = AppState {
+            position: Duration::ZERO,
+            previous_position: Duration::from_secs(180),
+            track_switched: true,
+            ..AppState::default()
+        };
+
+        apply_position(Duration::from_millis(50), &mut state);
+
+        assert_eq!(state.position, Duration::from_millis(50));
+        assert!(!state.track_switched);
+    }
+
+    /// После авто-перехода отчёт прежнего трека игнорируется, отчёт нового
+    /// принимается как начало нового трека.
+    #[test]
+    fn position_after_auto_transition_follows_the_new_track() {
+        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        state.position = Duration::from_secs(180);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+
+        // Запоздалый отчёт прежнего трека: позиция нового не сдвигается.
+        apply_position(Duration::from_secs(181), &mut state);
+        assert_eq!(state.position, Duration::ZERO);
+        assert!(state.track_switched);
+
+        // Отчёт нового трека: он и есть начало.
+        apply_position(Duration::from_millis(50), &mut state);
+        assert_eq!(state.position, Duration::from_millis(50));
+        assert!(!state.track_switched);
+    }
+
+    /// На конце трека приложение двигает индекс очереди и не грузит
+    /// следующий трек: переход делает движок (`docs/04-audio.md`, §10).
+    #[test]
+    fn track_ended_advances_the_queue_without_load() {
+        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.position, Duration::ZERO);
+        assert!(state.track_switched);
+        assert!(
+            sent_loads(&client).is_empty(),
+            "переход делает движок: `Load` приложению не нужен"
+        );
+    }
+
+    /// На конце трека приложение готовит pre-roll для трека после играющего.
+    #[test]
+    fn track_ended_prefetches_the_track_after_the_next_one() {
+        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(
+            sent_prefetches(&client),
+            vec![TrackSource::Path("/music/three.mp3".into())]
+        );
+    }
+
+    /// Движок встал на границе треков: следующий трек грузится явно.
+    #[test]
+    fn stopped_loads_the_next_track_explicitly() {
+        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        // Движок сообщил о конце трека и встал: pre-roll не успел.
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+        apply_event(
+            Event::StateChanged(Transport::Stopped),
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(
+            sent_loads(&client),
+            vec![TrackSource::Path("/music/two.mp3".into())]
+        );
+    }
+
+    /// Очередь кончилась: следующего трека нет — грузить нечего.
+    #[test]
+    fn stopped_at_the_end_of_the_queue_loads_nothing() {
+        let mut state = state_with_queue(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+        apply_event(
+            Event::StateChanged(Transport::Stopped),
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.transport, Transport::Stopped);
+        assert!(sent_loads(&client).is_empty());
+    }
+
+    /// Пользовательский стоп: движок встал, но следующий трек не грузится.
+    #[test]
+    fn user_stop_does_not_load_the_next_track() {
+        let mut state = state_with_queue(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::StateChanged(Transport::Stopped),
+            &mut state,
+            &mut client,
+        );
+
+        assert!(sent_loads(&client).is_empty());
+    }
+
+    /// Ключи ошибок есть в обеих таблицах строк (INV-9).
+    #[test]
+    fn error_keys_are_translated() {
+        let errors = [
+            AudioError::DeviceUnavailable,
+            AudioError::Open("файла нет".to_owned()),
+            AudioError::UnsupportedFormat("что-то".to_owned()),
+            AudioError::Decode("сбой".to_owned()),
+            AudioError::Resample("сбой".to_owned()),
+            AudioError::Device("сбой".to_owned()),
+        ];
+        for error in errors {
+            let key = error_key(&error);
+            for language in [Language::Ru, Language::En] {
+                let text = i18n::t_for(language, key);
+                assert_ne!(text, key, "ключа {key} нет в таблице {language:?}");
+            }
+        }
+    }
+
+    /// Цель перемотки ограничена длительностью трека.
+    #[test]
+    fn seek_target_is_clamped_to_duration() {
+        let position = clamp_to_duration(Duration::from_secs(100), Some(Duration::from_secs(10)));
+        assert_eq!(position, Duration::from_secs(10));
+    }
 }
