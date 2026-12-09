@@ -4,6 +4,7 @@
 //! обёртка над запуском eframe, а логика доступна интеграционным тестам
 //! в `app/tests`.
 
+pub mod audio_client;
 pub mod brand;
 pub mod demo;
 pub mod draw;
