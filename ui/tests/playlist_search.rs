@@ -7,14 +7,16 @@
 //! поле, а `Esc` очищает его (`docs/05-playlist.md` §5, спека вехи §6).
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
+use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::Density;
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, EmptyState, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
+    self, EmptyState, PlaylistAction, PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
 };
 
 /// Окно плейлиста в харнессе.
@@ -25,9 +27,17 @@ const IN_FIELD: egui::Pos2 = egui::Pos2::new(100.0, 49.0);
 const EPS: f32 = 0.01;
 
 /// Строки списка: три трека.
+///
+/// Идентификатор строки выдаёт только модель плейлиста, поэтому строки
+/// получают настоящие `TrackId` из пустого списка.
 fn rows() -> Vec<PlaylistRow> {
+    let mut playlist = Playlist::new();
+    let ids: Vec<TrackId> = (0..3)
+        .map(|index| playlist.push(Path::new(&format!("/music/трек-{index}.mp3"))))
+        .collect();
     (1..=3)
         .map(|number| PlaylistRow {
+            id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
             duration: Some("3:00".to_owned()),
@@ -75,6 +85,7 @@ fn playlist_harness(query: &str) -> (Harness<'static>, Rc<RefCell<PlaylistAction
                         total_rows: rows.len(),
                         first_row: 0,
                     },
+                    nav: PlaylistNav::default(),
                 };
                 *reported.borrow_mut() = playlist::draw(ui, &theme::DARK, &view);
             });
@@ -235,6 +246,7 @@ fn empty_harness(empty: EmptyState) -> Harness<'static> {
                         total_rows: 0,
                         first_row: 0,
                     },
+                    nav: PlaylistNav::default(),
                 };
                 playlist::draw(ui, &theme::DARK, &view);
             });

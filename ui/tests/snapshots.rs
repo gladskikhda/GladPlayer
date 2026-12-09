@@ -15,13 +15,16 @@ use std::time::Duration;
 
 use egui::{FontData, Vec2};
 use egui_kittest::{Harness, OsThreshold, SnapshotOptions};
+use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::Density;
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme, ThemeMode};
 use gladplayer_ui::widgets::eq::EqView;
 use gladplayer_ui::widgets::frame::{self, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
-use gladplayer_ui::widgets::playlist::{EmptyState, PlaylistRow, PlaylistScroll, PlaylistView};
+use gladplayer_ui::widgets::playlist::{
+    EmptyState, PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
+};
 use gladplayer_ui::widgets::{eq, player, playlist};
 
 /// Шрифты снимка: вендоренный DejaVu.
@@ -115,6 +118,10 @@ fn eq_view(enabled: bool) -> EqView<'static> {
 /// видимые строки (INV-10). Тогда снимок сравним с макетом, а не с
 /// абстрактным набором.
 static ROWS: LazyLock<Vec<PlaylistRow>> = LazyLock::new(|| {
+    let mut playlist = Playlist::new();
+    let ids: Vec<TrackId> = (0..8)
+        .map(|index| playlist.push(std::path::Path::new(&format!("/demo/track{index}.mp3"))))
+        .collect();
     [
         (1, "Private Investigations", Some("6:46")),
         (2, "Sultans of Swing", Some("5:47")),
@@ -128,6 +135,7 @@ static ROWS: LazyLock<Vec<PlaylistRow>> = LazyLock::new(|| {
     .into_iter()
     .enumerate()
     .map(|(index, (number, title, duration))| PlaylistRow {
+        id: ids[index],
         number,
         title: title.to_owned(),
         duration: duration.map(str::to_owned),
@@ -164,6 +172,7 @@ fn playlist_view(empty: bool) -> PlaylistView<'static> {
             total_rows: ROWS.len(),
             first_row: 0,
         },
+        nav: PlaylistNav::default(),
     }
 }
 

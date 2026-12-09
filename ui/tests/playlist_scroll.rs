@@ -6,13 +6,15 @@
 //! как в egui: положительная `y` двигает содержимое вниз.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use egui_kittest::Harness;
+use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, EmptyState, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
+    self, EmptyState, PlaylistAction, PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
 };
 
 /// Окно плейлиста в харнессе.
@@ -25,9 +27,17 @@ const OVER_FOOTER: egui::Pos2 = egui::Pos2::new(210.0, 272.0);
 const WHEEL_DOWN: f32 = -6.0;
 
 /// Строки списка: три трека.
+///
+/// Идентификатор строки выдаёт только модель плейлиста, поэтому строки
+/// получают настоящие `TrackId` из пустого списка.
 fn rows() -> Vec<PlaylistRow> {
+    let mut playlist = Playlist::new();
+    let ids: Vec<TrackId> = (0..3)
+        .map(|index| playlist.push(Path::new(&format!("/music/трек-{index}.mp3"))))
+        .collect();
     (1..=3)
         .map(|number| PlaylistRow {
+            id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
             duration: Some("3:00".to_owned()),
@@ -76,6 +86,7 @@ fn action_on_wheel(pointer: egui::Pos2) -> PlaylistAction {
                         total_rows: rows.len(),
                         first_row: 0,
                     },
+                    nav: PlaylistNav::default(),
                 };
                 *reported.borrow_mut() = playlist::draw(ui, &theme::DARK, &view);
             });

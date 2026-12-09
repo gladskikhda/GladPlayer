@@ -11,7 +11,8 @@
 
 use std::ops::Range;
 
-use egui::{Align2, CornerRadius, Pos2, Rect, Vec2};
+use egui::{Align2, CornerRadius, Modifiers, Pos2, Rect, Vec2};
+use gladplayer_library::TrackId;
 
 use crate::theme::{self, Palette, TypeScale, body_font, mono_font};
 use crate::{Density, i18n};
@@ -49,6 +50,13 @@ const ROW_INSET: f32 = theme::space::TINY;
 const MARKER_HALF_H: f32 = 7.0;
 /// Смещение подсказки пустого состояния от центра области, px.
 const EMPTY_HINT_OFFSET: f32 = 18.0;
+
+/// Зона автоскролла у края области списка, px (`docs/02-ui-spec.md`, §4.1).
+///
+/// У края указатель ведёт список сам: прокрутка идёт, пока строку тянут.
+pub const AUTOSCROLL_ZONE: f32 = 20.0;
+/// Скорость автоскролла, px за кадр (`docs/02-ui-spec.md`, §4.1).
+pub const AUTOSCROLL_SPEED: f32 = 8.0;
 
 /// Прокрутка списка: смещение и границы содержимого.
 ///
@@ -162,9 +170,38 @@ pub fn scrollbar_thumb(list: Rect, content_height: f32, offset: f32) -> Option<R
     ))
 }
 
+/// Клик по строке: трек, его номер в видимом списке и клавиши-модификаторы.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowClick {
+    /// Трек, по которому кликнули.
+    pub id: TrackId,
+    /// Номер строки в видимом списке.
+    pub index: u32,
+    /// Клавиши-модификаторы в момент клика.
+    pub modifiers: Modifiers,
+}
+
+/// Что виджет сообщил о взаимодействии со строками.
+///
+/// Виджет только сообщает: правила выделения, перестановку и автоскролл
+/// решает крейт `app` (INV-5).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RowsInteraction {
+    /// Клик по строке: выделение.
+    pub clicked: Option<RowClick>,
+    /// Двойной клик: играть трек.
+    pub activated: Option<TrackId>,
+    /// Строку перетащили на новое место: откуда и куда (в видимом срезе).
+    pub moved: Option<(u32, u32)>,
+    /// Автоскролл у края области: дельта колеса, px.
+    pub auto_scroll: f32,
+}
+
 /// Строка плейлиста.
 #[derive(Clone, Debug)]
 pub struct PlaylistRow {
+    /// Трек строки: по нему виджет сообщает о клике.
+    pub id: TrackId,
     /// Порядковый номер.
     pub number: u32,
     /// Название трека.
@@ -189,6 +226,9 @@ pub struct PlaylistRow {
 /// границы содержимого: по ним считается положение строк и ползунка.
 /// `empty` — состояние списка, когда строк нет: плейлист пуст или фильтр
 /// ничего не нашёл (`docs/02-ui-spec.md` §4.2).
+///
+/// Возвращает interaction: клик, двойной клик, перетаскивание и автоскролл —
+/// виджет только сообщает, политику решает крейт `app` (INV-5).
 // Линт отключён намеренно: модуль не зависит от модели окна (модель появится
 // в задаче 8b), поэтому данные приходят отдельными аргументами.
 #[allow(clippy::too_many_arguments)]
@@ -202,7 +242,8 @@ pub fn draw_rows(
     width: f32,
     height: f32,
     scroll: PlaylistScroll,
-) {
+) -> RowsInteraction {
+    let mut interaction = RowsInteraction::default();
     let painter = ui.painter();
     let list = list_rect(origin, width, height);
     let list_top = list.top();
@@ -231,7 +272,7 @@ pub fn draw_rows(
                 body_font(TypeScale::footnote()),
                 theme::to_color32(palette.text_muted),
             );
-            return;
+            return interaction;
         }
         EmptyState::NoResults => {
             // Фильтр без результатов: одна строка, подсказки про файлы нет —
@@ -243,7 +284,7 @@ pub fn draw_rows(
                 body_font(TypeScale::caption()),
                 theme::to_color32(palette.text_muted),
             );
-            return;
+            return interaction;
         }
     }
 
@@ -266,6 +307,10 @@ pub fn draw_rows(
     .len();
     let painter = painter.with_clip_rect(list);
 
+    // Клавиши-модификаторы в момент клика: egui отдаёт их на уровне кадра,
+    // отдельных кнопок у `Response` нет.
+    let modifiers = ui.input(|input| input.modifiers);
+
     // Колонка длительности привязана к правому краю окна: ширина меняется
     // при ресайзе, поэтому координата считается от ширины.
     let duration_x = origin.x + width - ROW_DURATION_RIGHT_OFFSET;
@@ -275,6 +320,44 @@ pub fn draw_rows(
         let index = scroll.first_row + offset;
         let top = list_top + index as f32 * row_height - scroll.offset;
         let center = Pos2::new(origin.x, top + row_height / 2.0);
+
+        // Строка — интерактивная область: клик, двойной клик и перетаскивание
+        // (INV-5: виджет только сообщает, политику решает `app`).
+        let row_rect = Rect::from_min_max(
+            Pos2::new(origin.x, top),
+            Pos2::new(origin.x + width, top + row_height),
+        );
+        // Кликается только видимая часть строки: за краем области списка
+        // строки не нарисованы, значит и нажимать на них нельзя.
+        let clickable = row_rect.intersect(list);
+        if clickable.width() > 0.0 && clickable.height() > 0.0 {
+            let response = ui.interact(
+                clickable,
+                ui.id().with(("playlist.row", row.id)),
+                egui::Sense::click_and_drag(),
+            );
+            if response.clicked() {
+                interaction.clicked = Some(RowClick {
+                    id: row.id,
+                    index: index as u32,
+                    modifiers,
+                });
+            }
+            if response.double_clicked() {
+                interaction.activated = Some(row.id);
+            }
+            if response.drag_started() || response.dragged() || response.drag_stopped() {
+                // Перетаскивание: у края области список прокручивается сам
+                // (`docs/02-ui-spec.md`, §4.1).
+                interaction.auto_scroll = auto_scroll_delta(response.interact_pointer_pos, list);
+                if response.drag_stopped()
+                    && let Some(to) =
+                        drop_index(response.interact_pointer_pos, list, scroll, row_height)
+                {
+                    interaction.moved = Some((index as u32, to));
+                }
+            }
+        }
 
         if row.selected || row.playing {
             let background = Rect::from_min_max(
@@ -364,4 +447,41 @@ pub fn draw_rows(
         };
         painter.rect_filled(thumb, CornerRadius::ZERO, theme::to_color32(color));
     }
+    interaction
+}
+
+/// Индекс строки, под которой стоит указатель: цель сброса при перетаскивании.
+///
+/// Номер — в видимом срезе: под фильтром видимая строка `2` — это не третий
+/// трек списка, и путать их нельзя.
+fn drop_index(
+    pointer: Option<Pos2>,
+    list: Rect,
+    scroll: PlaylistScroll,
+    row_height: f32,
+) -> Option<u32> {
+    let pointer = pointer?;
+    if row_height <= 0.0 || scroll.total_rows == 0 {
+        return None;
+    }
+    let y = pointer.y - list.top() + scroll.offset;
+    let last = (scroll.total_rows - 1) as f32;
+    Some((y / row_height).floor().clamp(0.0, last) as u32)
+}
+
+/// Автоскролл у краёв области списка: зона 20 px, скорость 8 px за кадр.
+///
+/// Знак дельты — как у колеса: положительная `y` двигает содержимое вниз,
+/// поэтому у верхнего края дельта положительна (`docs/05-playlist.md`, §4).
+fn auto_scroll_delta(pointer: Option<Pos2>, list: Rect) -> f32 {
+    let Some(pointer) = pointer else {
+        return 0.0;
+    };
+    if pointer.y < list.top() + AUTOSCROLL_ZONE {
+        return AUTOSCROLL_SPEED;
+    }
+    if pointer.y > list.bottom() - AUTOSCROLL_ZONE {
+        return -AUTOSCROLL_SPEED;
+    }
+    0.0
 }

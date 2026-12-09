@@ -9,10 +9,15 @@
 //! Вторая группа проверок — прокрутка: диапазон строк едет за смещением, а
 //! ползунок скроллбара (L-10) стоит у правого края окна.
 
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
 use egui_kittest::Harness;
+use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::widgets::playlist_rows::{
     self, EmptyState, FOOTER_RESERVE, PlaylistRow, PlaylistScroll, ROW_MARKER_RADIUS, ROW_OVERSCAN,
-    ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
+    ROWS_TOP, RowsInteraction, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
 };
 use gladplayer_ui::{Density, i18n, theme};
 
@@ -32,16 +37,33 @@ const EPS: f32 = 0.01;
 const LIST_H: f32 = WINDOW.max.y - FOOTER_RESERVE - ROWS_TOP;
 
 /// Список из `count` строк: номер, название, длительность.
+///
+/// Идентификатор строки выдаёт только модель плейлиста, поэтому строки
+/// получают настоящие `TrackId` из пустого списка.
 fn rows(count: usize) -> Vec<PlaylistRow> {
-    (1..=count as u32)
+    rows_with_ids(count).0
+}
+
+/// Строки и их идентификаторы — из одного списка.
+///
+/// Идентификатор выдаёт только модель плейлиста, поэтому у каждого списка
+/// свои номера: сравнивать надо с тем же списком.
+fn rows_with_ids(count: usize) -> (Vec<PlaylistRow>, Vec<TrackId>) {
+    let mut playlist = Playlist::new();
+    let ids: Vec<TrackId> = (0..count)
+        .map(|index| playlist.push(Path::new(&format!("/music/трек-{index}.mp3"))))
+        .collect();
+    let rows = (1..=count as u32)
         .map(|number| PlaylistRow {
+            id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
             duration: Some(format!("{}:{:02}", number % 4 + 1, number % 60)),
             playing: false,
             selected: false,
         })
-        .collect()
+        .collect();
+    (rows, ids)
 }
 
 /// Прокрутка: смещение, число строк в содержимом и индекс первой строки среза.
@@ -93,6 +115,99 @@ fn draw_list(
         });
     harness.run();
     harness.output().shapes.clone()
+}
+
+/// Пустой ответ: виджет ничего не сообщил.
+fn is_empty(interaction: &RowsInteraction) -> bool {
+    interaction.clicked.is_none()
+        && interaction.activated.is_none()
+        && interaction.moved.is_none()
+        && interaction.auto_scroll == 0.0
+}
+
+/// Клик по строке: что виджет сообщил о взаимодействии.
+///
+/// Харнесс рисует ровно в окно, поэтому координаты указателя — координаты
+/// окна: строки начинаются с `ROWS_TOP` и идут по `ROW_H`.
+fn interaction_on_click(
+    x: f32,
+    y: f32,
+    modifiers: egui::Modifiers,
+    double: bool,
+) -> RowsInteraction {
+    let rows = rows(5);
+    let interaction = Rc::new(RefCell::new(RowsInteraction::default()));
+    let reported = Rc::clone(&interaction);
+    let mut frame = 0_u32;
+    let mut harness = Harness::builder()
+        .with_size(WINDOW.size())
+        .build(move |ctx| {
+            frame += 1;
+            if frame == 1 {
+                // egui применяет новую таблицу шрифтов со следующего кадра,
+                // поэтому в первом кадре только регистрируем семейство
+                // `system-bold` (на непривязанном семействе egui паникует).
+                let mut definitions = egui::FontDefinitions::default();
+                let bold = egui::FontFamily::Name(theme::BOLD_FAMILY.into());
+                definitions
+                    .families
+                    .insert(bold, vec!["Ubuntu-Light".to_owned()]);
+                ctx.set_fonts(definitions);
+                return;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let window = ui.max_rect();
+                    let result = playlist_rows::draw_rows(
+                        ui,
+                        &theme::DARK,
+                        &rows,
+                        EmptyState::None,
+                        DENSITY,
+                        egui::Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H),
+                        window.width(),
+                        window.height(),
+                        scroll(0.0, 5, 0),
+                    );
+                    // Ответ за кадр перезаписывается: виджет сообщает только
+                    // о том, что произошло в этом кадре, поэтому пустой ответ
+                    // не затирает уже найденное.
+                    if !is_empty(&result) {
+                        *reported.borrow_mut() = result;
+                    }
+                });
+        });
+    harness.run();
+
+    let pos = egui::Pos2::new(x, y);
+    let press = egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers,
+    };
+    let release = egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers,
+    };
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    // egui держит модификаторы в состоянии ввода: бэкенд присылает их
+    // каждый кадр — так же и тест.
+    harness.input_mut().modifiers = modifiers;
+    harness.input_mut().events.push(press.clone());
+    harness.input_mut().events.push(release.clone());
+    if double {
+        harness.input_mut().events.push(press);
+        harness.input_mut().events.push(release);
+    }
+    harness.step();
+    *interaction.borrow()
 }
 
 /// Текстовые фигуры: содержимое, левый верхний угол глифа и его размер.
@@ -453,4 +568,54 @@ fn the_notice_is_muted() {
 fn playing_marker_radius_matches_spec() {
     // Радиус метки играющего трека — из эталона `design/make_mockup.py`.
     assert_eq!(ROW_MARKER_RADIUS, 1, "радиус метки играющего трека");
+}
+
+/// Клик по строке: виджет сообщает, какая строка и с какими клавишами.
+#[test]
+fn a_click_reports_the_row_and_the_keys() {
+    let (_, ids) = rows_with_ids(5);
+    let interaction = interaction_on_click(100.0, 100.0, egui::Modifiers::default(), false);
+
+    let click = interaction.clicked.expect("клик по строке");
+    assert_eq!(click.index, 0, "кликнута первая строка");
+    assert_eq!(click.id, ids[0], "сообщён идентификатор строки");
+    assert!(!click.modifiers.shift, "модификаторов нет");
+}
+
+/// Клик по второй строке: номер строки — в видимом срезе.
+#[test]
+fn a_click_reports_the_row_under_the_pointer() {
+    let (_, ids) = rows_with_ids(5);
+    let interaction = interaction_on_click(100.0, 120.0, egui::Modifiers::default(), false);
+
+    let click = interaction.clicked.expect("клик по строке");
+    assert_eq!(click.index, 1, "кликнута вторая строка");
+    assert_eq!(click.id, ids[1], "сообщён идентификатор второй строки");
+}
+
+/// `Shift+клик`: клавиши-модификаторы доезжают до приложения.
+#[test]
+fn a_click_reports_the_modifiers() {
+    let modifiers = egui::Modifiers {
+        shift: true,
+        ..egui::Modifiers::default()
+    };
+
+    let interaction = interaction_on_click(100.0, 100.0, modifiers, false);
+
+    let click = interaction.clicked.expect("клик по строке");
+    assert!(click.modifiers.shift, "сообщён `Shift`");
+}
+
+/// Двойной клик: виджет сообщает, что трек надо играть.
+#[test]
+fn a_double_click_reports_the_track() {
+    let (_, ids) = rows_with_ids(5);
+    let interaction = interaction_on_click(100.0, 100.0, egui::Modifiers::default(), true);
+
+    assert_eq!(
+        interaction.activated,
+        Some(ids[0]),
+        "двойной клик — играть трек"
+    );
 }

@@ -16,7 +16,8 @@ use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{
-    EmptyState, PlaylistAction, PlaylistRow, PlaylistScroll, PlaylistView,
+    EmptyState, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow, PlaylistScroll,
+    PlaylistView,
 };
 use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
@@ -116,10 +117,11 @@ fn draw_content(
                 density: state.density,
                 footer_time: &data.footer_time,
                 scroll: data.scroll,
+                nav: data.nav,
             };
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
-            apply_playlist_action(ui.ctx(), state, action, &data);
+            apply_playlist_action(ui.ctx(), state, action, &data, client);
         }
     }
 }
@@ -136,6 +138,8 @@ struct PlaylistData {
     rows: Vec<PlaylistRow>,
     /// Прокрутка: смещение и границы содержимого.
     scroll: PlaylistScroll,
+    /// Цели навигации с клавиатуры.
+    nav: PlaylistNav,
     /// Полная высота содержимого, px.
     content_height: f32,
     /// Высота области списка, px.
@@ -165,6 +169,9 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
     let range =
         playlist_rows::visible_range(total_rows, row_height, list_height, state.playlist_scroll);
     let rows = build_rows(state, &range);
+    // Цели навигации: число строк на экране считается по высоте области.
+    let rows_per_page = ((list_height / row_height).floor() as usize).max(1);
+    let nav = state.playlist_nav(rows_per_page);
     PlaylistData {
         query: state.search_input.clone(),
         counter: playlist_counter(state),
@@ -175,6 +182,7 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
             total_rows,
             first_row: range.start,
         },
+        nav,
         content_height,
         list_height,
     }
@@ -247,6 +255,7 @@ fn build_rows(state: &AppState, range: &Range<usize>) -> Vec<PlaylistRow> {
         .filter_map(|(row, index)| {
             let track = state.playlist.items().get(*index as usize)?;
             Some(PlaylistRow {
+                id: track.id,
                 number: first as u32 + row as u32 + 1,
                 title: track.title.clone(),
                 duration: row_duration(track),
@@ -259,27 +268,101 @@ fn build_rows(state: &AppState, range: &Range<usize>) -> Vec<PlaylistRow> {
 
 /// Применить действие плейлиста: политику решает крейт `app` (INV-5).
 ///
-/// В задаче 13 виджет сообщает о прокрутке и об изменении текста поиска;
-/// остальные действия появятся в задачах 14–15.
+/// Виджет сообщает, что произошло; что с этим делать — решает приложение:
+/// правила выделения, воспроизведение, удаление и отмена живут в состоянии
+/// (`AppState`).
 fn apply_playlist_action(
     ctx: &egui::Context,
     state: &mut AppState,
     action: PlaylistAction,
     data: &PlaylistData,
+    client: &Arc<Mutex<AudioClient>>,
 ) {
+    let mut changed = false;
     match action {
         PlaylistAction::Scrolled { delta } => {
             state.scroll_playlist(delta, data.content_height, data.list_height);
+            changed = true;
         }
         PlaylistAction::SearchChanged { text } => {
             state.set_search_input(text);
-            // Нужен кадр: в нём запрос либо применится, либо встанет в
-            // очередь на задержку — иначе фильтр останется неприменённым
-            // (спека вехи §6).
-            ctx.request_repaint();
+            changed = true;
         }
-        _ => {}
+        PlaylistAction::RowClicked {
+            id,
+            index,
+            modifiers,
+        } => {
+            state.select_row(id, index, modifiers);
+            changed = true;
+        }
+        PlaylistAction::RowActivated { id } => {
+            state.play_track(id);
+            play_current(client, state);
+            changed = true;
+        }
+        PlaylistAction::SelectionMoved { id } => {
+            state.move_selection(id);
+            changed = true;
+        }
+        PlaylistAction::Button(button) => {
+            changed = apply_playlist_button(state, button, client);
+        }
+        PlaylistAction::RowMoved { from, to } => {
+            state.move_row(from, to);
+            changed = true;
+        }
+        PlaylistAction::FilesDropped { .. } => {
+            // Файлы из проводника — задача 15.
+        }
+        PlaylistAction::None => {}
     }
+    if changed {
+        // Состояние изменилось: без перерисовки список остался бы прежним.
+        // Перерисовка нужна и для автоскролла: он идёт, пока строку тянут.
+        ctx.request_repaint();
+    }
+}
+
+/// Применить команду плейлиста: политику решает крейт `app` (INV-5).
+///
+/// `true` — состояние изменилось, список надо перерисовать.
+fn apply_playlist_button(
+    state: &mut AppState,
+    button: PlaylistButton,
+    client: &Arc<Mutex<AudioClient>>,
+) -> bool {
+    match button {
+        // «+ ФАЙЛ» — диалог выбора файлов, задача 15.
+        PlaylistButton::Add => false,
+        // «− ФАЙЛ» и `Delete`: убрать выделенное из списка, без подтверждения.
+        PlaylistButton::Remove => {
+            state.remove_selected();
+            true
+        }
+        // «ВСЕ» и `Ctrl+A`: выделить всё.
+        PlaylistButton::All => {
+            state.select_all();
+            true
+        }
+        // `Enter`: играть выделенное.
+        PlaylistButton::Play => {
+            if state.play_selected().is_some() {
+                play_current(client, state);
+                true
+            } else {
+                false
+            }
+        }
+        // `Ctrl+Z`: отменить последнее действие.
+        PlaylistButton::Undo => state.undo_last(),
+    }
+}
+
+/// Загрузить играющий трек и запустить воспроизведение.
+fn play_current(client: &Arc<Mutex<AudioClient>>, state: &mut AppState) {
+    let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+    audio_client::load_current(&mut client, state);
 }
 
 /// Применить поисковый запрос, если пришло время.

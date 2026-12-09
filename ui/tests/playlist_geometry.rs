@@ -6,13 +6,15 @@
 //! этих координатах: сдвиг всего содержимого константы не показывают —
 //! они остаются верными, а картинка уезжает на титульную полосу (C22).
 
+use std::path::Path;
 use std::sync::OnceLock;
 
 use egui_kittest::Harness;
+use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, EmptyState, PlaylistRow, PlaylistScroll, PlaylistView,
+    self, EmptyState, PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
 };
 
 /// Допуск сравнения координат, px.
@@ -100,9 +102,16 @@ fn right_columns_follow_window_width() {
 }
 
 /// Строки плейлиста — из макета (фикстура задачи 9).
+///
+/// Идентификатор строки выдаёт только модель плейлиста, поэтому строки
+/// получают настоящие `TrackId` из пустого списка.
 fn rows() -> &'static [PlaylistRow] {
     static ROWS: OnceLock<Vec<PlaylistRow>> = OnceLock::new();
     ROWS.get_or_init(|| {
+        let mut playlist = Playlist::new();
+        let ids: Vec<TrackId> = (0..7)
+            .map(|index| playlist.push(Path::new(&format!("/demo/track{index}.mp3"))))
+            .collect();
         [
             (1, "Private Investigations", Some("6:46")),
             (2, "Sultans of Swing", Some("5:47")),
@@ -115,6 +124,7 @@ fn rows() -> &'static [PlaylistRow] {
         .into_iter()
         .enumerate()
         .map(|(index, (number, title, duration))| PlaylistRow {
+            id: ids[index],
             number,
             title: title.to_owned(),
             duration: duration.map(str::to_owned),
@@ -139,6 +149,7 @@ fn view() -> PlaylistView<'static> {
             total_rows: 7,
             first_row: 0,
         },
+        nav: PlaylistNav::default(),
     }
 }
 
