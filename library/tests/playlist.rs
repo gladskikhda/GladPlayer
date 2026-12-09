@@ -252,3 +252,22 @@ fn current_survives_removal_of_other_tracks() {
     assert_eq!(playlist.current().map(|track| track.id), Some(third));
     assert_eq!(playlist.current_index(), Some(1));
 }
+
+#[test]
+fn selection_survives_moving_a_row() {
+    let mut playlist = playlist(3);
+    let first = playlist.items()[0].id;
+
+    // Выделение всегда по `TrackId`: перестановка строк не должна уводить
+    // выделение на другой трек.
+    playlist.select(first);
+    playlist.move_track(0, 2);
+
+    assert!(playlist.is_selected(first));
+    assert_eq!(playlist.selected_ids(), vec![first]);
+    // Выделен тот же трек, а не тот, что встал на его место.
+    assert_eq!(
+        playlist.track(first).map(|track| track.title.as_str()),
+        Some("track0")
+    );
+}

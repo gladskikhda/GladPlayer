@@ -10,6 +10,10 @@ use std::time::Duration;
 /// Разделитель полей слепка поиска: в запросе его встретить нельзя.
 const SEARCH_SEPARATOR: &str = "\0";
 
+/// Сколько переходов помнит история: как стек отмены (`docs/05-playlist.md`
+/// §8), она хранит последние переходы, а не все.
+const HISTORY_LIMIT: usize = 50;
+
 /// Идентификатор трека: монотонный счётчик.
 ///
 /// Идентификатор выдаёт счётчик, а не позиция в списке: фильтрация и
@@ -169,7 +173,7 @@ pub struct Playlist {
     /// История переходов назад.
     pub(crate) history: Vec<TrackId>,
     /// Счётчик идентификаторов: следующий выдаваемый `TrackId`.
-    next_id: u64,
+    pub(crate) next_id: u64,
 }
 
 impl Playlist {
@@ -179,10 +183,15 @@ impl Playlist {
     }
 
     /// Добавить трек; вернуть его идентификатор.
+    ///
+    /// Трек встаёт в конец списка и в конец порядка воспроизведения. Вызов —
+    /// один трек: массовое добавление идёт через [`Playlist::extend`], иначе
+    /// пересчёт срезов на каждом добавлении делает вставку квадратичной.
     pub fn push(&mut self, path: &Path) -> TrackId {
         let id = self.take_id();
         self.items.push(Track::new(id, path));
-        self.sync_views();
+        self.order.push((self.items.len() - 1) as u32);
+        self.recompute_visible();
         id
     }
 
@@ -193,8 +202,9 @@ impl Playlist {
             let id = self.take_id();
             ids.push(id);
             self.items.push(Track::new(id, path.as_ref()));
+            self.order.push((self.items.len() - 1) as u32);
         }
-        self.sync_views();
+        self.recompute_visible();
         ids
     }
 
@@ -209,8 +219,24 @@ impl Playlist {
         // обязан остаться впереди, иначе следующий `push` повторит его.
         self.next_id = self.next_id.max(track.id.0.saturating_add(1));
         let position = position.min(self.items.len());
+        let old_len = self.items.len();
         self.items.insert(position, track);
-        self.sync_views();
+        // Старые индексы сдвинулись: всё, что стояло на позиции `position` и
+        // дальше, сдвинулось на единицу.
+        let mapping: Vec<Option<u32>> = (0..old_len)
+            .map(|index| {
+                Some(if index >= position {
+                    index as u32 + 1
+                } else {
+                    index as u32
+                })
+            })
+            .collect();
+        self.remap_order(&mapping);
+        // Новый трек — в конец порядка воспроизведения: он встал в конец
+        // списка, и играет после прежних.
+        self.order.push(position as u32);
+        self.recompute_visible();
         true
     }
 
@@ -222,14 +248,19 @@ impl Playlist {
         let removing: HashSet<TrackId> = ids.iter().copied().collect();
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(self.items.len());
+        // Старый индекс → новый; `None` — трек убран из списка.
+        let mut mapping: Vec<Option<u32>> = Vec::with_capacity(self.items.len());
         for track in self.items.drain(..) {
             if removing.contains(&track.id) {
                 removed.push(track);
+                mapping.push(None);
             } else {
+                mapping.push(Some(kept.len() as u32));
                 kept.push(track);
             }
         }
         self.items = kept;
+        self.remap_order(&mapping);
         if let Some(current) = self.current {
             if removing.contains(&current) {
                 self.current = None;
@@ -245,7 +276,7 @@ impl Playlist {
         .filter(|id| !removing.contains(id))
         .collect();
         self.selection = selection_of(selected);
-        self.sync_views();
+        self.recompute_visible();
         removed
     }
 
@@ -260,22 +291,42 @@ impl Playlist {
         let Some(&to_item) = self.visible.get(to as usize) else {
             return;
         };
+        let from_item = from_item as usize;
+        let to_item = to_item as usize;
         if from_item == to_item {
             return;
         }
-        let track = self.items.remove(from_item as usize);
-        let position = (to_item as usize).min(self.items.len());
+        let old_len = self.items.len();
+        let track = self.items.remove(from_item);
+        let position = to_item.min(self.items.len());
         self.items.insert(position, track);
-        self.sync_views();
+        // Перенесённый трек занял новую позицию, треки между ним и старым
+        // местом сдвинулись на единицу.
+        let mapping: Vec<Option<u32>> = (0..old_len)
+            .map(|index| {
+                if index == from_item {
+                    Some(position as u32)
+                } else if from_item < index && index <= to_item {
+                    Some(index as u32 - 1)
+                } else if to_item <= index && index < from_item {
+                    Some(index as u32 + 1)
+                } else {
+                    Some(index as u32)
+                }
+            })
+            .collect();
+        self.remap_order(&mapping);
+        self.recompute_visible();
     }
 
     /// Очистить список; вернуть очищенные треки.
     pub fn clear(&mut self) -> Vec<Track> {
         let removed = std::mem::take(&mut self.items);
+        self.order.clear();
         self.selection = Selection::None;
         self.current = None;
         self.history.clear();
-        self.sync_views();
+        self.recompute_visible();
         removed
     }
 
@@ -339,15 +390,29 @@ impl Playlist {
 
     /// Сделать трек играющим; прежний уходит в историю.
     ///
+    /// История — стек, а не журнал: переход на уже пройденный трек снимает
+    /// вершину и обрезает историю до цели. Иначе «назад» после первого шага
+    /// пошёл бы вперёд (`docs/05-playlist.md` §6: «Prev в шахматном режиме
+    /// идёт по истории»).
+    ///
     /// Неизвестный идентификатор игнорируется: играющим становится трек
     /// из списка.
     pub fn set_current(&mut self, id: TrackId) {
         if self.position_of(id).is_none() {
             return;
         }
-        if let Some(previous) = self.current {
+        if let Some(position) = self.history.iter().rposition(|entry| *entry == id) {
+            // Цель уже пройдена: это шаг назад по истории. Всё, что пройдено
+            // после цели, забывается — иначе «назад» пошёл бы вперёд.
+            self.history.truncate(position);
+        } else if let Some(previous) = self.current {
             if previous != id {
                 self.history.push(previous);
+                // История не растёт без границ: как стек отмены (§8), она
+                // хранит последние переходы, а не все.
+                if self.history.len() > HISTORY_LIMIT {
+                    self.history.remove(0);
+                }
             }
         }
         self.current = Some(id);
@@ -411,33 +476,21 @@ impl Playlist {
         }
     }
 
-    /// Переставить треки по заданному порядку индексов в `items`.
+    /// Перевести порядок воспроизведения на новые индексы `items`.
     ///
-    /// `order[i]` — индекс в `items` трека, который должен оказаться на
-    /// позиции `i`. Возвращает `false`, если порядок не перестановка
-    /// текущего списка: тогда список не меняется.
-    pub fn reorder(&mut self, order: &[u32]) -> bool {
-        if order.len() != self.items.len() {
-            return false;
-        }
-        let mut seen = vec![false; self.items.len()];
-        for index in order {
-            let position = *index as usize;
-            if position >= self.items.len() || seen[position] {
-                return false;
-            }
-            seen[position] = true;
-        }
-        let mut slots: Vec<Option<Track>> = self.items.drain(..).map(Some).collect();
-        let mut reordered = Vec::with_capacity(slots.len());
-        for index in order {
-            if let Some(track) = slots[*index as usize].take() {
-                reordered.push(track);
-            }
-        }
-        self.items = reordered;
-        self.sync_views();
-        true
+    /// `mapping` — для каждого старого индекса новый; `None` — трек убран
+    /// из списка и из порядка выпадает. Порядок треков при этом не меняется:
+    /// переставляются только индексы, поэтому перемешивание (задача 6)
+    /// переживает удаление и перестановку строк.
+    fn remap_order(&mut self, mapping: &[Option<u32>]) {
+        self.order = self
+            .order
+            .iter()
+            .filter_map(|index| {
+                let old = *index as usize;
+                mapping.get(old).copied().flatten()
+            })
+            .collect();
     }
 
     /// Выделение.
@@ -510,13 +563,6 @@ impl Playlist {
         self.order
             .iter()
             .position(|index| *index as usize == item_index)
-    }
-
-    /// Пересчитать видимый срез и порядок воспроизведения после изменения
-    /// списка.
-    fn sync_views(&mut self) {
-        self.recompute_visible();
-        self.order = (0..self.items.len() as u32).collect();
     }
 }
 
@@ -662,5 +708,69 @@ mod tests {
         playlist.set_current(second);
 
         assert_eq!(playlist.prev_index(&policy), Some(0));
+    }
+
+    #[test]
+    fn history_is_a_stack_not_a_log() {
+        let mut playlist = playlist(3);
+        let policy = super::PlaybackPolicy {
+            repeat: RepeatMode::Sequential,
+            shuffle: true,
+        };
+        let first = playlist.items()[0].id;
+        let second = playlist.items()[1].id;
+        let third = playlist.items()[2].id;
+        playlist.set_current(first);
+        playlist.set_current(second);
+        playlist.set_current(third);
+
+        // Первый шаг назад: история отдаёт второй трек.
+        assert_eq!(playlist.prev_index(&policy), Some(1));
+
+        // Приложение играет найденный трек — история снимает вершину.
+        playlist.set_current(second);
+
+        // Второй шаг назад уходит дальше по истории, а не возвращает третий
+        // трек: иначе «назад» шёл бы вперёд.
+        assert_eq!(playlist.prev_index(&policy), Some(0));
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut playlist = playlist(super::HISTORY_LIMIT + 10);
+
+        // Переходы по разным трекам: история растёт.
+        for index in 0..(super::HISTORY_LIMIT + 10) {
+            playlist.set_current(playlist.items()[index].id);
+        }
+
+        // История не растёт без границ: как стек отмены, она помнит только
+        // последние переходы.
+        assert_eq!(playlist.history.len(), super::HISTORY_LIMIT);
+    }
+
+    #[test]
+    fn order_survives_the_removal_of_a_track() {
+        let mut playlist = playlist(3);
+        let second = playlist.items()[1].id;
+
+        playlist.remove(&[second]);
+
+        // Порядок воспроизведения — индексы в `items`. После удаления индексы
+        // оставшихся сдвинулись, и порядок сдвинулся вместе с ними.
+        assert_eq!(playlist.order, vec![0, 1]);
+    }
+
+    #[test]
+    fn order_survives_moving_a_row() {
+        let mut playlist = playlist(3);
+        // Перемешанный порядок: играет трек 2, потом трек 0, потом трек 1.
+        playlist.order = vec![2, 0, 1];
+
+        playlist.move_track(0, 2);
+
+        // Список переставлен: трек 0 теперь последний. Порядок воспроизведения
+        // ведёт к тем же трекам, только индексы у них новые.
+        assert_eq!(playlist.order, vec![1, 2, 0]);
     }
 }
