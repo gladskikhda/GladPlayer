@@ -55,3 +55,7 @@ player.error.format = "Unsupported format"
 player.error.decode = "Decoding failed"
 player.error.resample = "Resampling failed"
 player.error.output = "Output device failed"
+
+library.error.scan = "Could not read the folder"
+library.error.m3u = "Could not read the playlist file"
+library.error.truncated = "List truncated: more files than can be added at once"

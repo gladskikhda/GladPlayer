@@ -192,8 +192,11 @@ fn visible_row_count(state: &AppState, ui: &egui::Ui) -> usize {
 
 /// Длительность строки: пока тег не прочитан — прочерк, недоступный файл —
 /// пусто, и виджет покажет «нет файла» (`docs/05-playlist.md` §3).
+///
+/// Формат не поддерживается — тоже «нет файла»: в обоих случаях виджет
+/// рисует подпись цветом `accentAttention` (спека вехи §5.2).
 fn row_duration(track: &Track) -> Option<String> {
-    if track.state == TrackState::Missing {
+    if matches!(track.state, TrackState::Missing | TrackState::Unsupported) {
         return None;
     }
     Some(
@@ -553,4 +556,66 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
         egui::Theme::Light
     });
     theme::apply(ctx, theme);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gladplayer_library::Playlist;
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// Трек с заданным состоянием файла.
+    fn track_with_state(state: TrackState) -> Track {
+        let mut playlist = Playlist::new();
+        let id = playlist.push(Path::new("/music/one.mp3"));
+        let track = playlist.track_mut(id).expect("трек в списке");
+        track.state = state;
+        playlist.items()[0].clone()
+    }
+
+    /// Файла нет или формат не тот: виджет покажет «нет файла» цветом
+    /// `accentAttention` (спека вехи §5.2).
+    #[test]
+    fn unavailable_file_has_no_duration_in_the_row() {
+        for state in [TrackState::Missing, TrackState::Unsupported] {
+            let track = track_with_state(state);
+            assert!(
+                row_duration(&track).is_none(),
+                "у трека в состоянии {state:?} длительности нет"
+            );
+        }
+    }
+
+    /// Теги ещё не прочитаны: вместо длительности — прочерк.
+    #[test]
+    fn unread_track_shows_a_placeholder() {
+        let track = track_with_state(TrackState::Unknown);
+        let placeholder = i18n::t("window.player.placeholder_dash");
+
+        assert_eq!(row_duration(&track).as_deref(), Some(placeholder.as_str()));
+    }
+
+    /// Теги прочитаны, длительность известна: в строке видно время.
+    #[test]
+    fn read_track_shows_its_duration() {
+        let mut playlist = Playlist::new();
+        let id = playlist.push(Path::new("/music/one.mp3"));
+        let track = playlist.track_mut(id).expect("трек в списке");
+        track.state = TrackState::Ok;
+        track.duration = Some(Duration::from_secs(125));
+        let track = playlist.items()[0].clone();
+
+        assert_eq!(row_duration(&track).as_deref(), Some("2:05"));
+    }
+
+    /// Теги прочитаны, но длительности в них нет: время придёт из движка,
+    /// а пока — прочерк.
+    #[test]
+    fn read_track_without_duration_shows_a_placeholder() {
+        let track = track_with_state(TrackState::Ok);
+        let placeholder = i18n::t("window.player.placeholder_dash");
+
+        assert_eq!(row_duration(&track).as_deref(), Some(placeholder.as_str()));
+    }
 }

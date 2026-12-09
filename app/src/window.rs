@@ -24,6 +24,7 @@ use crate::brand;
 use crate::draw::{self, draw_window};
 use crate::fonts;
 use crate::layout::{self, WindowKind};
+use crate::library_client::LibraryClient;
 use crate::state::{AppState, SharedState, lock};
 use crate::windows;
 
@@ -37,6 +38,8 @@ pub struct PlayerApp {
     state: SharedState,
     /// Обмен с аудио-движком: живёт между кадрами.
     client: Arc<Mutex<AudioClient>>,
+    /// Обмен с библиотекой: запросы в io-пул и разбор готовых событий.
+    library: LibraryClient,
     /// Конфигурация: в неё пишется геометрия.
     config: Config,
     /// Путь к файлу конфигурации.
@@ -70,9 +73,23 @@ impl PlayerApp {
         // Громкость движка и интерфейса должна совпадать сразу (INV-5).
         let _ = client.send(Command::SetVolume(state.volume));
 
+        // io-пул библиотеки может не собраться: приложение всё равно
+        // запускается, теги просто не читаются (`docs/08-quality.md`, §5).
+        let mut library = match LibraryClient::new() {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!("io-пул библиотеки недоступен: {error}");
+                LibraryClient::new_null()
+            }
+        };
+        // Файлы командной строки: теги читаются в фоне, а список появляется
+        // сразу с именами файлов (`docs/05-playlist.md`, §3).
+        library.submit_unknown_tags(&state);
+
         Self {
             state: Arc::new(Mutex::new(state)),
             client: Arc::new(Mutex::new(client)),
+            library,
             config,
             config_path,
             last_save: Instant::now(),
@@ -208,6 +225,17 @@ impl App for PlayerApp {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             client.pump(&mut state);
+        }
+        // События библиотеки — тоже в состояние: теги и результаты обхода
+        // приходят из io-пула, разбор без блокировки (INV-4, INV-5).
+        let library_applied = {
+            let mut state = lock(&self.state);
+            self.library.pump(&mut state)
+        };
+        if library_applied {
+            // Теги приехали: egui перерисовывает окно по запросу, а не само,
+            // поэтому без перерисовки новые названия не появятся.
+            ctx.request_repaint();
         }
         draw_window(ctx, windows::PLAYER, &self.state, &self.client);
         self.ensure_on_screen(ctx);

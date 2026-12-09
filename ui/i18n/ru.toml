@@ -55,3 +55,7 @@ player.error.format = "Формат не поддерживается"
 player.error.decode = "Ошибка декодирования"
 player.error.resample = "Ошибка передискретизации"
 player.error.output = "Ошибка устройства вывода"
+
+library.error.scan = "Не удалось прочитать каталог"
+library.error.m3u = "Не удалось прочитать файл плейлиста"
+library.error.truncated = "Список обрезан: файлов больше, чем можно добавить за раз"
