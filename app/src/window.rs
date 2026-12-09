@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Pos2, ViewportBuilder, ViewportId};
 use eframe::{App, CreationContext, NativeOptions};
+use gladplayer_audio::Command;
 
 use gladplayer_store::{Config, WindowConfig};
 use gladplayer_ui::theme;
 
+use crate::audio_client::AudioClient;
 use crate::brand;
 use crate::draw::{self, draw_window};
 use crate::fonts;
@@ -33,6 +35,8 @@ const SAVE_INTERVAL: Duration = Duration::from_millis(500);
 pub struct PlayerApp {
     /// Общее состояние трёх окон.
     state: SharedState,
+    /// Обмен с аудио-движком: живёт между кадрами.
+    client: Arc<Mutex<AudioClient>>,
     /// Конфигурация: в неё пишется геометрия.
     config: Config,
     /// Путь к файлу конфигурации.
@@ -54,8 +58,21 @@ impl PlayerApp {
         draw::apply_theme(&cc.egui_ctx, &theme);
         cc.egui_ctx.set_fonts(fonts::system_fonts());
 
+        // Устройства вывода может не быть: приложение всё равно запускается,
+        // команды уходят в никуда (`docs/08-quality.md`, §5).
+        let mut client = match AudioClient::new() {
+            Ok(client) => client,
+            Err(error) => {
+                tracing::warn!("аудио недоступно: {error}");
+                AudioClient::new_null()
+            }
+        };
+        // Громкость движка и интерфейса должна совпадать сразу (INV-5).
+        let _ = client.send(Command::SetVolume(state.volume));
+
         Self {
             state: Arc::new(Mutex::new(state)),
+            client: Arc::new(Mutex::new(client)),
             config,
             config_path,
             last_save: Instant::now(),
@@ -99,8 +116,9 @@ impl PlayerApp {
                 builder = builder.with_min_inner_size(minimum);
             }
             let state = Arc::clone(&self.state);
+            let client = Arc::clone(&self.client);
             ctx.show_viewport_deferred(spec.viewport_id(), builder, move |ctx, _class| {
-                draw_window(ctx, spec, &state);
+                draw_window(ctx, spec, &state, &client);
                 track_geometry(ctx, spec.kind, &state);
             });
         }
@@ -180,7 +198,18 @@ impl PlayerApp {
 impl App for PlayerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.declare_children(ctx);
-        draw_window(ctx, windows::PLAYER, &self.state);
+        // События движка — в состояние: состояние остаётся единственным
+        // источником истины для интерфейса (INV-5). Насос без блокировки:
+        // `try_recv` (INV-4).
+        {
+            let mut state = lock(&self.state);
+            let mut client = self
+                .client
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            client.pump(&mut state);
+        }
+        draw_window(ctx, windows::PLAYER, &self.state, &self.client);
         self.ensure_on_screen(ctx);
         track_geometry(ctx, WindowKind::Player, &self.state);
         self.save_if_needed(ctx);
