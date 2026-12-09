@@ -247,6 +247,52 @@ fn batch_holds_at_most_64_records() {
 }
 
 #[test]
+fn one_events_call_drains_every_batch() {
+    // 200 записей — четыре пачки: три полные по 64 записи и хвост.
+    let records: usize = 200;
+    let expected_batches = records.div_ceil(BATCH_SIZE);
+    let (requests, _ids) = make_requests(records, "track");
+    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
+
+    pool.submit_tags(requests);
+
+    // Ждём, пока пачки накопятся в канале: `len` ничего не забирает, в отличие
+    // от `events()`.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pool.receiver().len() < expected_batches {
+        assert!(
+            Instant::now() < deadline,
+            "пачки не накопились за 10 с: в канале {} из {expected_batches}",
+            pool.receiver().len()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let queued = pool.receiver().len();
+    assert!(
+        queued >= expected_batches,
+        "накопилось меньше пачек, чем ждали: {queued} из {expected_batches}"
+    );
+
+    // Один вызов `events()` забирает всё накопленное (спека §5.4): пачки,
+    // лежащие в канале, разбираются за один проход.
+    let events: Vec<LibraryEvent> = pool.events().collect();
+    assert_eq!(
+        events.len(),
+        queued,
+        "один вызов events() забрал не всё накопленное"
+    );
+
+    let total: usize = events
+        .iter()
+        .filter_map(|event| match event {
+            LibraryEvent::Tags(batch) => Some(batch.items.len()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(total, records, "пачки потеряли записи");
+}
+
+#[test]
 fn failed_file_does_not_lose_the_rest() {
     let (mut requests, ids) = make_requests(10, "track");
     // Один файл ломается: остальные девять должны прийти как есть.
@@ -282,6 +328,7 @@ fn try_iter_does_not_block() {
 
     // Канал пуст: разбор сообщений возвращается сразу, ждать нечего.
     let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
     let worker = {
         let pool = Arc::clone(&pool);
         std::thread::spawn(move || {
@@ -290,12 +337,18 @@ fn try_iter_does_not_block() {
         })
     };
 
-    let started = Instant::now();
     let count = rx
         .recv_timeout(Duration::from_secs(5))
         .expect("разбор сообщений завис на пустом канале");
+    let elapsed = started.elapsed();
+
     assert_eq!(count, 0, "пустой канал отдал сообщения");
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // Замер сделан до запуска потока, граница — заметно меньше таймаута
+    // ожидания: разбор пустого канала не ждёт (INV-4).
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "разбор пустого канала занял {elapsed:?}"
+    );
     worker.join().expect("поток разбора завершился");
 }
 
