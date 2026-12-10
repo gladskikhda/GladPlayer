@@ -5,17 +5,21 @@
 //! Три окна делят одно состояние, поэтому оно лежит за `Arc<Mutex<…>>`:
 //! колбэки вьюпортов egui требуют `Send + Sync`.
 
+use std::collections::HashSet;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Pos2, Vec2};
+use eframe::egui::{Modifiers, Pos2, Vec2};
 use gladplayer_audio::Transport;
 use gladplayer_library::tags::{TagBatch, TagError};
-use gladplayer_library::{PlaybackPolicy, Playlist, TrackState};
+use gladplayer_library::undo::{UndoStack, VisibleRow};
+use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
 use gladplayer_store::Config;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
+use gladplayer_ui::widgets::playlist::PlaylistNav;
 
 use crate::layout::WindowGeometry;
 
@@ -153,6 +157,17 @@ pub struct AppState {
     /// Отличается от `search_input`, пока запрос ждёт задержки: счётчик
     /// показывает состояние применённого фильтра, а не того, что набрано.
     pub search_applied: Option<String>,
+    /// Якорь выделения: строка, от которой считается диапазон `Shift+клик`
+    /// и навигация с клавиатуры.
+    ///
+    /// Якорь живёт в состоянии, а не в модели плейлиста: модель знает только
+    /// текущую выборку (INV-5, `docs/05-playlist.md` §8).
+    pub selection_anchor: Option<TrackId>,
+    /// Стек отмены структурных операций плейлиста.
+    ///
+    /// Отмена — действие интерфейса, а не свойство списка: стек живёт в
+    /// приложении (`library::undo::UndoStack`).
+    pub undo: UndoStack,
 }
 
 impl Default for AppState {
@@ -186,6 +201,8 @@ impl Default for AppState {
             search_input: String::new(),
             search_changed_at: None,
             search_applied: None,
+            selection_anchor: None,
+            undo: UndoStack::new(),
         }
     }
 }
@@ -383,6 +400,202 @@ impl AppState {
         self.search_applied = active.then_some(query);
         self.playlist_scroll = 0.0;
     }
+
+    /// Выделение по клику: обычный клик — одна строка, `Ctrl` — точечно,
+    /// `Shift` — диапазон (`docs/02-ui-spec.md`, §4.1).
+    ///
+    /// Якорь выделения обновляется на каждом клике: от него считается
+    /// следующий диапазон и навигация с клавиатуры.
+    pub fn select_row(&mut self, id: TrackId, index: u32, modifiers: Modifiers) {
+        if modifiers.shift {
+            self.select_range(id, index);
+        } else if is_multi_select(modifiers) {
+            self.playlist.toggle(id);
+            self.selection_anchor = Some(id);
+        } else {
+            self.playlist.select(id);
+            self.selection_anchor = Some(id);
+        }
+    }
+
+    /// Диапазон выделения: от якоря до строки клика по видимому срезу.
+    ///
+    /// Срез — видимый, а не весь список: под фильтром иначе выделились бы не
+    /// те треки (`docs/02-ui-spec.md`, §4.1).
+    fn select_range(&mut self, id: TrackId, index: u32) {
+        let Some(anchor) = self.selection_anchor else {
+            // Якоря нет — выделяем одну строку.
+            self.playlist.select(id);
+            self.selection_anchor = Some(id);
+            return;
+        };
+        let Some(anchor_position) = self.visible_position(anchor) else {
+            // Якорь вне видимого среза: диапазона нет — выделяем одну строку.
+            self.playlist.select(id);
+            self.selection_anchor = Some(id);
+            return;
+        };
+        let end = index as usize;
+        let start = anchor_position.min(end);
+        let stop = anchor_position.max(end);
+        let ids = self.visible_ids(start..=stop);
+        if let Some((first, rest)) = ids.split_first() {
+            // Выделение набирается по одному треку: сначала первый, остальные
+            // добавляются переключением.
+            self.playlist.select(*first);
+            for id in rest {
+                self.playlist.toggle(*id);
+            }
+        }
+        self.selection_anchor = Some(id);
+    }
+
+    /// Позиция трека в видимом срезе.
+    pub fn visible_position(&self, id: TrackId) -> Option<usize> {
+        self.playlist.visible().iter().position(|index| {
+            self.playlist
+                .items()
+                .get(*index as usize)
+                .is_some_and(|track| track.id == id)
+        })
+    }
+
+    /// Идентификаторы видимого среза в диапазоне позиций.
+    fn visible_ids(&self, range: RangeInclusive<usize>) -> Vec<TrackId> {
+        self.playlist
+            .visible()
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| range.contains(position))
+            .filter_map(|(_, index)| {
+                self.playlist
+                    .items()
+                    .get(*index as usize)
+                    .map(|track| track.id)
+            })
+            .collect()
+    }
+
+    /// Навигация с клавиатуры: переместить выделение.
+    ///
+    /// Двигаться некуда — выделение остаётся прежним.
+    pub fn move_selection(&mut self, id: Option<TrackId>) {
+        let Some(id) = id else {
+            return;
+        };
+        self.playlist.select(id);
+        self.selection_anchor = Some(id);
+    }
+
+    /// Куда перемещать выделение с клавиатуры: цели для `↑`/`↓`,
+    /// `PageUp`/`PageDown`, `Home`/`End` (спека вехи, §10.3).
+    ///
+    /// Цели считаются по видимому срезу: под фильтром навигация идёт по
+    /// видимым строкам, как и диапазон `Shift+клик`. `rows_per_page` — число
+    /// строк на экране.
+    pub fn playlist_nav(&self, rows_per_page: usize) -> PlaylistNav {
+        let visible = self.playlist.visible();
+        let id_at = |position: usize| -> Option<TrackId> {
+            let index = *visible.get(position)? as usize;
+            self.playlist.items().get(index).map(|track| track.id)
+        };
+        let position = self
+            .selection_anchor
+            .and_then(|anchor| self.visible_position(anchor));
+        let (prev, next, page_up, page_down) = match position {
+            Some(position) => (
+                position.checked_sub(1).and_then(id_at),
+                id_at(position + 1),
+                // Страница вверх/вниз — с упором в край: с середины списка
+                // шаг вверх ведёт к первой строке, а не пропадает.
+                id_at(position.saturating_sub(rows_per_page)),
+                id_at((position + rows_per_page).min(visible.len().saturating_sub(1))),
+            ),
+            // Выделения нет: шаг вниз выбирает первую строку.
+            None => (None, id_at(0), None, id_at(0)),
+        };
+        PlaylistNav {
+            prev,
+            next,
+            first: id_at(0),
+            last: id_at(visible.len().saturating_sub(1)),
+            page_up,
+            page_down,
+        }
+    }
+
+    /// Выделить всё: `Ctrl+A` и кнопка «ВСЕ».
+    pub fn select_all(&mut self) {
+        self.playlist.select_all();
+    }
+
+    /// Убрать выделенное из списка: файлы на диске не трогаются, отмена —
+    /// `Ctrl+Z` (`docs/05-playlist.md`, §8).
+    pub fn remove_selected(&mut self) {
+        let ids = self.playlist.selected_ids();
+        if ids.is_empty() {
+            return;
+        }
+        self.undo.remove_tracks(&mut self.playlist, &ids);
+        self.drop_lost_anchor();
+    }
+
+    /// Отменить последнее структурное действие: `false` — отменять нечего.
+    pub fn undo_last(&mut self) -> bool {
+        let undone = self.undo.undo(&mut self.playlist);
+        if undone {
+            self.drop_lost_anchor();
+        }
+        undone
+    }
+
+    /// Переставить строку: перетаскивание (`docs/05-playlist.md`, §8).
+    pub fn move_row(&mut self, from: u32, to: u32) {
+        self.undo
+            .move_row(&mut self.playlist, VisibleRow(from), VisibleRow(to));
+    }
+
+    /// Играть выделенное: `Enter` — первый выделенный трек в порядке списка.
+    ///
+    /// Трек становится играющим: прежний уходит в историю переходов.
+    pub fn play_selected(&mut self) -> Option<TrackId> {
+        let id = self.first_selected()?;
+        self.playlist.set_current(id);
+        Some(id)
+    }
+
+    /// Играть трек: двойной клик по строке.
+    pub fn play_track(&mut self, id: TrackId) {
+        self.playlist.set_current(id);
+    }
+
+    /// Первый выделенный трек в порядке списка.
+    fn first_selected(&self) -> Option<TrackId> {
+        let selected: HashSet<TrackId> = self.playlist.selected_ids().into_iter().collect();
+        self.playlist
+            .items()
+            .iter()
+            .find(|track| selected.contains(&track.id))
+            .map(|track| track.id)
+    }
+
+    /// Якорь выделения снимается, если трека больше нет в списке.
+    fn drop_lost_anchor(&mut self) {
+        let anchor = self.selection_anchor;
+        if let Some(anchor) = anchor
+            && self.playlist.position_of(anchor).is_none()
+        {
+            self.selection_anchor = None;
+        }
+    }
+}
+
+/// Клавиша мультивыделения: `Ctrl` (на macOS — `⌘`).
+///
+/// На macOS `Ctrl` — вторичная кнопка мыши, поэтому там мультивыделение
+/// делает `⌘`.
+fn is_multi_select(modifiers: Modifiers) -> bool {
+    modifiers.ctrl || modifiers.command
 }
 
 /// Замок состояния.
@@ -592,6 +805,198 @@ mod tests {
     /// Имя целиком, а не часть: «трек-1» нашлось бы и в «трек-10».
     fn query_for_last_track(count: usize) -> String {
         format!("трек-{}", count - 1)
+    }
+
+    /// Плейлист с заданными именами файлов: имена входят в слепок поиска,
+    /// поэтому запросом можно оставить часть списка.
+    fn state_with_named_tracks(names: &[&str]) -> (AppState, Vec<TrackId>) {
+        let mut state = AppState::default();
+        let ids = names
+            .iter()
+            .map(|name| state.playlist.push(Path::new(name)))
+            .collect();
+        (state, ids)
+    }
+
+    /// Модификаторы клика: обычный, `Ctrl`, `Shift`.
+    fn click(multi: bool, range: bool) -> Modifiers {
+        Modifiers {
+            ctrl: multi,
+            shift: range,
+            ..Modifiers::default()
+        }
+    }
+
+    /// Обычный клик выделяет одну строку.
+    #[test]
+    fn a_click_selects_one_row() {
+        let (mut state, ids) = state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3"]);
+
+        state.select_row(ids[1], 1, click(false, false));
+
+        assert_eq!(
+            state.playlist.selected_ids(),
+            vec![ids[1]],
+            "выделена одна строка"
+        );
+        assert_eq!(
+            state.selection_anchor,
+            Some(ids[1]),
+            "якорь на выделенной строке"
+        );
+    }
+
+    /// `Ctrl+клик` переключает строку: выделение остаётся мультивыделением.
+    #[test]
+    fn ctrl_click_toggles_the_row() {
+        let (mut state, ids) = state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3"]);
+
+        state.select_row(ids[0], 0, click(false, false));
+        state.select_row(ids[1], 1, click(true, false));
+
+        let mut selected = state.playlist.selected_ids();
+        selected.sort();
+        let mut expected = vec![ids[0], ids[1]];
+        expected.sort();
+        assert_eq!(selected, expected, "выделены обе строки");
+    }
+
+    /// `Shift+клик` выделяет диапазон от якоря до строки клика.
+    #[test]
+    fn shift_click_selects_a_range() {
+        let (mut state, ids) =
+            state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3", "/music/c.mp3"]);
+
+        state.select_row(ids[0], 0, click(false, false));
+        state.select_row(ids[2], 2, click(false, true));
+
+        let mut selected = state.playlist.selected_ids();
+        selected.sort();
+        let mut expected = vec![ids[0], ids[1], ids[2]];
+        expected.sort();
+        assert_eq!(selected, expected, "выделен диапазон");
+    }
+
+    /// `Shift+клик` под фильтром выделяет диапазон **видимого** среза:
+    /// скрытые треки в диапазон не попадают (`docs/02-ui-spec.md` §4.1).
+    #[test]
+    fn shift_click_under_a_filter_selects_the_visible_range() {
+        let (mut state, ids) = state_with_named_tracks(&[
+            "/music/альбом-1.mp3",
+            "/music/альбом-2.mp3",
+            "/music/трек-3.mp3",
+            "/music/трек-4.mp3",
+        ]);
+
+        // Фильтр оставляет два последних трека.
+        state.set_search_input("трек".to_owned());
+        state.apply_pending_search();
+        assert_eq!(state.playlist.visible().len(), 2, "видны два трека");
+
+        state.select_row(ids[2], 0, click(false, false));
+        state.select_row(ids[3], 1, click(false, true));
+
+        let mut selected = state.playlist.selected_ids();
+        selected.sort();
+        let mut expected = vec![ids[2], ids[3]];
+        expected.sort();
+        assert_eq!(selected, expected, "выделены только видимые строки");
+    }
+
+    /// `Ctrl+A` выделяет всё.
+    #[test]
+    fn select_all_selects_everything() {
+        let (mut state, ids) = state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3"]);
+
+        state.select_all();
+
+        let mut selected = state.playlist.selected_ids();
+        selected.sort();
+        let mut expected = ids.clone();
+        expected.sort();
+        assert_eq!(selected, expected, "выделено всё");
+    }
+
+    /// Навигация с клавиатуры: цели считаются по видимому срезу.
+    #[test]
+    fn the_keyboard_targets_the_neighbouring_rows() {
+        let (mut state, ids) = state_with_named_tracks(&[
+            "/music/a.mp3",
+            "/music/b.mp3",
+            "/music/c.mp3",
+            "/music/d.mp3",
+        ]);
+
+        // Без выделения шаг вниз выбирает первую строку.
+        let nav = state.playlist_nav(2);
+        assert_eq!(nav.next, Some(ids[0]), "шаг вниз — первая строка");
+
+        state.select_row(ids[1], 1, click(false, false));
+        let nav = state.playlist_nav(2);
+
+        assert_eq!(nav.prev, Some(ids[0]), "шаг вверх — строка выше");
+        assert_eq!(nav.next, Some(ids[2]), "шаг вниз — строка ниже");
+        assert_eq!(nav.first, Some(ids[0]), "в начало — первая строка");
+        assert_eq!(nav.last, Some(ids[3]), "в конец — последняя строка");
+        assert_eq!(
+            nav.page_up,
+            Some(ids[0]),
+            "страница вверх — две строки выше"
+        );
+        assert_eq!(
+            nav.page_down,
+            Some(ids[3]),
+            "страница вниз — две строки ниже"
+        );
+    }
+
+    /// Навигация перемещает выделение.
+    #[test]
+    fn moving_the_selection_changes_the_anchor() {
+        let (mut state, ids) = state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3"]);
+
+        state.move_selection(Some(ids[1]));
+
+        assert_eq!(
+            state.playlist.selected_ids(),
+            vec![ids[1]],
+            "выделена новая строка"
+        );
+        assert_eq!(state.selection_anchor, Some(ids[1]), "якорь переехал");
+    }
+
+    /// `Delete` убирает выделенное из списка, `Ctrl+Z` возвращает.
+    #[test]
+    fn delete_removes_the_selection_and_undo_brings_it_back() {
+        let (mut state, ids) = state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3"]);
+        state.select_row(ids[0], 0, click(false, false));
+
+        state.remove_selected();
+        assert_eq!(state.playlist.len(), 1, "строка убрана из списка");
+
+        assert!(state.undo_last(), "отмена выполнена");
+        assert_eq!(state.playlist.len(), 2, "строка вернулась");
+    }
+
+    /// Перестановка строки: перетаскивание меняет порядок.
+    #[test]
+    fn moving_a_row_reorders_the_list() {
+        let (mut state, ids) = state_with_named_tracks(&["/music/a.mp3", "/music/b.mp3"]);
+        let first = ids[0];
+        let second = ids[1];
+
+        state.move_row(0, 1);
+
+        assert_eq!(
+            state.playlist.position_of(second),
+            Some(0),
+            "вторая строка первая"
+        );
+        assert_eq!(
+            state.playlist.position_of(first),
+            Some(1),
+            "первая строка вторая"
+        );
     }
 
     /// Задержка применения — 120 мс (`docs/05-playlist.md` §5).

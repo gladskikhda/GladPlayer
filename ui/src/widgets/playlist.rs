@@ -90,14 +90,25 @@ pub const PLAY_RADIUS: f32 = 10.0;
 const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 
 /// Кнопка подвала плейлиста (L-7).
+///
+/// Кроме кнопок подвала сюда попадают и команды с клавиатуры: те же
+/// действия, только другим способом (`Enter` — играть, `Delete` — убрать из
+/// списка, `Ctrl+A` — выделить всё, `Ctrl+Z` — отменить).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaylistButton {
     /// «+ ФАЙЛ»: добавить файлы в список.
     Add,
-    /// «− ФАЙЛ»: убрать выделенное из списка.
+    /// «− ФАЙЛ» и `Delete`: убрать выделенное из списка.
     Remove,
-    /// «ВСЕ»: выделить всё.
+    /// «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2: во время сканирования
+    /// на этом месте — «Отмена»).
     All,
+    /// `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
+    SelectAll,
+    /// `Enter`: играть выделенное.
+    Play,
+    /// `Ctrl+Z`: отменить последнее действие.
+    Undo,
 }
 
 /// Действие плейлиста.
@@ -105,8 +116,9 @@ pub enum PlaylistButton {
 /// Виджет только сообщает, что произошло; политику решает крейт `app`
 /// (INV-5) — так же, как `FrameAction` у рамки окна.
 ///
-/// Форма — по дизайн-спеке вехи, §10.2. В задаче 12 виджет сообщает только о
-/// прокрутке: остальные действия появятся в задачах 13–15.
+/// Форма — по дизайн-спеке вехи, §10.2. Виджет сообщает о всех действиях
+/// пользователя: выделении, навигации, прокрутке, поиске и командах; политику
+/// решает крейт `app` (INV-5).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum PlaylistAction {
     /// Ничего не произошло.
@@ -159,6 +171,27 @@ pub enum PlaylistAction {
     },
 }
 
+/// Куда перемещать выделение с клавиатуры.
+///
+/// Цели считает приложение: виджет только сообщает, куда переместить
+/// выделение (INV-5). Список видимый — под фильтром навигация идёт по
+/// видимым строкам, как и диапазон `Shift+клик`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PlaylistNav {
+    /// Строка выше выделенной.
+    pub prev: Option<TrackId>,
+    /// Строка ниже выделенной.
+    pub next: Option<TrackId>,
+    /// Первая строка списка.
+    pub first: Option<TrackId>,
+    /// Последняя строка списка.
+    pub last: Option<TrackId>,
+    /// Строка на экран выше выделенной.
+    pub page_up: Option<TrackId>,
+    /// Строка на экран ниже выделенной.
+    pub page_down: Option<TrackId>,
+}
+
 /// Данные окна плейлиста.
 #[derive(Clone, Debug)]
 pub struct PlaylistView<'a> {
@@ -182,12 +215,16 @@ pub struct PlaylistView<'a> {
     pub footer_time: &'a str,
     /// Прокрутка: смещение и границы содержимого.
     pub scroll: PlaylistScroll,
+    /// Цели навигации с клавиатуры.
+    pub nav: PlaylistNav,
 }
 
 /// Нарисовать окно плейлиста.
 ///
 /// Возвращает запрошенное действие: виджет сообщает, политику решает крейт
-/// `app` (INV-5).
+/// `app` (INV-5). За кадр сообщается одно действие: приоритет у поиска, потом
+/// у строк (клик, двойной клик, перетаскивание), потом у клавиатуры, и
+/// последним — прокрутка.
 pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> PlaylistAction {
     // Содержимое рисуется ниже титульной полосы: начало области содержимого —
     // `окно.min.y + 29`, а координаты таблицы переводятся как
@@ -201,7 +238,7 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     draw_header(ui, palette, origin, width);
     // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
     // скроллбара (L-10) и пустое состояние (§4.2) — здесь они не дублируются.
-    playlist_rows::draw_rows(
+    let rows = playlist_rows::draw_rows(
         ui,
         palette,
         view.rows,
@@ -214,13 +251,95 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     );
     draw_footer(ui, palette, view.footer_time, origin, width, height);
 
-    let scroll = scroll_action(ui, view, origin, width, height);
-    // Поиск важнее прокрутки: пользователь печатает запрос, а не крутит
-    // список, — за один кадр сообщается одно действие.
-    if search == PlaylistAction::None {
-        scroll
+    // Клавиатура списка: пока фокус в поле поиска, клавиши остаются
+    // текстовыми (`docs/02-ui-spec.md`, §4.1; спека вехи, §10.3).
+    let keys = if search.focused {
+        PlaylistAction::None
     } else {
-        search
+        keyboard_action(ui, &view.nav)
+    };
+    let scroll = scroll_action(ui, view, origin, width, height);
+
+    if search.action != PlaylistAction::None {
+        search.action
+    } else if let Some(id) = rows.activated {
+        PlaylistAction::RowActivated { id }
+    } else if let Some(click) = rows.clicked {
+        PlaylistAction::RowClicked {
+            id: click.id,
+            index: click.index,
+            modifiers: click.modifiers,
+        }
+    } else if let Some((from, to)) = rows.moved {
+        PlaylistAction::RowMoved { from, to }
+    } else if keys != PlaylistAction::None {
+        keys
+    } else if rows.auto_scroll != 0.0 {
+        // Автоскролл у края области: скорость — px за кадр (§4.1).
+        PlaylistAction::Scrolled {
+            delta: rows.auto_scroll,
+        }
+    } else {
+        scroll
+    }
+}
+
+/// Клавиатура списка: навигация и команды (спека вехи, §10.3).
+///
+/// `↑`/`↓` — на строку, `PageUp`/`PageDown` — на экран, `Home`/`End` — в
+/// начало и конец, `Enter` — играть выделенное, `Delete` — убрать из списка,
+/// `Ctrl+A` — выделить всё, `Ctrl+Z` — отменить.
+fn keyboard_action(ui: &egui::Ui, nav: &PlaylistNav) -> PlaylistAction {
+    ui.input(|input| {
+        // Клавиши достаются окну, в фокусе которого пользователь: иначе
+        // стрелки в окне проигрывателя двигали бы выделение плейлиста.
+        if !input.focused {
+            return PlaylistAction::None;
+        }
+        // `command` — это `Ctrl` на Windows и Linux и `⌘` на macOS.
+        let command = input.modifiers.command && !input.modifiers.shift;
+        if input.key_pressed(egui::Key::ArrowUp) {
+            return moved(nav.prev);
+        }
+        if input.key_pressed(egui::Key::ArrowDown) {
+            return moved(nav.next);
+        }
+        if input.key_pressed(egui::Key::PageUp) {
+            return moved(nav.page_up);
+        }
+        if input.key_pressed(egui::Key::PageDown) {
+            return moved(nav.page_down);
+        }
+        if input.key_pressed(egui::Key::Home) {
+            return moved(nav.first);
+        }
+        if input.key_pressed(egui::Key::End) {
+            return moved(nav.last);
+        }
+        if command && input.key_pressed(egui::Key::A) {
+            return PlaylistAction::Button(PlaylistButton::SelectAll);
+        }
+        if command && input.key_pressed(egui::Key::Z) {
+            return PlaylistAction::Button(PlaylistButton::Undo);
+        }
+        if input.key_pressed(egui::Key::Enter) {
+            return PlaylistAction::Button(PlaylistButton::Play);
+        }
+        if input.key_pressed(egui::Key::Delete) {
+            return PlaylistAction::Button(PlaylistButton::Remove);
+        }
+        PlaylistAction::None
+    })
+}
+
+/// Переместить выделение на строку.
+///
+/// Двигаться некуда — значит ничего не сообщать: выделение остаётся
+/// прежним, а не снимается.
+fn moved(id: Option<TrackId>) -> PlaylistAction {
+    match id {
+        Some(id) => PlaylistAction::SelectionMoved { id: Some(id) },
+        None => PlaylistAction::None,
     }
 }
 
@@ -256,14 +375,15 @@ fn scroll_action(
 ///
 /// Поле — настоящий ввод egui: фон и иконку рисует виджет, текст правит
 /// `TextEdit`. Изменение текста и `Esc` — действие: политику решает крейт
-/// `app` (INV-5).
+/// `app` (INV-5). Заодно виджет сообщает, в фокусе ли поле: пока фокус в
+/// поле, клавиши остаются текстовыми.
 fn draw_search(
     ui: &mut egui::Ui,
     palette: &Palette,
     view: &PlaylistView,
     origin: Pos2,
     width: f32,
-) -> PlaylistAction {
+) -> SearchOutcome {
     let painter = ui.painter();
     let field = Rect::from_min_max(
         origin + Vec2::new(SEARCH_LEFT, SEARCH_TOP - theme::TITLE_BAR_H),
@@ -296,6 +416,14 @@ fn draw_search(
     search_field(ui, palette, view, field)
 }
 
+/// Поле поиска: действие и признак фокуса.
+struct SearchOutcome {
+    /// Что сделал пользователь в поле.
+    action: PlaylistAction,
+    /// Фокус в поле: тогда клавиши остаются текстовыми.
+    focused: bool,
+}
+
 /// Буфер поля поиска.
 ///
 /// Поле — настоящий ввод, а egui правит строку на месте: буфер нужен самому
@@ -325,7 +453,7 @@ fn search_field(
     palette: &Palette,
     view: &PlaylistView,
     field: Rect,
-) -> PlaylistAction {
+) -> SearchOutcome {
     let id = ui.id().with(SEARCH_BUFFER_ID);
     let mut buffer = ui
         .data_mut(|data| data.get_temp::<SearchBuffer>(id))
@@ -368,11 +496,13 @@ fn search_field(
         .inner;
 
     let mut action = PlaylistAction::None;
+    // Фокус в поле: пока он есть, клавиши списка не перехватываются.
+    let mut focused = output.response.has_focus();
     if text != buffer.text {
         buffer.text = text.clone();
         action = PlaylistAction::SearchChanged { text };
-    } else if ui.input(|input| input.key_pressed(egui::Key::Escape))
-        && (output.response.has_focus() || ui.memory(|memory| memory.had_focus_last_frame(id)))
+    } else if ui.input(|input| input.key_pressed(egui::Key::Escape) && input.focused)
+        && (focused || ui.memory(|memory| memory.had_focus_last_frame(id)))
     {
         // `Esc` очищает поле и возвращает полный список (спека вехи §6).
         //
@@ -380,12 +510,13 @@ fn search_field(
         // «был ли фокус» проверяется по прошлому кадру: нажатие пришло
         // в поле, если в прошлом кадре оно было сфокусировано.
         buffer.text.clear();
+        focused = ui.memory(|memory| memory.had_focus_last_frame(id));
         action = PlaylistAction::SearchChanged {
             text: String::new(),
         };
     }
     ui.data_mut(|data| data.insert_temp(id, buffer));
-    action
+    SearchOutcome { action, focused }
 }
 
 /// Шапка колонок и разделитель (L-3, L-4).
