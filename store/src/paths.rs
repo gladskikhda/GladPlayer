@@ -30,3 +30,11 @@ pub fn config_dir() -> Option<PathBuf> {
 pub fn config_file() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("config.toml"))
 }
+
+/// Путь к файлу состояния сессии `session.json`.
+///
+/// Файл лежит рядом с настройками: оба живут в каталоге конфигурации
+/// (docs/06-persistence.md, §1–2).
+pub fn session_file() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("session.json"))
+}

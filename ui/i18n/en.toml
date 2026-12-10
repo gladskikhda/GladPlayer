@@ -65,3 +65,6 @@ player.error.output = "Output device failed"
 library.error.scan = "Could not read the folder"
 library.error.m3u = "Could not read the playlist file"
 library.error.truncated = "List truncated: more files than can be added at once"
+
+# Session saving: the banner about a failed write (docs/06-persistence.md, §5).
+session.error.save = "Failed to save the session state"
