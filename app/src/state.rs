@@ -18,6 +18,7 @@ use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
 use gladplayer_store::Config;
+use gladplayer_store::session::{PlaylistSession, Session, SessionItem};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
 use gladplayer_ui::widgets::file_dialog::FileDialogMode;
@@ -216,6 +217,25 @@ pub struct AppState {
     /// Отмена — действие интерфейса, а не свойство списка: стек живёт в
     /// приложении (`library::undo::UndoStack`).
     pub undo: UndoStack,
+    /// Не удалось сохранить состояние: показать баннер.
+    ///
+    /// Флаг живёт в состоянии, а не в виджете (INV-5): баннер рисует
+    /// приложение, а текст берётся из i18n (INV-9).
+    pub session_save_failed: bool,
+    /// Позиция, с которой надо начать воспроизведение, и трек, которому она
+    /// принадлежит: восстановлена из сессии.
+    ///
+    /// Поле снимается при первой загрузке трека
+    /// (`app/src/audio_client.rs`): продолжение с сохранённой точки
+    /// одноразовое. Трек лежит рядом с позицией, чтобы она не досталась
+    /// другому треку — пользователь мог выбрать его раньше.
+    pub resume_position: Option<(TrackId, Duration)>,
+    /// Позиция, с которой загружен текущий трек: её ждёт отчёт движка.
+    ///
+    /// Поле нужно для продолжения с сохранённой точки: движок сообщает о
+    /// загрузке трека (`Event::Loaded`), и позиция оттуда — та, с которой
+    /// просили грузить, а не ноль.
+    pub pending_load_position: Option<Duration>,
     /// Состояние диалога выбора файлов.
     ///
     /// Диалог — модальное окно приложения (ADR-0019, решение D5 спеки):
@@ -259,6 +279,9 @@ impl Default for AppState {
             search_applied: None,
             selection_anchor: None,
             undo: UndoStack::new(),
+            session_save_failed: false,
+            resume_position: None,
+            pending_load_position: None,
             file_dialog: FileDialogState::default(),
             scan: ScanState::Idle,
         }
@@ -275,6 +298,15 @@ impl AppState {
 
     /// Состояние из конфигурации: тема, плотность, видимость окон, геометрия.
     pub fn from_config(config: &Config) -> Self {
+        Self::from_config_with_session(config, None)
+    }
+
+    /// Состояние из конфигурации и сохранённой сессии.
+    ///
+    /// Сессия применяется до файлов командной строки: `slate file.mp3`
+    /// очищает список, и сохранённый плейлист ему мешать не должен
+    /// (`docs/05-playlist.md` §2).
+    pub fn from_config_with_session(config: &Config, session: Option<&Session>) -> Self {
         let mut state = Self {
             theme: ThemeMode::from_code(&config.ui.theme).unwrap_or(ThemeMode::System),
             density: Density::from_code(&config.ui.density).unwrap_or(Density::Cozy),
@@ -283,8 +315,86 @@ impl AppState {
             geometry: WindowGeometry::from_config(config),
             ..Self::default()
         };
+        if let Some(session) = session {
+            state.apply_session(session);
+        }
         state.apply_startup();
         state
+    }
+
+    /// Снимок состояния для файла сессии.
+    ///
+    /// В файл кладутся плейлист, порядок воспроизведения, играющий трек и
+    /// позиция (docs/06-persistence.md, §4). Играющий трек записывается
+    /// индексом: при загрузке идентификаторы выдаются заново.
+    pub fn to_session(&self) -> Session {
+        let items = self
+            .playlist
+            .items()
+            .iter()
+            .map(|track| SessionItem {
+                path: track.path.clone(),
+                title: track.title.clone(),
+                duration_ms: track
+                    .duration
+                    .map_or(0, |duration| duration.as_millis() as u64),
+            })
+            .collect();
+        Session {
+            schema_version: gladplayer_store::session::SESSION_SCHEMA_VERSION,
+            playlist: PlaylistSession {
+                current: self.playlist.current_index().map(|index| index as u32),
+                position_ms: self.position.as_millis() as u64,
+                order: self.playlist.order().to_vec(),
+                items,
+            },
+        }
+    }
+
+    /// Применить сохранённую сессию: плейлист, порядок, трек и позиция.
+    ///
+    /// Названия и длительности берутся из файла: до чтения тегов список
+    /// показывает то, что было в прошлый раз, а не пустые строки. Позиция
+    /// запоминается и в состоянии, и в `resume_position` — с неё
+    /// воспроизведение продолжится.
+    pub fn apply_session(&mut self, session: &Session) {
+        let items = &session.playlist.items;
+        if items.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = items.iter().map(|item| item.path.clone()).collect();
+        let ids = self.playlist.extend(&paths);
+        for (id, item) in ids.iter().zip(items) {
+            let Some(track) = self.playlist.track_mut(*id) else {
+                continue;
+            };
+            if !item.title.is_empty() {
+                track.title = item.title.clone();
+            }
+            if item.duration_ms > 0 {
+                track.duration = Some(Duration::from_millis(item.duration_ms));
+            }
+            // Название изменилось — слепок поиска пересобирается, иначе
+            // фильтр искал бы по прежним полям.
+            track.rebuild_search();
+        }
+        // Порядок воспроизведения — как в файле.
+        self.playlist.set_order(&session.playlist.order);
+        // Играющий трек и позиция: с них продолжится воспроизведение.
+        let Some(current) = session.playlist.current else {
+            return;
+        };
+        let Some(id) = ids.get(current as usize).copied() else {
+            return;
+        };
+        self.playlist.set_current(id);
+        let position = Duration::from_millis(session.playlist.position_ms);
+        self.position = position;
+        self.duration = items
+            .get(current as usize)
+            .filter(|item| item.duration_ms > 0)
+            .map(|item| Duration::from_millis(item.duration_ms));
+        self.resume_position = Some((id, position));
     }
 
     /// Переменные окружения важнее конфига.
@@ -1418,5 +1528,70 @@ mod tests {
 
         assert!(state.search_applied.is_none(), "фильтр снят");
         assert_eq!(state.playlist.visible().len(), total, "список снова полный");
+    }
+
+    /// Снимок состояния и обратно: плейлист, играющий трек и позиция
+    /// переживают перезапуск (`docs/06-persistence.md`, §4).
+    #[test]
+    fn the_session_restores_the_playlist_and_the_position() {
+        let mut state = AppState::default();
+        state.playlist.push(Path::new("/music/one.mp3"));
+        state.playlist.push(Path::new("/music/two.mp3"));
+        let second = state.playlist.items()[1].id;
+        state.playlist.set_current(second);
+        state.position = Duration::from_secs(42);
+
+        let session = state.to_session();
+        let mut restored = AppState::default();
+        restored.apply_session(&session);
+
+        assert_eq!(restored.playlist.len(), 2);
+        assert_eq!(
+            restored.playlist.current().map(|track| track.path.clone()),
+            Some(PathBuf::from("/music/two.mp3")),
+            "играющий трек восстановлен"
+        );
+        assert_eq!(
+            restored.position,
+            Duration::from_secs(42),
+            "позиция восстановлена"
+        );
+        assert_eq!(
+            restored.resume_position,
+            Some((
+                restored.playlist.current().expect("играющий трек").id,
+                Duration::from_secs(42)
+            )),
+            "воспроизведение продолжится с той же точки"
+        );
+    }
+
+    /// Порядок воспроизведения переживает перезапуск: перемешанный порядок
+    /// из файла возвращается в модель.
+    #[test]
+    fn the_session_restores_the_playback_order() {
+        let mut state = AppState::default();
+        state.playlist.push(Path::new("/music/one.mp3"));
+        state.playlist.push(Path::new("/music/two.mp3"));
+        state.playlist.push(Path::new("/music/three.mp3"));
+        state.playlist.set_order(&[2, 0, 1]);
+
+        let session = state.to_session();
+        let mut restored = AppState::default();
+        restored.apply_session(&session);
+
+        assert_eq!(restored.playlist.order(), &[2, 0, 1]);
+    }
+
+    /// Пустая сессия ничего не меняет: список остаётся пустым.
+    #[test]
+    fn an_empty_session_changes_nothing() {
+        let mut state = AppState::default();
+
+        state.apply_session(&Session::default());
+
+        assert!(state.playlist.is_empty());
+        assert_eq!(state.position, Duration::ZERO);
+        assert_eq!(state.resume_position, None);
     }
 }

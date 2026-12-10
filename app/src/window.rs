@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Pos2, ViewportBuilder, ViewportId};
 use eframe::{App, CreationContext, NativeOptions};
-use gladplayer_audio::Command;
+use gladplayer_audio::{Command, Transport};
 
 use gladplayer_store::{Config, WindowConfig};
 use gladplayer_ui::theme;
@@ -25,6 +25,7 @@ use crate::draw::{self, draw_window};
 use crate::fonts;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
+use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
 use crate::state::{AppState, SharedState, lock};
 use crate::windows;
 
@@ -52,12 +53,19 @@ pub struct PlayerApp {
     last_save: Instant,
     /// Позиция проигрывателя уже проверена на экране.
     position_checked: bool,
+    /// Поток записи состояния сессии: диск не трогают в UI-потоке (INV-4).
+    session: SessionWriter,
+    /// Когда пора записать состояние сессии.
+    schedule: SaveSchedule,
 }
 
 impl PlayerApp {
     /// Создаёт приложение из конфигурации.
     pub fn new(cc: &CreationContext<'_>, config: Config, config_path: Option<PathBuf>) -> Self {
-        let mut state = AppState::from_config(&config);
+        // Сессия: плейлист и позиция переживают перезапуск
+        // (docs/06-persistence.md, §4). Битый файл — не повод не запускаться.
+        let saved = session::load();
+        let mut state = AppState::from_config_with_session(&config, saved.as_ref());
         state.apply_environment();
         state.system_dark = draw::system_dark(&cc.egui_ctx);
 
@@ -98,6 +106,8 @@ impl PlayerApp {
             config_path,
             last_save: Instant::now(),
             position_checked: false,
+            session: SessionWriter::new(gladplayer_store::paths::session_file()),
+            schedule: SaveSchedule::new(Instant::now()),
         }
     }
 
@@ -215,6 +225,50 @@ impl PlayerApp {
             tracing::warn!(%error, "не удалось сохранить конфигурацию");
         }
     }
+
+    /// Сохранить состояние сессии, если пора.
+    ///
+    /// Снимок уходит в отдельный поток: UI-поток диск не ждёт (INV-4).
+    /// Ошибка записи — лог и баннер, приложение продолжает работать.
+    fn save_session_if_needed(&mut self, ctx: &egui::Context) {
+        self.report_session_outcome();
+        let now = Instant::now();
+        let playing = lock(&self.state).transport == Transport::Playing;
+        // Пока троттлинг или период не вышли, состояние не трогают: снимок
+        // плейлиста на каждый кадр собирать дорого.
+        let Some(wait) = self.schedule.wait(now, playing) else {
+            let state = lock(&self.state);
+            if self.schedule.due(now, &state.playlist, playing) {
+                let session = state.to_session();
+                let signature = Signature::of(&state.playlist);
+                self.session.submit(session);
+                self.schedule.mark_saved(now, signature);
+                // Результат записи придёт из потока: без перерисовки баннер об
+                // ошибке появился бы только при следующем действии пользователя.
+                ctx.request_repaint();
+            }
+            return;
+        };
+        // Ждать до следующей проверки, но не забыть о ней: без перерисовки
+        // приложение перестанет обновляться и запись не случится.
+        ctx.request_repaint_after(wait);
+    }
+
+    /// Показать или убрать баннер неудачной записи состояния.
+    fn report_session_outcome(&mut self) {
+        let outcome = self.session.poll();
+        let mut state = lock(&self.state);
+        match outcome {
+            Some(SaveOutcome::Failed(message)) => {
+                tracing::warn!("не удалось сохранить состояние: {message}");
+                state.session_save_failed = true;
+            }
+            Some(SaveOutcome::Written) => {
+                state.session_save_failed = false;
+            }
+            None => {}
+        }
+    }
 }
 
 impl App for PlayerApp {
@@ -256,6 +310,7 @@ impl App for PlayerApp {
         self.ensure_on_screen(ctx);
         track_geometry(ctx, WindowKind::Player, &self.state);
         self.save_if_needed(ctx);
+        self.save_session_if_needed(ctx);
     }
 }
 
@@ -265,6 +320,11 @@ impl Drop for PlayerApp {
         if take_dirty(&self.state) {
             self.write_config();
         }
+        // Последняя запись состояния: плейлист и позиция переживают перезапуск
+        // (docs/06-persistence.md, §5). Здесь ожидание-disk допустимо: окно
+        // уже закрывается.
+        let session = lock(&self.state).to_session();
+        self.session.flush(session);
     }
 }
 
