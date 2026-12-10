@@ -188,12 +188,26 @@ pub struct Signature {
 
 impl Signature {
     /// Признаки состояния по плейлисту.
+    ///
+    /// Копия порядка нужна только для записи: сравнение с текущим состоянием
+    /// идёт без копии (см. [`Signature::matches`]).
     pub fn of(playlist: &Playlist) -> Self {
         Self {
             len: playlist.len(),
             current: playlist.current().map(|track| track.id),
             order: playlist.order().to_vec(),
         }
+    }
+
+    /// Совпадают ли признаки с текущим состоянием плейлиста.
+    ///
+    /// Порядок сравнивается на месте, без копии: список бывает длинным, а
+    /// копировать его каждый кадр — значит копировать весь плейлист (INV-4,
+    /// бюджет кадра `docs/08-quality.md`, §3).
+    pub fn matches(&self, playlist: &Playlist) -> bool {
+        self.len == playlist.len()
+            && self.current == playlist.current().map(|track| track.id)
+            && self.order.as_slice() == playlist.order()
     }
 }
 
@@ -231,13 +245,19 @@ impl SaveSchedule {
     /// Записываем, когда состояние изменилось (новый трек, другой состав
     /// плейлиста или порядок) или когда подошёл период при активном
     /// воспроизведении.
-    pub fn due(&mut self, now: Instant, signature: &Signature, playing: bool) -> bool {
+    ///
+    /// Плейлист передаётся на ссылку: сравнение идёт без копии порядка, иначе
+    /// каждый кадр копировал бы весь список.
+    pub fn due(&mut self, now: Instant, playlist: &Playlist, playing: bool) -> bool {
         if !self.throttle_passed(now) {
             return false;
         }
         let since = self.since_save(now);
         let periodic = playing && since >= PERIOD;
-        let changed = self.saved.as_ref() != Some(signature);
+        let changed = self
+            .saved
+            .as_ref()
+            .is_none_or(|saved| !saved.matches(playlist));
         periodic || changed
     }
 
@@ -291,16 +311,15 @@ mod tests {
     fn a_second_save_waits_for_the_throttle() {
         let started = start();
         let mut schedule = SaveSchedule::new(started);
-        let signature = Signature::of(&playlist(2));
+        let list = playlist(2);
         let first = started + THROTTLE;
-        assert!(schedule.due(first, &signature, false), "первая запись");
-        schedule.mark_saved(first, signature);
+        assert!(schedule.due(first, &list, false), "первая запись");
+        schedule.mark_saved(first, Signature::of(&list));
 
         // Состояние изменилось, но троттлинг ещё не прошёл: вторая запись
         // подряд не должна случиться раньше, чем через 2 с.
-        let mut list = playlist(2);
-        list.push(Path::new("/music/three.mp3"));
-        let changed = Signature::of(&list);
+        let mut changed = playlist(2);
+        changed.push(Path::new("/music/three.mp3"));
         assert!(
             !schedule.due(first + THROTTLE / 2, &changed, false),
             "троттлинг держит вторую запись"
@@ -331,32 +350,61 @@ mod tests {
         list.set_current(list.items()[1].id);
         let changed = Signature::of(&list);
         assert_ne!(changed, signature);
-        assert!(schedule.due(first + THROTTLE, &changed, false));
+        assert!(schedule.due(first + THROTTLE, &list, false));
     }
 
     #[test]
     fn the_period_comes_thirty_seconds_while_playing() {
         let started = start();
         let mut schedule = SaveSchedule::new(started);
-        let signature = Signature::of(&playlist(1));
+        let list = playlist(1);
         let first = started + THROTTLE;
-        schedule.mark_saved(first, signature.clone());
+        schedule.mark_saved(first, Signature::of(&list));
 
         // Ничего не менялось, но играет: состояние пишется раз в 30 с.
-        assert!(!schedule.due(first + THROTTLE, &signature, true));
-        assert!(schedule.due(first + PERIOD, &signature, true));
+        assert!(!schedule.due(first + THROTTLE, &list, true));
+        assert!(schedule.due(first + PERIOD, &list, true));
     }
 
     #[test]
     fn nothing_is_written_while_paused() {
         let started = start();
         let mut schedule = SaveSchedule::new(started);
-        let signature = Signature::of(&playlist(1));
+        let list = playlist(1);
         let first = started + THROTTLE;
-        schedule.mark_saved(first, signature.clone());
+        schedule.mark_saved(first, Signature::of(&list));
 
         // Воспроизведения нет: позиция не меняется, писать нечего.
-        assert!(!schedule.due(first + PERIOD, &signature, false));
+        assert!(!schedule.due(first + PERIOD, &list, false));
         assert_eq!(schedule.wait(first + PERIOD, false), None);
+    }
+
+    /// Смена порядка воспроизведения — тоже изменение состояния: файл должен
+    /// уехать в сессию, иначе перемешивание пропало бы после перезапуска.
+    #[test]
+    fn a_new_order_marks_the_state_as_changed() {
+        let started = start();
+        let mut schedule = SaveSchedule::new(started);
+        let mut list = playlist(3);
+        let first = started + THROTTLE;
+        schedule.mark_saved(first, Signature::of(&list));
+
+        // Порядок переставлен — состояние изменилось.
+        list.set_order(&[2, 0, 1]);
+        assert!(schedule.due(first + THROTTLE, &list, false));
+    }
+
+    /// Проверка признаков не копирует порядок: сравнение идёт на месте.
+    ///
+    /// Копия порядка в каждом кадре копировала бы весь плейлист (INV-4,
+    /// бюджет кадра `docs/08-quality.md`, §3).
+    #[test]
+    fn the_signature_matches_the_playlist_without_a_copy() {
+        let mut list = playlist(3);
+        let signature = Signature::of(&list);
+        assert!(signature.matches(&list), "порядок не менялся");
+
+        list.set_order(&[2, 0, 1]);
+        assert!(!signature.matches(&list), "порядок поменялся");
     }
 }

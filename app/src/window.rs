@@ -237,9 +237,10 @@ impl PlayerApp {
         // Пока троттлинг или период не вышли, состояние не трогают: снимок
         // плейлиста на каждый кадр собирать дорого.
         let Some(wait) = self.schedule.wait(now, playing) else {
-            let signature = Signature::of(&lock(&self.state).playlist);
-            if self.schedule.due(now, &signature, playing) {
-                let session = lock(&self.state).to_session();
+            let state = lock(&self.state);
+            if self.schedule.due(now, &state.playlist, playing) {
+                let session = state.to_session();
+                let signature = Signature::of(&state.playlist);
                 self.session.submit(session);
                 self.schedule.mark_saved(now, signature);
                 // Результат записи придёт из потока: без перерисовки баннер об
