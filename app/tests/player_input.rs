@@ -12,6 +12,7 @@ use eframe::egui;
 use gladplayer_app::audio_client::{AudioClient, next_index};
 use gladplayer_app::draw::draw_window;
 use gladplayer_app::fonts;
+use gladplayer_app::library_client::LibraryClient;
 use gladplayer_app::state::{AppState, DEFAULT_VOLUME, SharedState};
 use gladplayer_app::windows;
 use gladplayer_audio::Transport;
@@ -103,6 +104,11 @@ fn null_client() -> Arc<Mutex<AudioClient>> {
     Arc::new(Mutex::new(AudioClient::new_null()))
 }
 
+/// Клиент библиотеки без пула: запросы не уходят.
+fn null_library() -> Arc<Mutex<LibraryClient>> {
+    Arc::new(Mutex::new(LibraryClient::new_null()))
+}
+
 /// Экран окна проигрывателя: 420×170 (`docs/02-ui-spec.md`, §2).
 fn player_screen() -> egui::Rect {
     egui::Rect::from_min_size(
@@ -113,12 +119,13 @@ fn player_screen() -> egui::Rect {
 
 /// Нарисовать окно проигрывателя.
 fn draw_player(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex<AudioClient>>) {
+    let library = null_library();
     let _ = ctx.run(
         egui::RawInput {
             screen_rect: Some(player_screen()),
             ..Default::default()
         },
-        |ctx| draw_window(ctx, windows::PLAYER, state, client),
+        |ctx| draw_window(ctx, windows::PLAYER, state, client, &library),
     );
 }
 
@@ -133,6 +140,7 @@ fn click_player(
     // предыдущего кадра, поэтому нажатие на ещё не нарисованный виджет не
     // засчитывается.
     draw_player(ctx, state, client);
+    let library = null_library();
     for pressed in [true, false] {
         let events = vec![
             egui::Event::PointerMoved(point),
@@ -149,7 +157,7 @@ fn click_player(
                 events,
                 ..Default::default()
             },
-            |ctx| draw_window(ctx, windows::PLAYER, state, client),
+            |ctx| draw_window(ctx, windows::PLAYER, state, client, &library),
         );
     }
 }

@@ -137,7 +137,7 @@ fn a_scan_from_the_pool_fills_the_playlist() {
     let mut state = AppState::default();
     let mut client = LibraryClient::with_reader(Arc::new(FakeReader)).expect("пул собран");
 
-    client.submit_scan(dir.path().to_path_buf());
+    client.submit_scan(vec![dir.path().to_path_buf()], None);
 
     assert!(
         pump_until(&mut client, &mut state, |state| !state.playlist.is_empty()),

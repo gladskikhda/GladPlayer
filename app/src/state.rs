@@ -13,12 +13,14 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Modifiers, Pos2, Vec2};
 use gladplayer_audio::Transport;
+use gladplayer_library::import::DirEntry;
 use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
 use gladplayer_store::Config;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
+use gladplayer_ui::widgets::file_dialog::FileDialogMode;
 use gladplayer_ui::widgets::playlist::PlaylistNav;
 
 use crate::layout::WindowGeometry;
@@ -76,6 +78,52 @@ pub fn set_startup(startup: Startup) {
 fn take_startup() -> Option<Startup> {
     let mut guard = STARTUP.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.take()
+}
+
+/// Состояние диалога выбора файлов.
+///
+/// Живёт в состоянии приложения, а не в виджете (INV-5): виджет рисует
+/// переданные данные и сообщает о действиях. Содержимое каталога приходит
+/// из io-пула — UI-поток диск не читает (INV-4).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FileDialogState {
+    /// Открыт ли диалог.
+    pub open: bool,
+    /// Режим диалога: файлы или каталог.
+    pub mode: FileDialogMode,
+    /// Текущий каталог.
+    pub dir: PathBuf,
+    /// Содержимое каталога на один уровень.
+    pub entries: Vec<DirEntry>,
+    /// Выбранные файлы: мультивыбор.
+    pub selected: Vec<PathBuf>,
+    /// Фильтр по расширениям.
+    pub filter: String,
+    /// Идёт ли листинг каталога: список ещё не пришёл.
+    pub loading: bool,
+    /// Ошибка чтения каталога.
+    pub error: Option<String>,
+}
+
+/// Состояние обхода каталога.
+///
+/// Обход идёт в io-пуле, а кнопка подвала «ВСЕ» показывает «Отмена», пока
+/// обход не закончился (`docs/02-ui-spec.md` §4.2). Отмена обхода тоже
+/// снимает состояние: результат отменённого обхода приложение отбросит.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScanState {
+    /// Обхода нет.
+    #[default]
+    Idle,
+    /// Обход идёт.
+    Running,
+}
+
+impl ScanState {
+    /// Идёт ли обход.
+    pub fn is_running(self) -> bool {
+        self == Self::Running
+    }
 }
 
 /// Состояние приложения.
@@ -168,6 +216,14 @@ pub struct AppState {
     /// Отмена — действие интерфейса, а не свойство списка: стек живёт в
     /// приложении (`library::undo::UndoStack`).
     pub undo: UndoStack,
+    /// Состояние диалога выбора файлов.
+    ///
+    /// Диалог — модальное окно приложения (ADR-0019, решение D5 спеки):
+    /// состояние открыт ли он, какой каталог показан и что выбрано — лежит
+    /// здесь, а не в виджете (INV-5).
+    pub file_dialog: FileDialogState,
+    /// Состояние обхода каталога: идёт, отменён или не начат.
+    pub scan: ScanState,
 }
 
 impl Default for AppState {
@@ -203,6 +259,8 @@ impl Default for AppState {
             search_applied: None,
             selection_anchor: None,
             undo: UndoStack::new(),
+            file_dialog: FileDialogState::default(),
+            scan: ScanState::Idle,
         }
     }
 }
@@ -540,6 +598,96 @@ impl AppState {
         self.drop_lost_anchor();
     }
 
+    /// Добавить файлы в плейлист: в конец или на позицию строки видимого списка.
+    ///
+    /// `index` — номер строки *видимого* среза, под которой файлы встают;
+    /// `None` — в конец списка. Файлы, брошенные между строками, встают в
+    /// точку дропа, остальные — в конец (`docs/05-playlist.md` §2).
+    ///
+    /// Возвращает идентификаторы добавленных треков: по ним приложение
+    /// запрашивает теги.
+    pub fn add_files(&mut self, paths: &[PathBuf], index: Option<u32>) -> Vec<TrackId> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let position = match index {
+            Some(row) => self
+                .playlist
+                .visible()
+                .get(row as usize)
+                .map(|item| *item as usize)
+                .unwrap_or(self.playlist.len()),
+            None => self.playlist.len(),
+        };
+        self.playlist.insert_paths_at(position, paths)
+    }
+
+    /// Открыть диалог выбора файлов.
+    ///
+    /// Каталог — тот, с которого диалог начинает: содержимое читает io-пул
+    /// (INV-4), а UI-поток только отправляет запрос.
+    pub fn open_file_dialog(&mut self, mode: FileDialogMode, dir: PathBuf) {
+        self.file_dialog = FileDialogState {
+            open: true,
+            mode,
+            dir,
+            loading: true,
+            ..FileDialogState::default()
+        };
+    }
+
+    /// Закрыть диалог выбора файлов.
+    pub fn close_file_dialog(&mut self) {
+        self.file_dialog.open = false;
+        self.file_dialog.entries.clear();
+        self.file_dialog.selected.clear();
+        self.file_dialog.error = None;
+    }
+
+    /// Перейти в другой каталог диалога.
+    ///
+    /// Список старого каталога сбрасывается, а новое содержимое ещё не
+    /// пришло: пока идёт листинг, список пуст.
+    pub fn set_file_dialog_dir(&mut self, dir: PathBuf) {
+        self.file_dialog.dir = dir;
+        self.file_dialog.entries.clear();
+        self.file_dialog.selected.clear();
+        self.file_dialog.error = None;
+        self.file_dialog.loading = true;
+    }
+
+    /// Содержимое каталога пришло из io-пула.
+    pub fn set_file_dialog_entries(&mut self, entries: Vec<DirEntry>) {
+        self.file_dialog.entries = entries;
+        self.file_dialog.loading = false;
+    }
+
+    /// Каталог прочитать не удалось: пользователь видит, что именно.
+    pub fn set_file_dialog_error(&mut self, error: String) {
+        self.file_dialog.error = Some(error);
+        self.file_dialog.loading = false;
+    }
+
+    /// Выбор в диалоге изменился.
+    pub fn set_file_dialog_selection(&mut self, selected: Vec<PathBuf>) {
+        self.file_dialog.selected = selected;
+    }
+
+    /// Фильтр по расширениям изменился.
+    pub fn set_file_dialog_filter(&mut self, text: String) {
+        self.file_dialog.filter = text;
+    }
+
+    /// Начать обход каталога: кнопка подвала «ВСЕ» превращается в «Отмена».
+    pub fn start_scan(&mut self) {
+        self.scan = ScanState::Running;
+    }
+
+    /// Обход закончился или отменён: состояние снова пустое.
+    pub fn finish_scan(&mut self) {
+        self.scan = ScanState::Idle;
+    }
+
     /// Отменить последнее структурное действие: `false` — отменять нечего.
     pub fn undo_last(&mut self) -> bool {
         let undone = self.undo.undo(&mut self.playlist);
@@ -825,6 +973,110 @@ mod tests {
             shift: range,
             ..Modifiers::default()
         }
+    }
+
+    /// Файлы, брошенные в окно без точки дропа, встают в конец списка.
+    #[test]
+    fn dropped_files_go_to_the_end() {
+        let (mut state, _) = state_with_named_tracks(&["/music/one.mp3"]);
+
+        let ids = state.add_files(&[PathBuf::from("/music/dropped.mp3")], None);
+
+        assert_eq!(ids.len(), 1, "добавлен не один трек");
+        assert_eq!(state.playlist.len(), 2, "трек не добавлен");
+        assert_eq!(
+            state.playlist.items()[1].path,
+            PathBuf::from("/music/dropped.mp3"),
+            "файл не встал в конец"
+        );
+    }
+
+    /// Файлы, брошенные между строками, встают в точку дропа.
+    #[test]
+    fn dropped_files_go_to_the_drop_point() {
+        let (mut state, _) = state_with_named_tracks(&["/music/one.mp3", "/music/two.mp3"]);
+
+        state.add_files(&[PathBuf::from("/music/dropped.mp3")], Some(1));
+
+        let paths: Vec<PathBuf> = state
+            .playlist
+            .items()
+            .iter()
+            .map(|track| track.path.clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/music/one.mp3"),
+                PathBuf::from("/music/dropped.mp3"),
+                PathBuf::from("/music/two.mp3"),
+            ],
+            "файл не встал в точку дропа"
+        );
+    }
+
+    /// Точка дропа — номер строки *видимого* среза: под фильтром вставка идёт
+    /// по видимым строкам, а не по всему списку.
+    #[test]
+    fn the_drop_point_counts_visible_rows() {
+        let (mut state, _) = state_with_named_tracks(&["/music/one.mp3", "/music/two.mp3"]);
+        state.set_search_input("one".to_owned());
+        state.apply_pending_search();
+        assert_eq!(state.playlist.visible().len(), 1, "видна одна строка");
+
+        state.add_files(&[PathBuf::from("/music/dropped.mp3")], Some(0));
+
+        let paths: Vec<PathBuf> = state
+            .playlist
+            .items()
+            .iter()
+            .map(|track| track.path.clone())
+            .collect();
+        assert_eq!(
+            paths[0],
+            PathBuf::from("/music/dropped.mp3"),
+            "файл не встал под первую видимую строку"
+        );
+    }
+
+    /// Диалог выбора файлов: открыт ли он, какой каталог и что выбрано —
+    /// состояние приложения (INV-5).
+    #[test]
+    fn the_file_dialog_state_lives_in_the_state() {
+        let mut state = AppState::default();
+        let dir = PathBuf::from("/music");
+
+        state.open_file_dialog(FileDialogMode::Files, dir.clone());
+        assert!(state.file_dialog.open, "диалог не открыт");
+        assert_eq!(state.file_dialog.dir, dir, "каталог не тот");
+        assert!(state.file_dialog.loading, "листинг не заказан");
+
+        state.set_file_dialog_selection(vec![PathBuf::from("/music/one.mp3")]);
+        assert_eq!(state.file_dialog.selected.len(), 1, "выбор не сохранён");
+
+        state.set_file_dialog_dir(PathBuf::from("/music/album"));
+        assert_eq!(
+            state.file_dialog.selected.len(),
+            0,
+            "выбор прошлого каталога не сброшен"
+        );
+
+        state.close_file_dialog();
+        assert!(!state.file_dialog.open, "диалог не закрыт");
+    }
+
+    /// Обход каталога: пока он идёт, кнопка «ВСЕ» показывает «Отмена», а
+    /// отмена снимает состояние — результат обхода приложение отбросит.
+    #[test]
+    fn the_scan_can_be_canceled() {
+        let mut state = AppState::default();
+        assert!(!state.scan.is_running(), "обход не начат");
+
+        state.start_scan();
+        assert!(state.scan.is_running(), "обход не идёт");
+
+        state.finish_scan();
+        assert!(!state.scan.is_running(), "после отмены обход не идёт");
     }
 
     /// Обычный клик выделяет одну строку.

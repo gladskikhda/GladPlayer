@@ -39,7 +39,11 @@ pub struct PlayerApp {
     /// Обмен с аудио-движком: живёт между кадрами.
     client: Arc<Mutex<AudioClient>>,
     /// Обмен с библиотекой: запросы в io-пул и разбор готовых событий.
-    library: LibraryClient,
+    ///
+    /// За замком, а не просто так: окна плейлита живут в отдельных
+    /// вьюпортах egui, и их колбэки требуют `Send + Sync` — а окну плейлиста
+    /// нужно отправить запрос в io-пул (диалог выбора файлов, обход каталога).
+    library: Arc<Mutex<LibraryClient>>,
     /// Конфигурация: в неё пишется геометрия.
     config: Config,
     /// Путь к файлу конфигурации.
@@ -89,7 +93,7 @@ impl PlayerApp {
         Self {
             state: Arc::new(Mutex::new(state)),
             client: Arc::new(Mutex::new(client)),
-            library,
+            library: Arc::new(Mutex::new(library)),
             config,
             config_path,
             last_save: Instant::now(),
@@ -134,8 +138,9 @@ impl PlayerApp {
             }
             let state = Arc::clone(&self.state);
             let client = Arc::clone(&self.client);
+            let library = Arc::clone(&self.library);
             ctx.show_viewport_deferred(spec.viewport_id(), builder, move |ctx, _class| {
-                draw_window(ctx, spec, &state, &client);
+                draw_window(ctx, spec, &state, &client, &library);
                 track_geometry(ctx, spec.kind, &state);
             });
         }
@@ -230,14 +235,24 @@ impl App for PlayerApp {
         // приходят из io-пула, разбор без блокировки (INV-4, INV-5).
         let library_applied = {
             let mut state = lock(&self.state);
-            self.library.pump(&mut state)
+            let mut library = self
+                .library
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            library.pump(&mut state)
         };
         if library_applied {
             // Теги приехали: egui перерисовывает окно по запросу, а не само,
             // поэтому без перерисовки новые названия не появятся.
             ctx.request_repaint();
         }
-        draw_window(ctx, windows::PLAYER, &self.state, &self.client);
+        draw_window(
+            ctx,
+            windows::PLAYER,
+            &self.state,
+            &self.client,
+            &self.library,
+        );
         self.ensure_on_screen(ctx);
         track_geometry(ctx, WindowKind::Player, &self.state);
         self.save_if_needed(ctx);

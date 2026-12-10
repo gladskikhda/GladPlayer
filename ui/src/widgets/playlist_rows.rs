@@ -469,6 +469,37 @@ fn drop_index(
     Some((y / row_height).floor().clamp(0.0, last) as u32)
 }
 
+/// Место вставки файлов, брошенных в окно.
+///
+/// Номер — в видимом срезе: строка, под которой брошены файлы, — это
+/// «точка дропа» (`docs/05-playlist.md` §2). Указатель ниже последней строки
+/// или вне области списка — вставка в конец (`None`).
+pub fn drop_insert_index(
+    pointer: Option<Pos2>,
+    list: Rect,
+    scroll: PlaylistScroll,
+    row_height: f32,
+) -> Option<u32> {
+    let pointer = pointer?;
+    if row_height <= 0.0 || scroll.total_rows == 0 {
+        return None;
+    }
+    if !list.contains(pointer) {
+        // Файлы брошены мимо списка: они встают в конец.
+        return None;
+    }
+    let y = pointer.y - list.top() + scroll.offset;
+    if y < 0.0 {
+        return Some(0);
+    }
+    let row = (y / row_height).floor() as u32;
+    if row >= scroll.total_rows as u32 {
+        // Ниже последней строки: вставка в конец.
+        return None;
+    }
+    Some(row)
+}
+
 /// Автоскролл у краёв области списка: зона 20 px, скорость 8 px за кадр.
 ///
 /// Знак дельты — как у колеса: положительная `y` двигает содержимое вниз,

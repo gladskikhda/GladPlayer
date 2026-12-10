@@ -86,6 +86,7 @@ fn playlist_harness(query: &str) -> (Harness<'static>, Rc<RefCell<PlaylistAction
                         first_row: 0,
                     },
                     nav: PlaylistNav::default(),
+                    scanning: false,
                 };
                 *reported.borrow_mut() = playlist::draw(ui, &theme::DARK, &view);
             });
@@ -247,6 +248,7 @@ fn empty_harness(empty: EmptyState) -> Harness<'static> {
                         first_row: 0,
                     },
                     nav: PlaylistNav::default(),
+                    scanning: false,
                 };
                 playlist::draw(ui, &theme::DARK, &view);
             });
