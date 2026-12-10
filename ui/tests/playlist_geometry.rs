@@ -150,6 +150,7 @@ fn view() -> PlaylistView<'static> {
             first_row: 0,
         },
         nav: PlaylistNav::default(),
+        scanning: false,
     }
 }
 

@@ -6,7 +6,7 @@
 use gladplayer_library::playlist::{
     PlaybackPolicy, Playlist, RepeatMode, Selection, TrackState, build_search,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn playlist(count: usize) -> Playlist {
     let mut playlist = Playlist::new();
@@ -165,6 +165,55 @@ fn move_track_reorders_the_list() {
     // Перенесённый трек встаёт на позицию, куда его перетащили.
     assert_eq!(titles(&playlist), ["track1", "track2", "track0", "track3"]);
     assert_eq!(playlist.visible(), &[0, 1, 2, 3]);
+}
+
+/// Файлы, вставленные на позицию, встают именно туда: это точка дропа.
+///
+/// Порядок пачки сохраняется, видимый срез пересчитывается, а порядок
+/// воспроизведения не теряет прежних треков.
+#[test]
+fn insert_paths_at_puts_the_batch_on_its_place() {
+    let mut playlist = playlist(3);
+
+    let ids = playlist.insert_paths_at(
+        1,
+        &[
+            PathBuf::from("/music/dropped-a.mp3"),
+            PathBuf::from("/music/dropped-b.mp3"),
+        ],
+    );
+
+    assert_eq!(ids.len(), 2, "вставлено не два трека");
+    assert_eq!(
+        titles(&playlist),
+        ["track0", "dropped-a", "dropped-b", "track1", "track2"],
+        "вставленные файлы встали не на своё место"
+    );
+    assert_eq!(
+        playlist.visible(),
+        &[0, 1, 2, 3, 4],
+        "видимый срез не пересчитан"
+    );
+    // Порядок воспроизведения: прежние треки на месте, новые — после них.
+    assert_eq!(
+        playlist.next_index(&PlaybackPolicy::default()),
+        Some(0),
+        "порядок воспроизведения сломан"
+    );
+}
+
+/// Позиция за пределами списка — вставка в конец.
+#[test]
+fn insert_paths_at_the_end_appends_the_batch() {
+    let mut playlist = playlist(2);
+
+    playlist.insert_paths_at(99, &[PathBuf::from("/music/dropped.mp3")]);
+
+    assert_eq!(
+        titles(&playlist),
+        ["track0", "track1", "dropped"],
+        "вставка за пределами списка не встала в конец"
+    );
 }
 
 #[test]

@@ -74,6 +74,8 @@ pub fn playlist(counter: &str) -> PlaylistView<'_> {
         },
         // Демо-список не управляется с клавиатуры: целей навигации нет.
         nav: PlaylistNav::default(),
+        // Демо-обхода нет: кнопка «ВСЕ» показывает обычную надпись.
+        scanning: false,
     }
 }
 

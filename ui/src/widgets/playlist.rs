@@ -94,7 +94,7 @@ const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 /// Кроме кнопок подвала сюда попадают и команды с клавиатуры: те же
 /// действия, только другим способом (`Enter` — играть, `Delete` — убрать из
 /// списка, `Ctrl+A` — выделить всё, `Ctrl+Z` — отменить).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaylistButton {
     /// «+ ФАЙЛ»: добавить файлы в список.
     Add,
@@ -102,6 +102,9 @@ pub enum PlaylistButton {
     Remove,
     /// «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2: во время сканирования
     /// на этом месте — «Отмена»).
+    ///
+    /// Действие одно: приложение смотрит на состояние обхода — начать
+    /// обход или отменить его.
     All,
     /// `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
     SelectAll,
@@ -217,6 +220,9 @@ pub struct PlaylistView<'a> {
     pub scroll: PlaylistScroll,
     /// Цели навигации с клавиатуры.
     pub nav: PlaylistNav,
+    /// Идёт ли обход каталога: на месте кнопки «ВСЕ» стоит «Отмена»
+    /// (`docs/02-ui-spec.md` §4.2).
+    pub scanning: bool,
 }
 
 /// Нарисовать окно плейлиста.
@@ -249,7 +255,10 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         height,
         view.scroll,
     );
-    draw_footer(ui, palette, view.footer_time, origin, width, height);
+    let footer = draw_footer(ui, palette, view, origin, width, height);
+    // Файлы, брошенные в окно: пути из ввода egui и точка дропа — по
+    // указателю над списком (`docs/05-playlist.md` §2).
+    let dropped = dropped_files(ui, view, origin, width, height);
 
     // Клавиатура списка: пока фокус в поле поиска, клавиши остаются
     // текстовыми (`docs/02-ui-spec.md`, §4.1; спека вехи, §10.3).
@@ -260,7 +269,9 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     };
     let scroll = scroll_action(ui, view, origin, width, height);
 
-    if search.action != PlaylistAction::None {
+    if let Some(action) = dropped {
+        action
+    } else if search.action != PlaylistAction::None {
         search.action
     } else if let Some(id) = rows.activated {
         PlaylistAction::RowActivated { id }
@@ -274,6 +285,8 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         PlaylistAction::RowMoved { from, to }
     } else if keys != PlaylistAction::None {
         keys
+    } else if let Some(button) = footer {
+        PlaylistAction::Button(button)
     } else if rows.auto_scroll != 0.0 {
         // Автоскролл у края области: скорость — px за кадр (§4.1).
         PlaylistAction::Scrolled {
@@ -282,6 +295,32 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     } else {
         scroll
     }
+}
+
+/// Файлы, брошенные в окно: пути и точка вставки.
+///
+/// Пути берутся из ввода egui: брошенный каталог приложение разбирает сам
+/// (рекурсивный обход), а файлы добавляет как есть.
+fn dropped_files(
+    ui: &egui::Ui,
+    view: &PlaylistView<'_>,
+    origin: Pos2,
+    width: f32,
+    height: f32,
+) -> Option<PlaylistAction> {
+    let dropped = ui.input(|input| input.raw.dropped_files.clone());
+    if dropped.is_empty() {
+        return None;
+    }
+    let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|file| file.path).collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let pointer = ui.input(|input| input.pointer.hover_pos());
+    let list = playlist_rows::list_rect(origin, width, height);
+    let row_height = theme::size::list_row_height(view.density);
+    let index = playlist_rows::drop_insert_index(pointer, list, view.scroll, row_height);
+    Some(PlaylistAction::FilesDropped { paths, index })
 }
 
 /// Клавиатура списка: навигация и команды (спека вехи, §10.3).
@@ -564,14 +603,19 @@ fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
 }
 
 /// Подвал: разделитель, кнопки, таймкод, кнопка play (L-6…L-9).
+///
+/// Кнопки кликабельны: «+ ФАЙЛ» открывает диалог выбора файлов, «− ФАЙЛ»
+/// убирает выделенное, «ВСЕ» обходит всё (а во время сканирования на этом
+/// месте — «Отмена», `docs/02-ui-spec.md` §4.2). Виджет сообщает о нажатии,
+/// политику решает крейт `app` (INV-5).
 fn draw_footer(
     ui: &egui::Ui,
     palette: &Palette,
-    footer_time: &str,
+    view: &PlaylistView<'_>,
     origin: Pos2,
     width: f32,
     height: f32,
-) {
+) -> Option<PlaylistButton> {
     let painter = ui.painter();
     let divider_y = origin.y + height - FOOTER_DIVIDER_OFFSET - theme::TITLE_BAR_H;
     painter.hline(
@@ -582,17 +626,36 @@ fn draw_footer(
 
     let top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
     let bottom = origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
-    for (x, w, key) in [
-        (BUTTON_ADD_X, BUTTON_ADD_W, "window.playlist.add"),
-        (BUTTON_REMOVE_X, BUTTON_REMOVE_W, "window.playlist.remove"),
-        (BUTTON_ALL_X, BUTTON_ALL_W, "window.playlist.all"),
+    // Во время сканирования на месте «ВСЕ» стоит «Отмена» (§4.2). Действие у
+    // кнопки одно: приложение решает по состоянию обхода — начать или
+    // отменить.
+    let all_key = if view.scanning {
+        "window.playlist.cancel"
+    } else {
+        "window.playlist.all"
+    };
+    let mut pressed = None;
+    for (x, w, key, button) in [
+        (
+            BUTTON_ADD_X,
+            BUTTON_ADD_W,
+            "window.playlist.add",
+            PlaylistButton::Add,
+        ),
+        (
+            BUTTON_REMOVE_X,
+            BUTTON_REMOVE_W,
+            "window.playlist.remove",
+            PlaylistButton::Remove,
+        ),
+        (BUTTON_ALL_X, BUTTON_ALL_W, all_key, PlaylistButton::All),
     ] {
-        let button = Rect::from_min_max(
+        let rect = Rect::from_min_max(
             Pos2::new(origin.x + x, top),
             Pos2::new(origin.x + x + w, bottom),
         );
         painter.rect_stroke(
-            button,
+            rect,
             CornerRadius::same(theme::radius::CONTROL as u8),
             egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
             egui::StrokeKind::Inside,
@@ -601,13 +664,21 @@ fn draw_footer(
         // полужирное начертание (C8).
         draw_tracked(
             ui,
-            button.center(),
+            rect.center(),
             Align2::CENTER_CENTER,
             &i18n::t(key),
             bold_font(TypeScale::caption()),
             theme::to_color32(palette.text_secondary),
             theme::CAPTION_TRACKING,
         );
+        let response = ui.interact(
+            rect,
+            ui.id().with(("playlist.button", button)),
+            egui::Sense::click(),
+        );
+        if response.clicked() && pressed.is_none() {
+            pressed = Some(button);
+        }
     }
 
     let center_y = (top + bottom) / 2.0;
@@ -615,7 +686,7 @@ fn draw_footer(
     painter.text(
         Pos2::new(origin.x + width - TIME_RIGHT_OFFSET, center_y),
         Align2::RIGHT_CENTER,
-        footer_time,
+        view.footer_time,
         mono_font(TypeScale::mono_caption()),
         theme::to_color32(palette.text_muted),
     );
@@ -629,4 +700,5 @@ fn draw_footer(
         theme::icon::SMALL,
         theme::to_color32(palette.on_accent),
     );
+    pressed
 }
