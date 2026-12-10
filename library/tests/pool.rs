@@ -14,6 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
+use gladplayer_library::CancelToken;
 use gladplayer_library::playlist::{Playlist, TrackId};
 use gladplayer_library::pool::{BATCH_SIZE, LibraryEvent, LibraryPool, PoolError};
 use gladplayer_library::tags::{TagBatch, TagError, TagInfo, TagReader};
@@ -403,7 +404,7 @@ fn scan_from_pool_reports_found_paths() {
     std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
     let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
 
-    pool.submit_scan(vec![root.clone()]);
+    pool.submit_scan(vec![root.clone()], CancelToken::new());
 
     match wait_event(&pool, Duration::from_secs(10)) {
         LibraryEvent::Scan(Ok(scan)) => {
@@ -425,7 +426,7 @@ fn scan_of_a_dropped_file_reports_the_file() {
     std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
     let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
 
-    pool.submit_scan(vec![song.clone()]);
+    pool.submit_scan(vec![song.clone()], CancelToken::new());
 
     match wait_event(&pool, Duration::from_secs(10)) {
         LibraryEvent::Scan(Ok(scan)) => {
@@ -445,7 +446,7 @@ fn scan_of_a_dropped_directory_walks_it_recursively() {
     std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
     let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
 
-    pool.submit_scan(vec![root.clone()]);
+    pool.submit_scan(vec![root.clone()], CancelToken::new());
 
     match wait_event(&pool, Duration::from_secs(10)) {
         LibraryEvent::Scan(Ok(scan)) => {
@@ -459,7 +460,7 @@ fn scan_of_a_dropped_directory_walks_it_recursively() {
 fn scan_of_missing_directory_is_an_io_error() {
     let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
 
-    pool.submit_scan(vec![PathBuf::from("каталога-нет")]);
+    pool.submit_scan(vec![PathBuf::from("каталога-нет")], CancelToken::new());
 
     match wait_event(&pool, Duration::from_secs(10)) {
         LibraryEvent::Scan(Err(PoolError::Io(_))) => {}

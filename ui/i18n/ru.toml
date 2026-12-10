@@ -1,4 +1,4 @@
-﻿# Строки интерфейса — русский.
+# Строки интерфейса — русский.
 # Ключи точечные (INV-9): ни одной строки в разметке.
 # Файл подключается из ui/src/i18n.rs через include_str!.
 
@@ -41,6 +41,8 @@ window.playlist.tracks = "треков"
 window.playlist.counter_filtered = "{visible} из {total}"
 # Без фильтра: «M треков · суммарное время» (docs/02-ui-spec.md, §4.2, L-2).
 window.playlist.counter_total = "{total} {tracks} · {time}"
+# Во время сканирования счётчик показывает ход работы (docs/02-ui-spec.md, §4.2).
+window.playlist.counter_scanning = "{total} · чтение тегов…"
 window.playlist.column.number = "#"
 window.playlist.column.title = "НАЗВАНИЕ"
 window.playlist.column.duration = "ДЛИТ."
@@ -63,7 +65,6 @@ dialog.open = "Открыть"
 dialog.cancel = "Отмена"
 dialog.directories = "Каталоги"
 dialog.files = "Файлы"
-dialog.parent = ".."
 dialog.filter.hint = "mp3 flac"
 dialog.loading = "Чтение каталога…"
 dialog.empty = "Ничего не найдено"

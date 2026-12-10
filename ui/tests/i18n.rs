@@ -104,7 +104,6 @@ fn the_dialog_keys_exist_in_both_languages() {
         "dialog.cancel",
         "dialog.directories",
         "dialog.files",
-        "dialog.parent",
         "dialog.filter.hint",
         "dialog.loading",
         "dialog.empty",

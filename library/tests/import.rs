@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gladplayer_library::import::{self, ScanRules};
+use gladplayer_library::import::{self, CancelToken, ScanRules};
 use gladplayer_library::playlist::Playlist;
 
 /// Каталог фикстуры: имя уникально на каждый тест.
@@ -330,4 +330,39 @@ fn list_dir_reports_a_missing_directory() {
     let error = import::list_dir(Path::new("каталога-нет")).expect_err("листинг должен упасть");
 
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
+/// Отменённый обход не читает дерево: пользователь отменяет импорт, и обход
+/// останавливается на ходу (`docs/02-ui-spec.md` §4.2).
+///
+/// Проверка кусается: без проверки флага обход дошёл бы до конца и нашёл бы
+/// все файлы.
+#[test]
+fn a_canceled_scan_stops_immediately() {
+    let root = fixture("cancel");
+    let nested = dir(&root, "nested");
+    file(&root, "top.mp3");
+    file(&nested, "deep.mp3");
+
+    let cancel = CancelToken::new();
+    cancel.cancel();
+
+    let scan =
+        import::scan_dir_with_cancel(&root, ScanRules::default(), &cancel).expect("обход каталога");
+
+    assert!(
+        scan.paths.is_empty(),
+        "отменённый обход нашёл файлы: {:?}",
+        scan.paths
+    );
+}
+
+/// Токен отмены живой: до отмены обход идёт, после — нет.
+#[test]
+fn the_cancel_token_starts_uncancelled() {
+    let cancel = CancelToken::new();
+
+    assert!(!cancel.is_cancelled(), "свежий токен не отменён");
+    cancel.cancel();
+    assert!(cancel.is_cancelled(), "после отмены токен отменён");
 }

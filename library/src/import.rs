@@ -15,8 +15,41 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use crate::playlist::{Playlist, TrackId};
+
+/// Признак отмены обхода.
+///
+/// Обход каталога длинный, а пользователь может его отменить: без этого
+/// кнопка «Отмена» только выбрасывала бы результат, а дерево каталогов
+/// читалось бы до конца. Флаг проверяется на каждом каталоге, поэтому обход
+/// останавливается сразу.
+///
+/// Токен клонируется: копия уходит в io-пул, а отмена приходит из UI-потока.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken {
+    /// Флаг отмены: `true` — обход пора остановить.
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// Новый токен: обход не отменён.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Отменить обход.
+    pub fn cancel(&self) {
+        self.flag.store(true, AtomicOrdering::SeqCst);
+    }
+
+    /// Отменён ли обход.
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(AtomicOrdering::SeqCst)
+    }
+}
 
 /// Максимальная глубина обхода: каталог этой глубины — последний, чьи
 /// файлы ещё попадают в список (`docs/05-playlist.md` §2).
@@ -186,6 +219,18 @@ pub fn scan_dir(dir: &Path) -> io::Result<Scan> {
 /// Отдельная функция — ради малого лимита в тестах: обход на 200 000
 /// файлов не проверить на фикстуре за разумное время.
 pub fn scan_dir_with(dir: &Path, rules: ScanRules) -> io::Result<Scan> {
+    scan_dir_with_cancel(dir, rules, &CancelToken::new())
+}
+
+/// Обойти каталог по правилам, с возможностью отмены.
+///
+/// Обход останавливается, как только токен отменён: найденное до отмены
+/// возвращается, остальное не читается.
+pub fn scan_dir_with_cancel(
+    dir: &Path,
+    rules: ScanRules,
+    cancel: &CancelToken,
+) -> io::Result<Scan> {
     // `symlink_metadata` не следует за ссылкой — в отличие от `metadata`.
     let metadata = fs::symlink_metadata(dir)?;
     if metadata.file_type().is_symlink() {
@@ -196,7 +241,7 @@ pub fn scan_dir_with(dir: &Path, rules: ScanRules) -> io::Result<Scan> {
         return Err(io::Error::from(io::ErrorKind::NotADirectory));
     }
     let mut scan = Scan::default();
-    walk(dir, 1, rules, &mut scan);
+    walk(dir, 1, rules, &mut scan, cancel);
     Ok(scan)
 }
 
@@ -205,6 +250,13 @@ pub fn scan_dir_with(dir: &Path, rules: ScanRules) -> io::Result<Scan> {
 /// Ссылка на каталог не обходится, ссылка на файл добавляется как файл
 /// (`docs/superpowers/specs/2026-12-09-m2-playlist-design.md` §4.1).
 pub fn scan_path(path: &Path) -> io::Result<Scan> {
+    scan_path_with(path, &CancelToken::new())
+}
+
+/// Обойти путь с возможностью отмены.
+///
+/// Каталог — рекурсивно, файл — как есть; обход останавливается по токену.
+pub fn scan_path_with(path: &Path, cancel: &CancelToken) -> io::Result<Scan> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         // Ссылка на каталог не обходится; ссылка на файл — обычный файл.
@@ -226,7 +278,7 @@ pub fn scan_path(path: &Path) -> io::Result<Scan> {
         return Ok(Scan::default());
     }
     if metadata.is_dir() {
-        return scan_dir_with(path, ScanRules::default());
+        return scan_dir_with_cancel(path, ScanRules::default(), cancel);
     }
     if metadata.is_file() && is_supported(path) {
         return Ok(Scan {
@@ -262,7 +314,11 @@ pub fn import_dir(playlist: &mut Playlist, dir: &Path) -> io::Result<Import> {
 /// Обойти каталог: файлы и подкаталоги.
 ///
 /// `depth` — глубина каталога: корень — 1.
-fn walk(dir: &Path, depth: usize, rules: ScanRules, scan: &mut Scan) {
+fn walk(dir: &Path, depth: usize, rules: ScanRules, scan: &mut Scan, cancel: &CancelToken) {
+    if cancel.is_cancelled() {
+        // Обход отменили: дальше не читаем.
+        return;
+    }
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(_) => {
@@ -275,6 +331,10 @@ fn walk(dir: &Path, depth: usize, rules: ScanRules, scan: &mut Scan) {
     for entry in entries {
         if scan.truncated {
             // Лимит файлов исчерпан: обход обрезан.
+            return;
+        }
+        if cancel.is_cancelled() {
+            // Обход отменили: остальное не читаем.
             return;
         }
         let Ok(entry) = entry else {
@@ -302,7 +362,7 @@ fn walk(dir: &Path, depth: usize, rules: ScanRules, scan: &mut Scan) {
             // Глубина: каталог глубины `max_depth` — последний, чьи файлы
             // ещё попадают в список.
             if depth < rules.max_depth {
-                walk(&path, depth + 1, rules, scan);
+                walk(&path, depth + 1, rules, scan, cancel);
             }
             continue;
         }

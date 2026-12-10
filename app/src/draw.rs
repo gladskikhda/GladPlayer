@@ -59,7 +59,7 @@ pub fn draw_window(
         Theme::resolve(guard.theme, guard.system_dark)
     };
 
-    handle_shortcuts(ctx, spec, state, library);
+    handle_shortcuts(ctx, state, library);
     handle_close_request(ctx, spec, state);
 
     egui::CentralPanel::default()
@@ -203,6 +203,15 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
 /// Числа — данные, формат — переводимая строка (INV-9): формат лежит в
 /// ключе i18n, числа подставляются.
 fn playlist_counter(state: &AppState) -> String {
+    if state.scan.is_running() {
+        // Идёт сканирование: счётчик показывает ход работы
+        // (`docs/02-ui-spec.md` §4.2, L-2).
+        let total = state.playlist.len().to_string();
+        return i18n::t_with(
+            "window.playlist.counter_scanning",
+            &[("total", total.as_str())],
+        );
+    }
     if state.search_applied.is_some() {
         let visible = state.playlist.visible().len().to_string();
         let total = state.playlist.len().to_string();
@@ -326,10 +335,11 @@ fn apply_playlist_action(
             // Файлы из проводника: пути разбирает io-пул (INV-4) — папка
             // импортируется целиком, файлы встают в точку дропа или в конец
             // (`docs/05-playlist.md` §2).
-            library
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .submit_scan(paths, index);
+            let mut client = library.lock().unwrap_or_else(|poison| poison.into_inner());
+            if client.submit_scan(paths, index) {
+                // Идёт обход: на месте кнопки «ВСЕ» — «Отмена» (§4.2).
+                state.start_scan();
+            }
             changed = true;
         }
         PlaylistAction::None => {}
@@ -353,6 +363,10 @@ fn apply_playlist_button(
     match button {
         // «+ ФАЙЛ» — диалог выбора файлов (`docs/02-ui-spec.md` §4, L-7).
         PlaylistButton::Add => {
+            if state.file_dialog.open {
+                // Диалог уже открыт: повторное нажатие его не сбрасывает.
+                return true;
+            }
             let dir = start_dir();
             state.open_file_dialog(FileDialogMode::Files, dir.clone());
             library
@@ -366,25 +380,34 @@ fn apply_playlist_button(
             state.remove_selected();
             true
         }
-        // «ВСЕ»: обойти всё (`docs/02-ui-spec.md` §4.2). Пока обход идёт, на
-        // этом месте стоит «Отмена» — и она отменяет обход.
+        // «ВСЕ»: обойти каталог целиком (`docs/02-ui-spec.md` §4.2). Пока обход
+        // идёт, на этом месте стоит «Отмена» — и она отменяет обход.
+        //
+        // Корня библиотеки у приложения нет, поэтому каталог выбирает
+        // пользователь: обход домашнего каталога целиком приложение не
+        // начинает никогда.
         PlaylistButton::All => {
             if state.scan.is_running() {
-                // Отмена: результат обхода придёт позже, и клиент его
-                // отбросит.
+                // Отмена: обход в пуле останавливается на ходу, а результат
+                // клиент отбросит.
                 state.finish_scan();
                 library
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .cancel_scan();
+                true
+            } else if state.file_dialog.open {
+                // Диалог уже открыт: повторное нажатие его не сбрасывает.
+                true
             } else {
-                state.start_scan();
+                let dir = start_dir();
+                state.open_file_dialog(FileDialogMode::Folder, dir.clone());
                 library
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
-                    .submit_scan_all(library_root());
+                    .submit_list(dir);
+                true
             }
-            true
         }
         // `Ctrl+A`: выделить всё (`docs/02-ui-spec.md` §4.1).
         PlaylistButton::SelectAll => {
@@ -452,7 +475,12 @@ fn draw_file_dialog(
                 // Выбранные файлы: сразу в плейлист, в конец.
                 FileDialogMode::Files => library.add_tracks(state, &paths, None),
                 // Выбранный каталог: рекурсивный обход (`docs/05-playlist.md` §2).
-                FileDialogMode::Folder => library.submit_scan(paths, None),
+                FileDialogMode::Folder => {
+                    if library.submit_scan(paths, None) {
+                        // Идёт обход: на месте кнопки «ВСЕ» — «Отмена» (§4.2).
+                        state.start_scan();
+                    }
+                }
             }
         }
         FileDialogAction::Cancel => {
@@ -463,14 +491,11 @@ fn draw_file_dialog(
 
 /// Каталог, с которого начинается диалог: домашний каталог пользователя.
 ///
-/// Библиотеки с настройкой корня у приложения нет (`store::Config`), а
+/// Настройки корня библиотеки у приложения нет (`store::Config`), а
 /// домашний каталог — единственное место, о котором пользователь знает.
+/// Каталог показывается, но не обходится: обход запускает только то, что
+/// пользователь выбрал сам.
 fn start_dir() -> PathBuf {
-    library_root()
-}
-
-/// Корень обхода «ВСЕ»: домашний каталог пользователя.
-fn library_root() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -820,15 +845,10 @@ fn handle_close_request(ctx: &egui::Context, spec: WindowSpec, state: &SharedSta
 /// egui доставляет клавиши только в сфокусированный вьюпорт, поэтому
 /// обработчик один и для всех трёх окон.
 ///
-/// `Ctrl+O` и `Ctrl+Shift+O` — диалог выбора файлов и каталога: их
-/// перехватывает окно плейлиста, в котором диалог и живёт
+/// `Ctrl+O` и `Ctrl+Shift+O` — диалог выбора файлов и каталога: они
+/// глобальные (`docs/02-ui-spec.md` §6), а сам диалог живёт в окне плейлиста
 /// (`docs/05-playlist.md` §2). В виджете списка их нет: там нет политики.
-fn handle_shortcuts(
-    ctx: &egui::Context,
-    spec: WindowSpec,
-    state: &SharedState,
-    library: &Arc<Mutex<LibraryClient>>,
-) {
+fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, library: &Arc<Mutex<LibraryClient>>) {
     if ctx.wants_keyboard_input() {
         return;
     }
@@ -839,15 +859,10 @@ fn handle_shortcuts(
             changed = Some(WindowKind::Equalizer);
         } else if input.key_pressed(egui::Key::L) {
             changed = Some(WindowKind::Playlist);
-        } else if spec.kind == WindowKind::Playlist && input.key_pressed(egui::Key::O) {
-            // `command` — это `Ctrl` на Windows и Linux и `⌘` на macOS.
-            // С `Shift` — выбор каталога, без — выбор файлов.
-            let mode = if input.modifiers.shift {
-                FileDialogMode::Folder
-            } else {
-                FileDialogMode::Files
-            };
-            open = Some(mode);
+        } else if input.key_pressed(egui::Key::O) {
+            // `Ctrl+O` — файлы, `Ctrl+Shift+O` — каталог. Без `Ctrl` клавиша
+            // «O» — обычный текст, и диалог не открывается.
+            open = open_dialog_mode(input.modifiers);
         }
     });
     if let Some(kind) = changed {
@@ -855,8 +870,28 @@ fn handle_shortcuts(
         ctx.request_repaint_of(ViewportId::ROOT);
     }
     if let Some(mode) = open {
+        // Диалог живёт в окне плейлиста: если окно скрыто, его надо показать
+        // — иначе диалог открылся бы в невидимом окне.
+        if !lock(state).show_playlist {
+            windows::show(state, WindowKind::Playlist);
+        }
         open_file_dialog(ctx, state, mode, library);
     }
+}
+
+/// Режим диалога по клавишам: `Ctrl+O` — файлы, `Ctrl+Shift+O` — каталог.
+///
+/// `command` — это `Ctrl` на Windows и Linux и `⌘` на macOS. Без него
+/// клавиша «O» — обычный текст: диалог не открывается.
+fn open_dialog_mode(modifiers: egui::Modifiers) -> Option<FileDialogMode> {
+    if !modifiers.command {
+        return None;
+    }
+    Some(if modifiers.shift {
+        FileDialogMode::Folder
+    } else {
+        FileDialogMode::Files
+    })
 }
 
 /// Открыть диалог выбора файлов: содержимое каталога читает io-пул.
@@ -1107,6 +1142,119 @@ mod tests {
             playlist_counter(&state),
             expected,
             "счётчик показывает «M треков · время»"
+        );
+    }
+
+    /// Идёт сканирование: счётчик показывает ход работы, а не состав
+    /// плейлиста (`docs/02-ui-spec.md` §4.2, L-2).
+    #[test]
+    fn the_counter_shows_the_scan_progress() {
+        let mut state = state_with_two_tracks();
+        state.start_scan();
+
+        let expected = i18n::t_with("window.playlist.counter_scanning", &[("total", "2")]);
+        assert_eq!(
+            playlist_counter(&state),
+            expected,
+            "счётчик показывает ход сканирования"
+        );
+    }
+
+    /// `Ctrl+O` открывает диалог выбора файлов, `Ctrl+Shift+O` — каталог.
+    #[test]
+    fn ctrl_o_opens_the_dialog_and_ctrl_shift_o_opens_the_folder() {
+        let command = egui::Modifiers {
+            command: true,
+            ..egui::Modifiers::default()
+        };
+        let command_shift = egui::Modifiers {
+            command: true,
+            shift: true,
+            ..egui::Modifiers::default()
+        };
+
+        assert_eq!(
+            open_dialog_mode(command),
+            Some(FileDialogMode::Files),
+            "Ctrl+O — выбор файлов"
+        );
+        assert_eq!(
+            open_dialog_mode(command_shift),
+            Some(FileDialogMode::Folder),
+            "Ctrl+Shift+O — выбор каталога"
+        );
+    }
+
+    /// Без `Ctrl` клавиша «O» ничего не открывает: это обычный текст.
+    #[test]
+    fn a_plain_o_does_not_open_the_dialog() {
+        assert_eq!(
+            open_dialog_mode(egui::Modifiers::default()),
+            None,
+            "клавиша «O» без Ctrl не открывает диалог"
+        );
+        assert_eq!(
+            open_dialog_mode(egui::Modifiers {
+                shift: true,
+                ..egui::Modifiers::default()
+            }),
+            None,
+            "Shift+O без Ctrl не открывает диалог"
+        );
+    }
+
+    /// Клиент без пула и без аудио: кнопки проверяются без диска и звука.
+    fn clients() -> (Arc<Mutex<AudioClient>>, Arc<Mutex<LibraryClient>>) {
+        (
+            Arc::new(Mutex::new(AudioClient::new_null())),
+            Arc::new(Mutex::new(LibraryClient::new_null())),
+        )
+    }
+
+    /// «ВСЕ» открывает диалог выбора каталога: обход всего запускает то,
+    /// что пользователь выбрал сам (`docs/02-ui-spec.md` §4.2).
+    #[test]
+    fn the_all_button_opens_the_folder_dialog() {
+        let mut state = AppState::default();
+        let (client, library) = clients();
+
+        let changed = apply_playlist_button(&mut state, PlaylistButton::All, &client, &library);
+
+        assert!(changed, "состояние изменилось");
+        assert!(state.file_dialog.open, "диалог не открыт");
+        assert_eq!(
+            state.file_dialog.mode,
+            FileDialogMode::Folder,
+            "режим диалога — каталог"
+        );
+    }
+
+    /// «ВСЕ» во время сканирования — это «Отмена»: обход останавливается, а
+    /// диалог не открывается (`docs/02-ui-spec.md` §4.2).
+    #[test]
+    fn the_all_button_cancels_a_running_scan() {
+        let mut state = AppState::default();
+        state.start_scan();
+        let (client, library) = clients();
+
+        let changed = apply_playlist_button(&mut state, PlaylistButton::All, &client, &library);
+
+        assert!(changed, "состояние изменилось");
+        assert!(!state.scan.is_running(), "обход не остановлен");
+        assert!(!state.file_dialog.open, "диалог не должен открываться");
+    }
+
+    /// Сканирование кончилось: счётчик снова показывает состав плейлиста.
+    #[test]
+    fn the_counter_returns_to_the_playlist_after_a_scan() {
+        let mut state = state_with_two_tracks();
+        state.start_scan();
+        state.finish_scan();
+
+        assert_ne!(
+            playlist_counter(&state),
+            i18n::t_with("window.playlist.counter_scanning", &[("total", "2")]),
+            "после сканирования счётчик обычный"
         );
     }
 

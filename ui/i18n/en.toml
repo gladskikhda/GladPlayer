@@ -1,4 +1,4 @@
-﻿# UI strings — English.
+# UI strings — English.
 # Dotted keys (INV-9): no literal strings in the markup.
 # Included from ui/src/i18n.rs via include_str!.
 
@@ -41,6 +41,8 @@ window.playlist.tracks = "tracks"
 window.playlist.counter_filtered = "{visible} of {total}"
 # Without a filter: "M tracks · total time" (docs/02-ui-spec.md, §4.2, L-2).
 window.playlist.counter_total = "{total} {tracks} · {time}"
+# While scanning, the counter shows the progress (docs/02-ui-spec.md, §4.2).
+window.playlist.counter_scanning = "{total} · reading tags…"
 window.playlist.column.number = "#"
 window.playlist.column.title = "TITLE"
 window.playlist.column.duration = "DUR."
@@ -63,7 +65,6 @@ dialog.open = "Open"
 dialog.cancel = "Cancel"
 dialog.directories = "Folders"
 dialog.files = "Files"
-dialog.parent = ".."
 dialog.filter.hint = "mp3 flac"
 dialog.loading = "Reading the folder…"
 dialog.empty = "Nothing found"

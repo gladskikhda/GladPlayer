@@ -21,7 +21,7 @@ use std::sync::Arc;
 use gladplayer_library::import::{DirEntry, Scan};
 use gladplayer_library::m3u::ReadReport;
 use gladplayer_library::tags::{LoftyReader, TagBatch, TagReader};
-use gladplayer_library::{LibraryEvent, LibraryPool, PoolError, TrackId, TrackState};
+use gladplayer_library::{CancelToken, LibraryEvent, LibraryPool, PoolError, TrackId, TrackState};
 use gladplayer_ui::i18n;
 
 use crate::state::AppState;
@@ -36,35 +36,35 @@ struct ScanRequest {
     paths: Vec<PathBuf>,
     /// Позиция вставки в видимом списке; `None` — в конец.
     index: Option<u32>,
-    /// Обход ли это «ВСЕ» — кнопки подвала.
-    ///
-    /// Такой обход пользователь может отменить, а брошенные файлы — нет.
-    all: bool,
+    /// Признак отмены: пользователь может остановить обход кнопкой
+    /// «Отмена» (`docs/02-ui-spec.md` §4.2).
+    cancel: CancelToken,
 }
 
 /// Клиент библиотеки: фасад над io-пулом.
 ///
 /// Клиент живёт между кадрами: запрос уходит в пул, результат приходит
 /// каналом и применяется к состоянию (INV-5).
+///
+/// Обходы и листинги идут по одному: пул читает в два потока, и ответы
+/// приходят не в том порядке, в котором их заказывали. Один запрос за раз —
+/// сопоставление ответа с запросом по порядку остаётся верным.
 #[derive(Debug)]
 pub struct LibraryClient {
     /// Пул библиотеки; `None` — клиент без пула.
     pool: Option<Arc<LibraryPool>>,
-    /// Ожидающие обходы — по порядку запросов.
+    /// Обходы, которые ждут очереди.
     scans: VecDeque<ScanRequest>,
-    /// Ожидающие списки содержимого каталога — по порядку запросов.
+    /// Обход, который идёт сейчас.
+    scan_current: Option<ScanRequest>,
+    /// Каталоги, содержимое которых ждёт очереди.
     lists: VecDeque<PathBuf>,
+    /// Каталог, который читается сейчас.
+    list_current: Option<PathBuf>,
     /// Ожидающие файлы плейлиста M3U — по порядку запросов.
     m3u: VecDeque<PathBuf>,
     /// Треки, чьи теги запрошены, но ещё не пришли.
     requested: HashSet<TrackId>,
-    /// Сколько обходов «ВСЕ» отменил пользователь.
-    ///
-    /// Отмена приходит, пока обход идёт, а его результат — позже: счётчик
-    /// переживает время между ними.
-    canceled: usize,
-    /// Сколько обходов «ВСЕ» ещё идёт.
-    all_pending: usize,
 }
 
 impl LibraryClient {
@@ -84,11 +84,11 @@ impl LibraryClient {
         Ok(Self {
             pool: Some(Arc::new(pool)),
             scans: VecDeque::new(),
+            scan_current: None,
             lists: VecDeque::new(),
+            list_current: None,
             m3u: VecDeque::new(),
             requested: HashSet::new(),
-            canceled: 0,
-            all_pending: 0,
         })
     }
 
@@ -100,11 +100,11 @@ impl LibraryClient {
         Self {
             pool: None,
             scans: VecDeque::new(),
+            scan_current: None,
             lists: VecDeque::new(),
+            list_current: None,
             m3u: VecDeque::new(),
             requested: HashSet::new(),
-            canceled: 0,
-            all_pending: 0,
         }
     }
 
@@ -135,44 +135,33 @@ impl LibraryClient {
     /// `index` — место, куда встать найденные файлы: номер строки видимого
     /// среза или `None` — в конец списка. Так файлы, брошенные в окно,
     /// попадают в точку дропа, а импорт папки — в конец.
-    pub fn submit_scan(&mut self, paths: Vec<PathBuf>, index: Option<u32>) {
-        let Some(pool) = &self.pool else {
-            return;
-        };
+    ///
+    /// `true` — обход принят и пойдёт; `false` — пула нет, читать нечем.
+    pub fn submit_scan(&mut self, paths: Vec<PathBuf>, index: Option<u32>) -> bool {
         if paths.is_empty() {
-            return;
+            return false;
         }
-        pool.submit_scan(paths.clone());
+        if self.pool.is_none() {
+            // Пула нет: обходить нечем, и ждать результата не придётся.
+            return false;
+        }
         self.scans.push_back(ScanRequest {
             paths,
             index,
-            all: false,
+            cancel: CancelToken::new(),
         });
+        self.start_next_scan();
+        true
     }
 
-    /// Поставить каталог на обход «ВСЕ» — кнопки подвала.
+    /// Отменить идущий обход.
     ///
-    /// Такой обход пользователь может отменить: пока он идёт, на месте
-    /// кнопки «ВСЕ» стоит «Отмена» (`docs/02-ui-spec.md` §4.2).
-    pub fn submit_scan_all(&mut self, dir: PathBuf) {
-        let Some(pool) = &self.pool else {
-            return;
-        };
-        pool.submit_scan(vec![dir.clone()]);
-        self.all_pending += 1;
-        self.scans.push_back(ScanRequest {
-            paths: vec![dir],
-            index: None,
-            all: true,
-        });
-    }
-
-    /// Отменить идущий обход «ВСЕ».
-    ///
-    /// Результат отменённого обхода придёт позже: счётчик в клиенте переживает
-    /// время между нажатием и ответом пула.
+    /// Обход останавливается на ходу: пул читает дерево каталогов, пока флаг
+    /// не поднят (`docs/02-ui-spec.md` §4.2).
     pub fn cancel_scan(&mut self) {
-        self.canceled += 1;
+        if let Some(request) = &self.scan_current {
+            request.cancel.cancel();
+        }
     }
 
     /// Поставить каталог на листинг содержимого.
@@ -180,11 +169,48 @@ impl LibraryClient {
     /// Содержимое читается в пуле на один уровень, результат приходит
     /// сообщением канала: вызов не ждёт диск (INV-4).
     pub fn submit_list(&mut self, dir: PathBuf) {
-        let Some(pool) = &self.pool else {
+        if self.pool.is_none() {
+            return;
+        }
+        self.lists.push_back(dir);
+        self.start_next_list();
+    }
+
+    /// Пустить следующий обход из очереди, если пул свободен.
+    ///
+    /// Обходы идут по одному: пул читает в два потока, и ответы приходят не
+    /// в том порядке, в котором их заказывали. Сопоставление ответа с
+    /// запросом по порядку тогда остаётся верным.
+    fn start_next_scan(&mut self) {
+        if self.scan_current.is_some() {
+            // Обход уже идёт: следующий ждёт очереди.
+            return;
+        }
+        let Some(pool) = self.pool.clone() else {
             return;
         };
-        self.lists.push_back(dir.clone());
-        pool.submit_list(dir);
+        let Some(request) = self.scans.pop_front() else {
+            return;
+        };
+        pool.submit_scan(request.paths.clone(), request.cancel.clone());
+        self.scan_current = Some(request);
+    }
+
+    /// Пустить следующий листинг из очереди, если пул свободен.
+    ///
+    /// Листинги идут по одному — по той же причине, что и обходы.
+    fn start_next_list(&mut self) {
+        if self.list_current.is_some() {
+            return;
+        }
+        let Some(pool) = self.pool.clone() else {
+            return;
+        };
+        let Some(dir) = self.lists.pop_front() else {
+            return;
+        };
+        pool.submit_list(dir.clone());
+        self.list_current = Some(dir);
     }
 
     /// Поставить файл плейлиста M3U на чтение.
@@ -252,10 +278,12 @@ impl LibraryClient {
 
     /// Разобрать результат обхода каталога.
     fn apply_scan(&mut self, result: Result<Scan, PoolError>, state: &mut AppState) {
-        let Some(request) = self.scans.pop_front() else {
+        let Some(request) = self.scan_current.take() else {
             // Результат без запроса: сопоставлять не с чем.
             return;
         };
+        // Следующий обход из очереди уходит в пул: обходы идут по одному.
+        self.start_next_scan();
         match result {
             Ok(scan) => {
                 if scan.unreadable > 0 {
@@ -263,11 +291,7 @@ impl LibraryClient {
                     // при обходе записи считает приложение.
                     tracing::warn!("при обходе каталога пропущено записей: {}", scan.unreadable);
                 }
-                let canceled = request.all && self.take_cancel();
-                if request.all {
-                    self.all_pending = self.all_pending.saturating_sub(1);
-                }
-                if canceled {
+                if request.cancel.is_cancelled() {
                     // Обход отменили: найденные файлы в список не попадают.
                     tracing::info!("обход отменён — найденные файлы не добавлены");
                     self.finish_scan(state);
@@ -295,29 +319,17 @@ impl LibraryClient {
                         .map(|path| path.display().to_string())
                         .unwrap_or_default()
                 ));
-                if request.all {
-                    self.all_pending = self.all_pending.saturating_sub(1);
-                }
                 self.finish_scan(state);
             }
         }
     }
 
-    /// Забрать отмену обхода: `true` — этот обход отменили.
-    fn take_cancel(&mut self) -> bool {
-        if self.canceled == 0 {
-            return false;
-        }
-        self.canceled -= 1;
-        true
-    }
-
-    /// Обход «ВСЕ» закончился: состояние снова пустое.
+    /// Обход закончился: состояние снова пустое.
     ///
-    /// Пока идёт другой обход, состояние не трогают: кнопка «ВСЕ» остаётся
-    /// «Отмена».
+    /// Пока в очереди есть ещё обходы, состояние не трогают: кнопка «ВСЕ»
+    /// остаётся «Отмена».
     fn finish_scan(&self, state: &mut AppState) {
-        if self.all_pending == 0 {
+        if self.scans.is_empty() && self.scan_current.is_none() {
             state.finish_scan();
         }
     }
@@ -327,10 +339,12 @@ impl LibraryClient {
     /// Список приходит в диалог выбора файлов: он рисует готовые записи, а
     /// UI-поток диск не читает (INV-4).
     fn apply_list(&mut self, result: Result<Vec<DirEntry>, PoolError>, state: &mut AppState) {
-        let Some(dir) = self.lists.pop_front() else {
+        let Some(dir) = self.list_current.take() else {
             // Результат без запроса: сопоставлять не с чем.
             return;
         };
+        // Следующий листинг из очереди уходит в пул: листинги идут по одному.
+        self.start_next_list();
         match result {
             Ok(entries) => {
                 // Каталог мог смениться, пока шёл листинг: чужой список не
@@ -685,13 +699,16 @@ mod tests {
     }
 
     /// Отменённый обход: найденные файлы в плейлист не попадают.
+    ///
+    /// Отмена останавливает обход на ходу: пул читает дерево каталогов, пока
+    /// флаг не поднят (`docs/02-ui-spec.md` §4.2).
     #[test]
     fn a_canceled_scan_adds_nothing() {
         let dir = Fixture::new("cancel");
         let mut state = AppState::default();
         let mut client = client(FakeReader::ok(TagInfo::default()));
 
-        client.submit_scan_all(dir.path().to_path_buf());
+        assert!(client.submit_scan(vec![dir.path().to_path_buf()], None));
         client.cancel_scan();
 
         assert!(

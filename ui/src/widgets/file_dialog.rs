@@ -310,29 +310,74 @@ fn draw_contents(
     }
 }
 
-/// Дерево каталогов: родитель и подкаталоги текущего каталога.
+/// Дерево каталогов: цепочка каталогов до текущего и его подкаталоги.
 ///
-/// Клик по каталогу открывает его: содержимое читает io-пул (INV-4).
+/// Слева — путь до текущего каталога («C: → Users → gladskih → Музыка»),
+/// под ним — подкаталоги текущего каталога. Клик по любому узлу открывает
+/// его: содержимое читает io-пул (INV-4).
+///
+/// Дерево показывает уровень, на котором пользователь находится: глубже
+/// одного шага за раз (вложенные каталоги) не раскрываются — их содержимое
+/// пришлось бы читать заранее, а это диск в UI-потоке (INV-4).
 fn draw_tree(ui: &mut egui::Ui, view: &FileDialogView, area: Rect) -> Option<PathBuf> {
     let mut opened = None;
-    let parent = view.dir.parent().map(|parent| parent.to_path_buf());
+    let ancestors = ancestors(view.dir);
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         egui::ScrollArea::vertical()
             .id_salt("dialog.tree")
             .show(ui, |ui| {
-                if let Some(parent) = &parent
-                    && row(ui, area.width(), &i18n::t("dialog.parent"), false).clicked()
-                {
-                    opened = Some(parent.clone());
+                for (depth, dir) in ancestors.iter().enumerate() {
+                    if tree_row(ui, area.width(), depth, &dir_name(dir)).clicked() {
+                        opened = Some(dir.clone());
+                    }
                 }
                 for entry in view.entries.iter().filter(|entry| entry.is_dir) {
-                    if row(ui, area.width(), &entry.name, false).clicked() {
+                    if tree_row(ui, area.width(), ancestors.len(), &entry.name).clicked() {
                         opened = Some(entry.path.clone());
                     }
                 }
             });
     });
     opened
+}
+
+/// Цепочка каталогов от корня до текущего: корень — первый.
+fn ancestors(dir: &Path) -> Vec<PathBuf> {
+    let mut chain: Vec<PathBuf> = Vec::new();
+    let mut current = dir.to_path_buf();
+    loop {
+        if current.as_os_str().is_empty() {
+            break;
+        }
+        chain.push(current.clone());
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => break,
+        }
+    }
+    chain.reverse();
+    chain
+}
+
+/// Имя каталога: последний элемент пути, у корня — сам путь.
+fn dir_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.display().to_string())
+}
+
+/// Строка дерева: имя каталога, вложенность — отступом.
+fn tree_row(ui: &mut egui::Ui, width: f32, depth: usize, name: &str) -> egui::Response {
+    let indent = depth as f32 * theme::space::BASE;
+    let row_width = (width - indent).max(theme::size::ROW_LARGE);
+    ui.horizontal(|ui| {
+        ui.add_space(indent);
+        ui.add_sized(
+            [row_width, theme::size::ROW_LARGE],
+            egui::Button::selectable(false, name),
+        )
+    })
+    .inner
 }
 
 /// Содержимое каталога: файлы (мультивыбор) или подкаталоги.

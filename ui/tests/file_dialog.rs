@@ -85,6 +85,11 @@ fn click_text(harness: &mut Harness, text: &str) {
 /// Диалог рисуется заново каждый кадр, а действие приходит из последнего
 /// кадра: пустой ответ не затирает уже найденного.
 fn action_after_click(text: &str, selected: &[PathBuf]) -> FileDialogAction {
+    action_after_click_in(text, selected, Path::new("/music"))
+}
+
+/// То же самое, но диалог открыт в другом каталоге.
+fn action_after_click_in(text: &str, selected: &[PathBuf], dir: &Path) -> FileDialogAction {
     let entries = entries();
     let action = Rc::new(RefCell::new(FileDialogAction::None));
     let reported = Rc::clone(&action);
@@ -108,7 +113,7 @@ fn action_after_click(text: &str, selected: &[PathBuf]) -> FileDialogAction {
             .show(ctx, |ui| {
                 let view = FileDialogView {
                     mode: FileDialogMode::Files,
-                    dir: Path::new("/music"),
+                    dir,
                     entries: &entries,
                     selected,
                     filter: "",
@@ -157,6 +162,21 @@ fn clicking_a_directory_opens_it() {
             dir: PathBuf::from("/music/album"),
         },
         "каталог не открылся"
+    );
+}
+
+/// Дерево показывает путь до каталога: клик по предку открывает его.
+///
+/// Проверка кусается: без дерева предков предок не нарисован, и клик по его
+/// подписи ничего не делает.
+#[test]
+fn the_tree_shows_the_path_to_the_current_folder() {
+    assert_eq!(
+        action_after_click_in("music", &[], Path::new("/music/album")),
+        FileDialogAction::Open {
+            dir: PathBuf::from("/music"),
+        },
+        "предок не открылся"
     );
 }
 

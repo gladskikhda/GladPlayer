@@ -1017,13 +1017,22 @@ mod tests {
 
     /// Точка дропа — номер строки *видимого* среза: под фильтром вставка идёт
     /// по видимым строкам, а не по всему списку.
+    ///
+    /// Проверка кусается: первая видимая строка — вторая по счёту в списке, и
+    /// файл должен встать перед ней. Без пересчёта «видимый номер → позиция в
+    /// списке» файл встал бы по индексу 0 — то есть в начало.
     #[test]
     fn the_drop_point_counts_visible_rows() {
-        let (mut state, _) = state_with_named_tracks(&["/music/one.mp3", "/music/two.mp3"]);
-        state.set_search_input("one".to_owned());
+        let (mut state, _) = state_with_named_tracks(&[
+            "/music/трек-0.mp3",
+            "/music/альбом-1.mp3",
+            "/music/альбом-2.mp3",
+        ]);
+        state.set_search_input("альбом".to_owned());
         state.apply_pending_search();
-        assert_eq!(state.playlist.visible().len(), 1, "видна одна строка");
+        assert_eq!(state.playlist.visible().len(), 2, "видны две строки");
 
+        // Первая видимая строка — вторая по счёту в списке.
         state.add_files(&[PathBuf::from("/music/dropped.mp3")], Some(0));
 
         let paths: Vec<PathBuf> = state
@@ -1033,8 +1042,13 @@ mod tests {
             .map(|track| track.path.clone())
             .collect();
         assert_eq!(
-            paths[0],
-            PathBuf::from("/music/dropped.mp3"),
+            paths,
+            vec![
+                PathBuf::from("/music/трек-0.mp3"),
+                PathBuf::from("/music/dropped.mp3"),
+                PathBuf::from("/music/альбом-1.mp3"),
+                PathBuf::from("/music/альбом-2.mp3"),
+            ],
             "файл не встал под первую видимую строку"
         );
     }

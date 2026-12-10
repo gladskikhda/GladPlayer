@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use crossbeam_channel::{Receiver, Sender};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::import::{DirEntry, Scan, list_dir, scan_path};
+use crate::import::{CancelToken, DirEntry, Scan, list_dir, scan_path_with};
 use crate::m3u::{ReadReport, read_report};
 use crate::playlist::TrackId;
 use crate::tags::{TagBatch, TagError, TagInfo, TagReader};
@@ -193,7 +193,10 @@ impl LibraryPool {
     /// Результат приходит сообщением [`LibraryEvent::Scan`]. Ни один путь не
     /// прочитался — результат с ошибкой [`PoolError::Io`], а не паника;
     /// часть путей прочиталась — результат с найденными файлами.
-    pub fn submit_scan(&self, paths: Vec<PathBuf>) {
+    ///
+    /// `cancel` останавливает обход на ходу: пользователь отменяет импорт
+    /// кнопкой «Отмена», и дерево каталогов не досчитывается до конца.
+    pub fn submit_scan(&self, paths: Vec<PathBuf>, cancel: CancelToken) {
         if paths.is_empty() {
             return;
         }
@@ -203,7 +206,11 @@ impl LibraryPool {
             let mut scan = Scan::default();
             let mut failures = Vec::new();
             for path in &paths {
-                match scan_path(path) {
+                if cancel.is_cancelled() {
+                    // Обход отменили: остальные пути не читаем.
+                    break;
+                }
+                match scan_path_with(path, &cancel) {
                     Ok(found) => {
                         scan.paths.extend(found.paths);
                         scan.truncated |= found.truncated;
