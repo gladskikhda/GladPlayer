@@ -23,3 +23,14 @@ workspace = true
 # `library/benches/filter.rs` и `library/benches/import.rs`.
 [dev-dependencies]
 criterion = { workspace = true }
+
+# `harness = false` обязателен: с libtest-харнессом макрос `criterion_main!`
+# не вызывается, и `cargo bench` отрабатывает как «running 0 tests» с кодом 0 —
+# бюджет не измеряется вовсе (INV-12).
+[[bench]]
+name = "filter"
+harness = false
+
+[[bench]]
+name = "import"
+harness = false
