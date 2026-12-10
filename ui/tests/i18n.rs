@@ -90,3 +90,46 @@ fn the_tracks_word_is_translated() {
     assert_ne!(ru, "window.playlist.tracks", "ключ не найден в таблице ru");
     assert_ne!(ru, en, "переводы ru и en совпадают");
 }
+
+/// Ключи диалога выбора файлов есть в обоих языках и переведены.
+///
+/// Надписи диалога — пользовательские строки, поэтому каждая идёт через
+/// `i18n::t` (INV-9), а наборы ключей ru и en обязаны совпадать.
+#[test]
+fn the_dialog_keys_exist_in_both_languages() {
+    let keys = [
+        "dialog.file.title",
+        "dialog.folder.title",
+        "dialog.open",
+        "dialog.cancel",
+        "dialog.directories",
+        "dialog.files",
+        "dialog.parent",
+        "dialog.filter.hint",
+        "dialog.loading",
+        "dialog.empty",
+        "window.playlist.cancel",
+        "library.error.list",
+    ];
+
+    for key in keys {
+        let ru = i18n::t_for(Language::Ru, key);
+        let en = i18n::t_for(Language::En, key);
+
+        assert_ne!(ru, key, "ключа нет в таблице ru: {key}");
+        assert_ne!(en, key, "ключа нет в таблице en: {key}");
+        assert!(!ru.is_empty(), "пустая строка ru: {key}");
+        assert!(!en.is_empty(), "пустая строка en: {key}");
+    }
+}
+
+/// Надписи кнопок диалога переведены: в русском и английском они разные.
+#[test]
+fn the_dialog_buttons_are_translated() {
+    let ru = i18n::t_for(Language::Ru, "dialog.open");
+    let en = i18n::t_for(Language::En, "dialog.open");
+
+    assert_ne!(ru, en, "переводы ru и en совпадают");
+    assert_eq!(ru, "Открыть");
+    assert_eq!(en, "Open");
+}

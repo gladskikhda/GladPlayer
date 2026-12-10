@@ -1,6 +1,7 @@
 //! Виджеты интерфейса.
 
 pub mod eq;
+pub mod file_dialog;
 pub mod frame;
 pub mod icons;
 pub mod player;

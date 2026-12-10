@@ -52,6 +52,21 @@ window.playlist.missing = "нет файла"
 window.playlist.empty = "плейлист пуст"
 window.playlist.empty_hint = "Перетащите файлы или нажмите + ФАЙЛ"
 window.playlist.no_results = "Ничего не найдено"
+# Во время сканирования на месте кнопки «ВСЕ» стоит «Отмена»
+# (docs/02-ui-spec.md, §4.2).
+window.playlist.cancel = "Отмена"
+
+# Диалог выбора файлов — модальное окно приложения (docs/02-ui-spec.md, §7).
+dialog.file.title = "Выбор файлов"
+dialog.folder.title = "Выбор папки"
+dialog.open = "Открыть"
+dialog.cancel = "Отмена"
+dialog.directories = "Каталоги"
+dialog.files = "Файлы"
+dialog.parent = ".."
+dialog.filter.hint = "mp3 flac"
+dialog.loading = "Чтение каталога…"
+dialog.empty = "Ничего не найдено"
 
 player.underruns = "прерывания"
 player.error.label = "Ошибка"
@@ -63,5 +78,6 @@ player.error.resample = "Ошибка передискретизации"
 player.error.output = "Ошибка устройства вывода"
 
 library.error.scan = "Не удалось прочитать каталог"
+library.error.list = "Не удалось прочитать содержимое каталога"
 library.error.m3u = "Не удалось прочитать файл плейлиста"
 library.error.truncated = "Список обрезан: файлов больше, чем можно добавить за раз"
