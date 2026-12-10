@@ -20,7 +20,8 @@ use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, EmptyState, PlaylistAction, PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
+    self, EmptyState, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow, PlaylistScroll,
+    PlaylistView,
 };
 
 /// Окно плейлиста в харнессе.
@@ -53,6 +54,11 @@ fn rows(ids: &[TrackId]) -> Vec<PlaylistRow> {
 /// Клавиша отправляется отдельным кадром: egui читает `key_pressed` по
 /// событиям кадра.
 fn action_on_key(key: egui::Key, focused: bool) -> PlaylistAction {
+    action_on_key_with(key, focused, egui::Modifiers::default())
+}
+
+/// Действие после нажатия клавиши с модификаторами.
+fn action_on_key_with(key: egui::Key, focused: bool, modifiers: egui::Modifiers) -> PlaylistAction {
     let ids = ids(3);
     let rows = rows(&ids);
     let nav = PlaylistNav {
@@ -102,12 +108,15 @@ fn action_on_key(key: egui::Key, focused: bool) -> PlaylistAction {
     });
     harness.run();
     harness.input_mut().focused = focused;
+    // egui держит модификаторы в состоянии ввода: бэкенд присылает их
+    // каждый кадр — так же и тест.
+    harness.input_mut().modifiers = modifiers;
     harness.input_mut().events.push(egui::Event::Key {
         key,
         physical_key: None,
         pressed: true,
         repeat: false,
-        modifiers: egui::Modifiers::default(),
+        modifiers,
     });
     harness.step();
     action.borrow().clone()
@@ -156,5 +165,23 @@ fn keys_of_another_window_do_not_reach_the_playlist() {
         action_on_key(egui::Key::ArrowDown, false),
         PlaylistAction::None,
         "окно без фокуса не отвечает на клавиши"
+    );
+}
+
+/// `Ctrl+A` — выделить всё.
+///
+/// Кнопка подвала «ВСЕ» — другое действие (обход всего, `docs/02-ui-spec.md`
+/// §4.2), поэтому у `Ctrl+A` свой вариант команды.
+#[test]
+fn ctrl_a_selects_everything() {
+    let modifiers = egui::Modifiers {
+        command: true,
+        ..egui::Modifiers::default()
+    };
+
+    assert_eq!(
+        action_on_key_with(egui::Key::A, true, modifiers),
+        PlaylistAction::Button(PlaylistButton::SelectAll),
+        "Ctrl+A — выделить всё"
     );
 }

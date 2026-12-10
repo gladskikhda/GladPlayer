@@ -340,8 +340,10 @@ fn apply_playlist_button(
             state.remove_selected();
             true
         }
-        // «ВСЕ» и `Ctrl+A`: выделить всё.
-        PlaylistButton::All => {
+        // «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2) — задача 15.
+        PlaylistButton::All => false,
+        // `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
+        PlaylistButton::SelectAll => {
             state.select_all();
             true
         }

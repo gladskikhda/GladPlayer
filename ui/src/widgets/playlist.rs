@@ -100,8 +100,11 @@ pub enum PlaylistButton {
     Add,
     /// «− ФАЙЛ» и `Delete`: убрать выделенное из списка.
     Remove,
-    /// «ВСЕ» и `Ctrl+A`: выделить всё.
+    /// «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2: во время сканирования
+    /// на этом месте — «Отмена»).
     All,
+    /// `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
+    SelectAll,
     /// `Enter`: играть выделенное.
     Play,
     /// `Ctrl+Z`: отменить последнее действие.
@@ -314,7 +317,7 @@ fn keyboard_action(ui: &egui::Ui, nav: &PlaylistNav) -> PlaylistAction {
             return moved(nav.last);
         }
         if command && input.key_pressed(egui::Key::A) {
-            return PlaylistAction::Button(PlaylistButton::All);
+            return PlaylistAction::Button(PlaylistButton::SelectAll);
         }
         if command && input.key_pressed(egui::Key::Z) {
             return PlaylistAction::Button(PlaylistButton::Undo);
