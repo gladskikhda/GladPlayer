@@ -105,6 +105,7 @@ fn draw_content(
             let content = player_content(state);
             player::draw(ui, palette, &content.view);
             draw_error(ui, palette, &content);
+            draw_session_banner(ui, palette, state);
             handle_player_input(ui, state, &mut client);
         }
         WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
@@ -614,6 +615,38 @@ fn draw_error(ui: &egui::Ui, palette: &theme::Palette, content: &PlayerContent<'
         theme::body_font(theme::TypeScale::footnote()),
         theme::to_color32(palette.error),
         player::TRACK_TITLE_MAX_W,
+    );
+}
+
+/// Баннер «Не удалось сохранить состояние».
+///
+/// Место — титульная полоса окна проигрывателя: подзаголовок занят ошибкой
+/// аудио, а полоса свободна. Цвет — `accentAttention` (INV-1), текст
+/// переведён (INV-9): баннер рисует приложение, а не виджет.
+fn draw_session_banner(ui: &egui::Ui, palette: &theme::Palette, state: &AppState) {
+    if !state.session_save_failed {
+        return;
+    }
+    let window = ui.max_rect();
+    // Правый край баннера — перед кнопками окна, левый — после заголовка.
+    let right = window.max.x
+        - frame::MINIMIZE_RIGHT
+        - frame::MINIMIZE_WIDTH / 2.0
+        - frame::BUTTON_HIT
+        - theme::space::BASE;
+    let left = window.min.x + frame::TITLE_LEFT;
+    if right <= left {
+        // Окно слишком узкое для баннера: текст не влез бы.
+        return;
+    }
+    text::draw_truncated(
+        ui,
+        Pos2::new(right, window.min.y + theme::TITLE_BAR_H / 2.0),
+        egui::Align2::RIGHT_CENTER,
+        &i18n::t("session.error.save"),
+        theme::body_font(theme::TypeScale::caption()),
+        theme::to_color32(palette.accent_attention),
+        right - left,
     );
 }
 

@@ -145,8 +145,9 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             {
                 track.duration = duration;
             }
-            // Новый трек — отсчёт с нуля (INV-5).
-            state.position = Duration::ZERO;
+            // Новый трек — отсчёт с позиции, с которой его грузили: при
+            // продолжении с сохранённой точки это не ноль (INV-5).
+            state.position = state.pending_load_position.take().unwrap_or(Duration::ZERO);
             state.seek_target = None;
             state.track_switched = false;
         }
@@ -189,6 +190,8 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             // бессмысленно.
             state.seek_target = None;
             state.track_switched = false;
+            // Загрузка не вышла: ждать отчёта о ней не от чего.
+            state.pending_load_position = None;
             // Движок после ошибки встаёт: следующий трек не грузим сам.
             state.ended = false;
         }
@@ -283,21 +286,28 @@ pub fn load_current(client: &mut AudioClient, state: &mut AppState) {
         return;
     };
     let source = TrackSource::Path(path);
+    // Продолжение с сохранённой точки: позиция из сессии — и только для того
+    // трека, которому она принадлежит. Обычная загрузка начинается с нуля.
+    let position = match state.resume_position.take() {
+        Some((track, saved)) if track == id => saved,
+        _ => Duration::ZERO,
+    };
     // Отсчёт прежнего трека больше не действует: движок начнёт счёт заново.
     // Прежняя позиция нужна, чтобы отличить отчёт нового трека от
     // запоздалого отчёта прежнего.
     state.previous_position = state.position;
-    state.position = Duration::ZERO;
+    state.position = position;
     state.seek_target = None;
     state.track_switched = true;
     state.ended = false;
-    if let Err(error) = client.send(Command::Load {
-        source,
-        position: Duration::ZERO,
-    }) {
+    // Позиция загрузки: движок сообщит о треке (`Event::Loaded`), и позиция
+    // оттуда — та, с которой просили грузить.
+    state.pending_load_position = Some(position);
+    if let Err(error) = client.send(Command::Load { source, position }) {
         // Команда не доставлена — отчёта о новой позиции не будет.
         tracing::warn!("команда загрузки не доставлена: {error}");
         state.track_switched = false;
+        state.pending_load_position = None;
     }
     prefetch_next(client, state);
 }
@@ -762,5 +772,87 @@ mod tests {
             sent_loads(&client),
             vec![TrackSource::Path("/music/one.mp3".into())]
         );
+    }
+
+    /// Воспроизведение продолжается с сохранённой точки: позиция из сессии
+    /// уходит в движок вместе с загрузкой трека.
+    #[test]
+    fn the_resume_position_is_used_for_the_first_load() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let id = state.playlist.current().expect("играющий трек").id;
+        state.resume_position = Some((id, Duration::from_secs(30)));
+        let mut client = AudioClient::new_null();
+
+        load_current(&mut client, &mut state);
+
+        let positions: Vec<Duration> = client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Load { position, .. } => Some(*position),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            positions,
+            vec![Duration::from_secs(30)],
+            "трек грузится с сохранённой точки"
+        );
+        assert_eq!(state.position, Duration::from_secs(30));
+        assert_eq!(
+            state.resume_position, None,
+            "позиция продолжения одноразовая"
+        );
+    }
+
+    /// Позиция из сессии достаётся только своему треку: пользователь мог
+    /// выбрать другой до нажатия play.
+    #[test]
+    fn the_resume_position_belongs_to_its_track_only() {
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
+        let first = state.playlist.items()[0].id;
+        state.resume_position = Some((first, Duration::from_secs(30)));
+        // Пользователь выбрал другой трек.
+        let second = state.playlist.items()[1].id;
+        state.playlist.set_current(second);
+        let mut client = AudioClient::new_null();
+
+        load_current(&mut client, &mut state);
+
+        let positions: Vec<Duration> = client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::Load { position, .. } => Some(*position),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            positions,
+            vec![Duration::ZERO],
+            "чужой трек грузится с нуля"
+        );
+    }
+
+    /// Отчёт о загрузке трека не обнуляет позицию: при продолжении с
+    /// сохранённой точки отсчёт идёт от неё.
+    #[test]
+    fn the_loaded_event_keeps_the_load_position() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        state.pending_load_position = Some(Duration::from_secs(30));
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::Loaded {
+                duration: Some(Duration::from_secs(180)),
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "flac",
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.position, Duration::from_secs(30));
     }
 }

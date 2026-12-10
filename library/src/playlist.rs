@@ -410,6 +410,40 @@ impl Playlist {
         &self.visible
     }
 
+    /// Порядок воспроизведения: индексы треков в `items`.
+    ///
+    /// Порядок ведёт к тем же трекам, что и список, — индексы в нём текущие
+    /// индексы `items`: удаление и перестановка строк переводят и порядок
+    /// (`docs/05-playlist.md` §1).
+    pub fn order(&self) -> &[u32] {
+        &self.order
+    }
+
+    /// Задать порядок воспроизведения.
+    ///
+    /// Индексы вне списка и повторы отбрасываются, а треки, в порядок не
+    /// попавшие, дописываются в конец: порядок всегда ведёт к каждому треку
+    /// списка, иначе часть треков никогда не играла бы.
+    pub fn set_order(&mut self, order: &[u32]) {
+        let count = self.items.len();
+        let mut seen = vec![false; count];
+        let mut result: Vec<u32> = Vec::with_capacity(count);
+        for index in order {
+            let index = *index as usize;
+            if index < count && !seen[index] {
+                seen[index] = true;
+                result.push(index as u32);
+            }
+        }
+        for (index, taken) in seen.iter_mut().enumerate() {
+            if !*taken {
+                *taken = true;
+                result.push(index as u32);
+            }
+        }
+        self.order = result;
+    }
+
     /// Применить поисковый запрос и пересчитать видимый срез.
     ///
     /// Пустой запрос — фильтр выключен: срез снова совпадает со всем
@@ -868,5 +902,35 @@ mod tests {
 
         playlist.push(std::path::Path::new("/music/sultans reprise.mp3"));
         assert_eq!(playlist.visible, vec![1]);
+    }
+
+    #[test]
+    fn the_order_is_read_from_the_model() {
+        let mut playlist = playlist(3);
+        playlist.order = vec![2, 0, 1];
+
+        // Порядок виден снаружи крейта: приложение сохраняет его в сессии.
+        assert_eq!(playlist.order(), &[2, 0, 1]);
+    }
+
+    #[test]
+    fn a_restored_order_leads_to_every_track() {
+        let mut playlist = playlist(3);
+
+        playlist.set_order(&[2, 0]);
+
+        // Трек, в порядок не попавший, дописан в конец: порядок всегда ведёт
+        // к каждому треку списка.
+        assert_eq!(playlist.order(), &[2, 0, 1]);
+    }
+
+    #[test]
+    fn a_broken_order_is_repaired() {
+        let mut playlist = playlist(3);
+
+        // Индекс вне списка и повтор: такой порядок модель не принимает.
+        playlist.set_order(&[7, 1, 1, 0]);
+
+        assert_eq!(playlist.order(), &[1, 0, 2]);
     }
 }

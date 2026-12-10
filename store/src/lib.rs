@@ -4,5 +4,7 @@
 
 pub mod config;
 pub mod paths;
+pub mod session;
 
 pub use config::{Config, StoreError, UiConfig, WindowConfig, WindowsConfig};
+pub use session::{PlaylistSession, Session, SessionItem, load_session, save_session};
