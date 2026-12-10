@@ -10,6 +10,7 @@
 //! Обход синхронный, но вызывается из io-пула, а не из UI-потока
 //! (INV-4): UI-поток не ждёт диск.
 
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -77,6 +78,76 @@ pub struct Import {
     /// (в нём нет `tracing` — спека D8), поэтому признак обрезки приходит
     /// в поле, а не в лог.
     pub truncated: bool,
+}
+
+/// Запись каталога: имя, путь и признак «это каталог».
+///
+/// Содержимое каталога читает диалог выбора файлов: один уровень, без
+/// вложенных каталогов (решение D4 спеки вехи,
+/// `docs/superpowers/specs/2026-12-09-m2-playlist-design.md`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirEntry {
+    /// Имя записи — без пути.
+    pub name: String,
+    /// Полный путь к записи.
+    pub path: PathBuf,
+    /// Каталог ли это.
+    pub is_dir: bool,
+}
+
+/// Прочитать содержимое каталога на один уровень.
+///
+/// Возвращает файлы и каталоги верхнего уровня: вложенные каталоги не
+/// разворачиваются — обход папки целиком остаётся отдельной операцией
+/// [`scan_dir`].
+///
+/// Порядок предсказуемый: сначала каталоги, потом файлы, внутри группы — по
+/// имени, регистронезависимо. Системный порядок не значит: список в диалоге
+/// должен быть одинаковым от запуска к запуску.
+///
+/// Файлы пользователя только читаются (INV-11): ничего не пишется и не
+/// удаляется. Чтение идёт в io-пуле, а не в UI-потоке (INV-4).
+pub fn list_dir(dir: &Path) -> io::Result<Vec<DirEntry>> {
+    let entries = fs::read_dir(dir)?;
+    let mut listed = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            // Запись не прочиталась: пропускаем её, каталог в целом не падает.
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let is_dir = entry_is_dir(&entry, &path);
+        listed.push(DirEntry { name, path, is_dir });
+    }
+    listed.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| compare_names(&left.name, &right.name))
+    });
+    Ok(listed)
+}
+
+/// Каталог ли запись.
+///
+/// `file_type` не следует за ссылкой, поэтому ссылка на каталог видна
+/// отдельной проверкой: `path.is_dir()` смотрит на цель ссылки. Ссылка на
+/// файл остаётся файлом, битая ссылка — файлом же.
+fn entry_is_dir(entry: &fs::DirEntry, path: &Path) -> bool {
+    match entry.file_type() {
+        Ok(file_type) if file_type.is_dir() => true,
+        Ok(file_type) if file_type.is_symlink() => path.is_dir(),
+        Ok(_) => false,
+        Err(_) => false,
+    }
+}
+
+/// Сравнение имён без учёта регистра; равные по регистру — по байтам.
+fn compare_names(left: &str, right: &str) -> Ordering {
+    left.to_lowercase()
+        .cmp(&right.to_lowercase())
+        .then_with(|| left.cmp(right))
 }
 
 /// Поддерживается ли файл расширением.

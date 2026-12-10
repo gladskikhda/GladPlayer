@@ -1,14 +1,14 @@
-//! io-пул библиотеки: теги, обход каталога и чтение M3U.
+//! io-пул библиотеки: теги, обход каталога, чтение M3U и листинг каталога.
 //!
-//! Три операции обслуживает один пул и один канал: сообщение пула —
+//! Четыре операции обслуживает один пул и один канал: сообщение пула —
 //! [`LibraryEvent`]. Аудио-движок о библиотеке не знает: у библиотеки свой
 //! канал и свой тип сообщения (`docs/03-architecture.md` §2, решение D4 спеки).
 //!
 //! Пул — rayon на два потока. Работа всегда уходит в пул и возвращается
-//! каналом: ни чтение тегов, ни обход каталога, ни чтение плейлиста не
-//! выполняются в потоке вызова. Приложение держит `Arc<LibraryPool>` и
-//! разбирает канал через `try_iter` в цикле кадра — UI-поток не ждёт диск и
-//! не декодирует (INV-4).
+//! каналом: ни чтение тегов, ни обход каталога, ни чтение плейлиста, ни
+//! листинг каталога не выполняются в потоке вызова. Приложение держит
+//! `Arc<LibraryPool>` и разбирает канал через `try_iter` в цикле кадра — UI-поток
+//! не ждёт диск и не декодирует (INV-4).
 
 use std::fmt;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use crossbeam_channel::{Receiver, Sender};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::import::{Scan, scan_dir};
+use crate::import::{DirEntry, Scan, list_dir, scan_path};
 use crate::m3u::{ReadReport, read_report};
 use crate::playlist::TrackId;
 use crate::tags::{TagBatch, TagError, TagInfo, TagReader};
@@ -39,19 +39,21 @@ const CHANNEL_CAPACITY: usize = 16;
 /// Потоков в io-пуле: два (`docs/03-architecture.md` §2).
 const POOL_THREADS: usize = 2;
 
-/// Сообщение канала библиотеки: три операции — один канал.
+/// Сообщение канала библиотеки: четыре операции — один канал.
 ///
-/// Пачка тегов, результат обхода каталога и результат чтения M3U едут в одном
-/// канале: приложение разбирает его одним проходом и по виду сообщения
-/// понимает, что с ним делать.
+/// Пачка тегов, результат обхода каталога, результат чтения M3U и содержимое
+/// каталога на один уровень едут в одном канале: приложение разбирает его
+/// одним проходом и по виду сообщения понимает, что с ним делать.
 #[derive(Clone, Debug)]
 pub enum LibraryEvent {
     /// Пачка прочитанных тегов.
     Tags(TagBatch),
-    /// Результат обхода каталога.
+    /// Результат обхода: каталога целиком или одного пути.
     Scan(Result<Scan, PoolError>),
     /// Результат чтения M3U.
     M3u(Result<ReadReport, PoolError>),
+    /// Содержимое каталога на один уровень.
+    List(Result<Vec<DirEntry>, PoolError>),
 }
 
 /// Ошибка io-пула.
@@ -74,7 +76,7 @@ struct Pending {
     tasks: usize,
 }
 
-/// io-пул библиотеки: rayon на два потока и один канал на три операции.
+/// io-пул библиотеки: rayon на два потока и один канал на четыре операции.
 ///
 /// Пул владеет `Sender<LibraryEvent>` и ограниченным каналом; приложение
 /// держит `Arc<LibraryPool>` и разбирает сообщения через `try_iter` в цикле
@@ -182,19 +184,61 @@ impl LibraryPool {
         }
     }
 
-    /// Поставить каталог на обход.
+    /// Поставить пути на обход.
     ///
-    /// Обход идёт в пуле и возвращается сообщением [`LibraryEvent::Scan`]:
-    /// вызов не ждёт диск (INV-4). Каталог недоступен — результат с ошибкой
-    /// [`PoolError::Io`], а не паника.
-    pub fn submit_scan(&self, dir: PathBuf) {
+    /// Путь — каталог или файл: каталог обходится целиком, файл добавляется
+    /// как есть. Так брошенные в окно файлы и папки разбираются одним
+    /// запросом, а UI-поток не ждёт диск (INV-4).
+    ///
+    /// Результат приходит сообщением [`LibraryEvent::Scan`]. Ни один путь не
+    /// прочитался — результат с ошибкой [`PoolError::Io`], а не паника;
+    /// часть путей прочиталась — результат с найденными файлами.
+    pub fn submit_scan(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
         let sender = self.sender.clone();
 
         self.pool.spawn(move || {
-            let result = scan_dir(&dir)
-                .map_err(|error| PoolError::Io(format!("{}: {error}", dir.display())));
+            let mut scan = Scan::default();
+            let mut failures = Vec::new();
+            for path in &paths {
+                match scan_path(path) {
+                    Ok(found) => {
+                        scan.paths.extend(found.paths);
+                        scan.truncated |= found.truncated;
+                        scan.unreadable += found.unreadable;
+                    }
+                    Err(error) => {
+                        scan.unreadable += 1;
+                        failures.push(format!("{}: {error}", path.display()));
+                    }
+                }
+            }
+            let result = if failures.len() == paths.len() {
+                // Ни один путь не прочитался: сообщаем об ошибке.
+                Err(PoolError::Io(failures.join("; ")))
+            } else {
+                Ok(scan)
+            };
             // Приёмника больше нет — доставлять некуда.
             let _ = sender.send(LibraryEvent::Scan(result));
+        });
+    }
+
+    /// Поставить каталог на листинг.
+    ///
+    /// Содержимое каталога читается на один уровень и в пуле: UI-поток только
+    /// отправляет запрос и рисует готовый список (INV-4, решение D4 спеки).
+    /// Каталог недоступен — результат с ошибкой [`PoolError::Io`].
+    pub fn submit_list(&self, dir: PathBuf) {
+        let sender = self.sender.clone();
+
+        self.pool.spawn(move || {
+            let result = list_dir(&dir)
+                .map_err(|error| PoolError::Io(format!("{}: {error}", dir.display())));
+            // Приёмника больше нет — доставлять некуда.
+            let _ = sender.send(LibraryEvent::List(result));
         });
     }
 

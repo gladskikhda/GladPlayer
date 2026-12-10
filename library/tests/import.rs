@@ -257,3 +257,77 @@ fn scan_path_reads_a_single_file() {
 
     assert_eq!(scan.paths, vec![song]);
 }
+
+/// Листинг каталога — один уровень: вложенные файлы в список не попадают.
+///
+/// Диалог выбора файлов показывает содержимое выбранного каталога, а обход
+/// папки целиком — отдельная операция (`docs/05-playlist.md` §2).
+#[test]
+fn list_dir_reads_only_the_top_level() {
+    let root = fixture("list");
+    let song = file(&root, "song.mp3");
+    let cover = file(&root, "cover.jpg");
+    let album = dir(&root, "album");
+    let nested = file(&album, "deep.flac");
+
+    let listed = import::list_dir(&root).expect("листинг каталога");
+
+    let paths: Vec<PathBuf> = listed.iter().map(|entry| entry.path.clone()).collect();
+    assert!(
+        paths.contains(&song) && paths.contains(&cover),
+        "файлы верхнего уровня пропущены: {paths:?}"
+    );
+    assert!(
+        paths.contains(&album),
+        "подкаталог верхнего уровня пропущен: {paths:?}"
+    );
+    assert!(
+        !paths.contains(&nested),
+        "вложенный файл попал в листинг: {paths:?}"
+    );
+    assert_eq!(listed.len(), 3, "листинг вернул лишние записи");
+}
+
+/// Каталоги отмечены, файлы — нет: по признаку диалог решает, что открывать.
+#[test]
+fn list_dir_marks_directories() {
+    let root = fixture("list-kinds");
+    file(&root, "song.mp3");
+    dir(&root, "album");
+
+    let listed = import::list_dir(&root).expect("листинг каталога");
+
+    let album = listed
+        .iter()
+        .find(|entry| entry.name == "album")
+        .expect("подкаталог в листинге");
+    let song = listed
+        .iter()
+        .find(|entry| entry.name == "song.mp3")
+        .expect("файл в листинге");
+    assert!(album.is_dir, "каталог не отмечен");
+    assert!(!song.is_dir, "файл отмечен как каталог");
+}
+
+/// Порядок листинга предсказуемый: сначала каталоги, потом файлы.
+#[test]
+fn list_dir_sorts_directories_first() {
+    let root = fixture("list-order");
+    file(&root, "b.mp3");
+    file(&root, "a.mp3");
+    dir(&root, "z");
+    dir(&root, "y");
+
+    let listed = import::list_dir(&root).expect("листинг каталога");
+
+    let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["y", "z", "a.mp3", "b.mp3"]);
+}
+
+/// Каталога нет: листинг — ошибка, а не пустой список.
+#[test]
+fn list_dir_reports_a_missing_directory() {
+    let error = import::list_dir(Path::new("каталога-нет")).expect_err("листинг должен упасть");
+
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}

@@ -103,7 +103,7 @@ impl LibraryClient {
             return;
         };
         self.scans.push_back(dir.clone());
-        pool.submit_scan(dir);
+        pool.submit_scan(vec![dir]);
     }
 
     /// Поставить файл плейлиста M3U на чтение.
@@ -154,6 +154,7 @@ impl LibraryClient {
                 LibraryEvent::Tags(batch) => self.apply_tags(batch, state),
                 LibraryEvent::Scan(result) => self.apply_scan(result, state),
                 LibraryEvent::M3u(result) => self.apply_m3u(result, state),
+                LibraryEvent::List(_) => {}
             }
         }
         applied

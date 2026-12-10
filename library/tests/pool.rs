@@ -403,7 +403,7 @@ fn scan_from_pool_reports_found_paths() {
     std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
     let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
 
-    pool.submit_scan(root.clone());
+    pool.submit_scan(vec![root.clone()]);
 
     match wait_event(&pool, Duration::from_secs(10)) {
         LibraryEvent::Scan(Ok(scan)) => {
@@ -414,15 +414,102 @@ fn scan_from_pool_reports_found_paths() {
     }
 }
 
+/// Брошенный файл — тоже путь для обхода: он добавляется как есть.
+///
+/// Так работают файлы, брошенные в окно плейлиста: путь разбирается в пуле,
+/// а не в UI-потоке (INV-4).
+#[test]
+fn scan_of_a_dropped_file_reports_the_file() {
+    let root = fixture("dropped");
+    let song = root.join("song.mp3");
+    std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
+    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
+
+    pool.submit_scan(vec![song.clone()]);
+
+    match wait_event(&pool, Duration::from_secs(10)) {
+        LibraryEvent::Scan(Ok(scan)) => {
+            assert_eq!(scan.paths, vec![song], "брошенный файл потерян");
+        }
+        other => panic!("ожидался результат обхода брошенного файла: {other:?}"),
+    }
+}
+
+/// Брошенная папка обходится целиком: файлы из вложенных каталогов тоже.
+#[test]
+fn scan_of_a_dropped_directory_walks_it_recursively() {
+    let root = fixture("dropped-dir");
+    let album = root.join("album");
+    std::fs::create_dir_all(&album).expect("создать каталог фикстуры");
+    let song = album.join("song.mp3");
+    std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
+    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
+
+    pool.submit_scan(vec![root.clone()]);
+
+    match wait_event(&pool, Duration::from_secs(10)) {
+        LibraryEvent::Scan(Ok(scan)) => {
+            assert_eq!(scan.paths, vec![song], "вложенный файл не найден");
+        }
+        other => panic!("ожидался результат обхода брошенной папки: {other:?}"),
+    }
+}
+
 #[test]
 fn scan_of_missing_directory_is_an_io_error() {
     let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
 
-    pool.submit_scan(PathBuf::from("каталога-нет"));
+    pool.submit_scan(vec![PathBuf::from("каталога-нет")]);
 
     match wait_event(&pool, Duration::from_secs(10)) {
         LibraryEvent::Scan(Err(PoolError::Io(_))) => {}
         other => panic!("ожидалась ошибка обхода: {other:?}"),
+    }
+}
+
+/// Листинг каталога — один уровень: вложенные файлы в список не попадают.
+#[test]
+fn list_from_pool_reports_the_top_level_only() {
+    let root = fixture("list");
+    let song = root.join("song.mp3");
+    std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
+    let album = root.join("album");
+    std::fs::create_dir_all(&album).expect("создать каталог фикстуры");
+    let nested = album.join("deep.mp3");
+    std::fs::write(&nested, b"fixture").expect("создать файл фикстуры");
+    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
+
+    pool.submit_list(root.clone());
+
+    match wait_event(&pool, Duration::from_secs(10)) {
+        LibraryEvent::List(Ok(entries)) => {
+            let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
+            assert!(paths.contains(&song), "файл верхнего уровня пропущен");
+            assert!(paths.contains(&album), "подкаталог пропущен");
+            assert!(
+                !paths.contains(&nested),
+                "вложенный файл попал в листинг: {paths:?}"
+            );
+            let album_entry = entries
+                .iter()
+                .find(|entry| entry.path == album)
+                .expect("подкаталог в листинге");
+            assert!(album_entry.is_dir, "каталог не отмечен");
+        }
+        other => panic!("ожидался результат листинга: {other:?}"),
+    }
+}
+
+/// Каталога нет: листинг — ошибка ввода-вывода, а не пустой список.
+#[test]
+fn list_of_missing_directory_is_an_io_error() {
+    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
+
+    pool.submit_list(PathBuf::from("каталога-нет"));
+
+    match wait_event(&pool, Duration::from_secs(10)) {
+        LibraryEvent::List(Err(PoolError::Io(_))) => {}
+        other => panic!("ожидалась ошибка листинга: {other:?}"),
     }
 }
 
