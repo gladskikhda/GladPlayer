@@ -165,6 +165,9 @@ gladplayer-app -- --odd-name.mp3                 # после «--» всё сч
 | macOS | `~/Library/Application Support/Slate/` |
 | Linux | `$XDG_CONFIG_HOME/slate/` (обычно `~/.config/slate/`) |
 
+Имя каталога — «Slate», рабочее название до переименования продукта в
+GladPlayer; менять его пока нельзя.
+
 | Файл | Что внутри |
 |---|---|
 | `config.toml` | Настройки: тема, язык, плотность строк, геометрия окон. Файл можно править руками. |
