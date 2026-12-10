@@ -7,7 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gladplayer_library::import::{self, ScanRules};
+use gladplayer_library::import::{self, CancelToken, ScanRules};
 use gladplayer_library::playlist::Playlist;
 
 /// Каталог фикстуры: имя уникально на каждый тест.
@@ -256,4 +256,113 @@ fn scan_path_reads_a_single_file() {
     let scan = import::scan_path(&song).expect("обход файла");
 
     assert_eq!(scan.paths, vec![song]);
+}
+
+/// Листинг каталога — один уровень: вложенные файлы в список не попадают.
+///
+/// Диалог выбора файлов показывает содержимое выбранного каталога, а обход
+/// папки целиком — отдельная операция (`docs/05-playlist.md` §2).
+#[test]
+fn list_dir_reads_only_the_top_level() {
+    let root = fixture("list");
+    let song = file(&root, "song.mp3");
+    let cover = file(&root, "cover.jpg");
+    let album = dir(&root, "album");
+    let nested = file(&album, "deep.flac");
+
+    let listed = import::list_dir(&root).expect("листинг каталога");
+
+    let paths: Vec<PathBuf> = listed.iter().map(|entry| entry.path.clone()).collect();
+    assert!(
+        paths.contains(&song) && paths.contains(&cover),
+        "файлы верхнего уровня пропущены: {paths:?}"
+    );
+    assert!(
+        paths.contains(&album),
+        "подкаталог верхнего уровня пропущен: {paths:?}"
+    );
+    assert!(
+        !paths.contains(&nested),
+        "вложенный файл попал в листинг: {paths:?}"
+    );
+    assert_eq!(listed.len(), 3, "листинг вернул лишние записи");
+}
+
+/// Каталоги отмечены, файлы — нет: по признаку диалог решает, что открывать.
+#[test]
+fn list_dir_marks_directories() {
+    let root = fixture("list-kinds");
+    file(&root, "song.mp3");
+    dir(&root, "album");
+
+    let listed = import::list_dir(&root).expect("листинг каталога");
+
+    let album = listed
+        .iter()
+        .find(|entry| entry.name == "album")
+        .expect("подкаталог в листинге");
+    let song = listed
+        .iter()
+        .find(|entry| entry.name == "song.mp3")
+        .expect("файл в листинге");
+    assert!(album.is_dir, "каталог не отмечен");
+    assert!(!song.is_dir, "файл отмечен как каталог");
+}
+
+/// Порядок листинга предсказуемый: сначала каталоги, потом файлы.
+#[test]
+fn list_dir_sorts_directories_first() {
+    let root = fixture("list-order");
+    file(&root, "b.mp3");
+    file(&root, "a.mp3");
+    dir(&root, "z");
+    dir(&root, "y");
+
+    let listed = import::list_dir(&root).expect("листинг каталога");
+
+    let names: Vec<&str> = listed.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["y", "z", "a.mp3", "b.mp3"]);
+}
+
+/// Каталога нет: листинг — ошибка, а не пустой список.
+#[test]
+fn list_dir_reports_a_missing_directory() {
+    let error = import::list_dir(Path::new("каталога-нет")).expect_err("листинг должен упасть");
+
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
+/// Отменённый обход не читает дерево: пользователь отменяет импорт, и обход
+/// останавливается на ходу (`docs/02-ui-spec.md` §4.2).
+///
+/// Проверка кусается: без проверки флага обход дошёл бы до конца и нашёл бы
+/// все файлы.
+#[test]
+fn a_canceled_scan_stops_immediately() {
+    let root = fixture("cancel");
+    let nested = dir(&root, "nested");
+    file(&root, "top.mp3");
+    file(&nested, "deep.mp3");
+
+    let cancel = CancelToken::new();
+    cancel.cancel();
+
+    let scan =
+        import::scan_dir_with_cancel(&root, ScanRules::default(), &cancel).expect("обход каталога");
+
+    assert!(
+        scan.paths.is_empty(),
+        "отменённый обход нашёл файлы: {:?}",
+        scan.paths
+    );
+}
+
+/// Токен отмены живой: до отмены обход идёт, после — нет.
+#[test]
+fn the_cancel_token_starts_uncancelled() {
+    let cancel = CancelToken::new();
+
+    assert!(!cancel.is_cancelled(), "свежий токен не отменён");
+    cancel.cancel();
+    assert!(cancel.is_cancelled(), "после отмены токен отменён");
 }

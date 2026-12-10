@@ -116,3 +116,17 @@ pub fn hide(state: &SharedState, kind: WindowKind) {
     }
     state.dirty = true;
 }
+
+/// Показать окно, если оно скрыто.
+///
+/// Нужно там, где действие требует видимого окна: диалог выбора файлов живёт
+/// в окне плейлиста, и без показа окна он открылся бы в невидимом вьюпорте.
+pub fn show(state: &SharedState, kind: WindowKind) {
+    let mut state = lock(state);
+    match kind {
+        WindowKind::Equalizer => state.show_eq = true,
+        WindowKind::Playlist => state.show_playlist = true,
+        WindowKind::Player => {}
+    }
+    state.dirty = true;
+}

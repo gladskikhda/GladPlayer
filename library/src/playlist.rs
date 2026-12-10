@@ -250,6 +250,51 @@ impl Playlist {
         true
     }
 
+    /// Вставить пачку треков на позицию в `items`; вернуть их идентификаторы.
+    ///
+    /// Позиция за пределами списка — в конец. Треки вставляются в порядке
+    /// пачки, а в порядке воспроизведения встают после прежних: вставленный
+    /// трек играет позже того, что было в списке.
+    ///
+    /// Нужен для вставки файлов в точку дропа: файлы, брошенные между
+    /// строками, встают именно туда, а не в конец
+    /// (`docs/05-playlist.md` §2).
+    pub fn insert_paths_at(&mut self, position: usize, paths: &[PathBuf]) -> Vec<TrackId> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let position = position.min(self.items.len());
+        let count = paths.len();
+        let mut ids = Vec::with_capacity(count);
+        let mut tracks = Vec::with_capacity(count);
+        for path in paths {
+            let id = self.take_id();
+            ids.push(id);
+            tracks.push(Track::new(id, path));
+        }
+        let old_len = self.items.len();
+        self.items.splice(position..position, tracks);
+        // Старые индексы сдвинулись: всё, что стояло на позиции `position` и
+        // дальше, сдвинулось на число вставленных треков.
+        let shift = count as u32;
+        let mapping: Vec<Option<u32>> = (0..old_len)
+            .map(|index| {
+                Some(if index >= position {
+                    index as u32 + shift
+                } else {
+                    index as u32
+                })
+            })
+            .collect();
+        self.remap_order(&mapping);
+        // Новые треки — в конец порядка воспроизведения.
+        for offset in 0..count {
+            self.order.push((position + offset) as u32);
+        }
+        self.recompute_visible();
+        ids
+    }
+
     /// Убрать треки из списка; вернуть удалённые треки.
     ///
     /// Файлы на диске не трогаются: удалённые треки приложение использует
