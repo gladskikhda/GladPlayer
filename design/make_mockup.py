@@ -270,16 +270,16 @@ def draw_player(cv, c, x, y, w, h):
     cv.text((x + 12, y + 126), "1:42", font("mono", 12), c["text_secondary"], "lm")
     cv.text((x + w - 12, y + 126), "4:07", font("mono", 12), c["text_muted"], "rm")
 
-    # transport: единый блок из шести кнопок по центру окна (шаг 32 px),
-    # громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
+    # transport: единый блок из шести кнопок, круг play/pause — на оси окна
+    # (x 210), громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
     my = y + 148
-    i_shuffle(cv, x + 130, my, 6, c["text_muted"])
-    i_repeat(cv, x + 162, my, 6, c["accent"])
-    i_prev(cv, x + 194, my, 8, c["text_secondary"])
-    cv.circle(x + 226, my, 14, fill=c["accent"])
-    i_play(cv, x + 226, my, 8, c["on_accent"])
-    i_stop(cv, x + 258, my, 8, c["text_secondary"])
-    i_next(cv, x + 290, my, 8, c["text_secondary"])
+    i_shuffle(cv, x + 114, my, 6, c["text_muted"])
+    i_repeat(cv, x + 146, my, 6, c["accent"])
+    i_prev(cv, x + 178, my, 8, c["text_secondary"])
+    cv.circle(x + 210, my, 14, fill=c["accent"])
+    i_play(cv, x + 210, my, 8, c["on_accent"])
+    i_stop(cv, x + 242, my, 8, c["text_secondary"])
+    i_next(cv, x + 274, my, 8, c["text_secondary"])
     i_volume(cv, x + 320, my, 8, c["text_muted"])
     slider(cv, c, x + 336, x + w - 12, my, 0.68)
 
@@ -377,7 +377,12 @@ def draw_playlist(cv, c, x, y, w, h):
     # footer
     fy = y + h - 30
     cv.line([(x + 12, fy - 6), (x + w - 12, fy - 6)], c["divider"], 1)
-    for label, bx, bw in (("+ ФАЙЛ", x + 12, 62), ("− ФАЙЛ", x + 80, 62), ("ВСЕ", x + 148, 44)):
+    for label, bx, bw in (
+        ("+ ФАЙЛ", x + 12, 62),
+        ("− ФАЙЛ", x + 80, 62),
+        ("+ ПАПКА", x + 148, 68),
+        ("ВСЕ", x + 222, 44),
+    ):
         cv.rect((bx, fy, bx + bw, fy + 20), outline=c["border"], r=3)
         cv.text((bx + bw / 2, fy + 10), label, font("bold", 11), c["text_secondary"], "mm", tracking=0.6)
 
