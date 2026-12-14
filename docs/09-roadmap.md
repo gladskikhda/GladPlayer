@@ -228,6 +228,8 @@ AC: выбор файлов и выбор папки делает системн
 диалог (`ui/src/widgets/file_dialog.rs`) и его backend — листинг каталога в io-пуле —
 удалены; в подвале плейлиста добавлена кнопка «+ ПАПКА» (L-7), `Ctrl+O` и `Ctrl+Shift+O`
 работают как раньше; импорт папки — рекурсивный обход в io-пуле, UI-поток не ждёт диск.
+Кнопка «ВСЕ» выделяет все треки (то же, что `Ctrl+A`), а во время обхода на месте
+«+ ПАПКА» стоит «Отмена».
 Раскладка — по `docs/02-ui-spec.md` §4 (L-7) и §7, ввод — по `docs/05-playlist.md` §2.
 Зона кода: `app/src/native_dialog.rs`, `app/src/draw.rs`, `app/src/state.rs`,
 `app/src/library_client.rs`, `library/src/pool.rs`, `library/src/import.rs`,
