@@ -74,17 +74,21 @@ pub const DURATION_X: f32 = 408.0;
 /// Длительность: центр по вертикали.
 pub const DURATION_Y: f32 = 126.0;
 /// Shuffle: центр по горизонтали.
-pub const SHUFFLE_X: f32 = 130.0;
+///
+/// Транспорт — блок из шести кнопок с шагом 32 px. Круг play/pause стоит на
+/// оси окна (`x 210`), остальные кнопки блока смещены влево
+/// (`docs/02-ui-spec.md`, §2, P-8…P-15).
+pub const SHUFFLE_X: f32 = 114.0;
 /// Repeat: центр по горизонтали.
-pub const REPEAT_X: f32 = 162.0;
+pub const REPEAT_X: f32 = 146.0;
 /// Prev: центр по горизонтали.
-pub const PREV_X: f32 = 194.0;
-/// Play: центр по горизонтали.
-pub const PLAY_X: f32 = 226.0;
+pub const PREV_X: f32 = 178.0;
+/// Play: центр по горизонтали — на оси окна.
+pub const PLAY_X: f32 = 210.0;
 /// Stop: центр по горизонтали.
-pub const STOP_X: f32 = 258.0;
+pub const STOP_X: f32 = 242.0;
 /// Next: центр по горизонтали.
-pub const NEXT_X: f32 = 290.0;
+pub const NEXT_X: f32 = 274.0;
 /// Громкость: центр по горизонтали.
 pub const VOLUME_X: f32 = 320.0;
 /// Дорожка громкости: левая граница.
