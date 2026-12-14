@@ -25,12 +25,19 @@ use crate::draw::{self, draw_window};
 use crate::fonts;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
+use crate::native_dialog;
 use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
 use crate::state::{AppState, SharedState, lock};
 use crate::windows;
 
 /// Как часто сохраняется геометрия.
 const SAVE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Как часто проверяется ответ открытого окна ОС.
+///
+/// Ответ приходит из отдельного потока, а egui кадры сам не рисует: пока окно
+/// открыто, приложение просыпается не чаще этого интервала.
+const DIALOG_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Приложение: корневое окно проигрывателя и дочерние окна.
 #[derive(Debug)]
@@ -299,6 +306,34 @@ impl App for PlayerApp {
             // Теги приехали: egui перерисовывает окно по запросу, а не само,
             // поэтому без перерисовки новые названия не появятся.
             ctx.request_repaint();
+        }
+        // Ответ нативного окна ОС: файлы — в плейлист, каталог — в обход.
+        // Окно живёт в отдельном потоке, ответ приходит по каналу, а забирает
+        // его UI-поток без блокировки (INV-4).
+        let (dialog_applied, dialog_open) = {
+            let mut state = lock(&self.state);
+            let outcome = state.dialog.poll();
+            let open = state.dialog.is_open();
+            match outcome {
+                Some(outcome) => {
+                    let mut library = self
+                        .library
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    native_dialog::apply_outcome(outcome, &mut state, &mut library);
+                    (true, open)
+                }
+                None => (false, open),
+            }
+        };
+        if dialog_applied {
+            ctx.request_repaint();
+        }
+        if dialog_open {
+            // Ответ окна придёт из другого потока, а egui сам кадры не рисует:
+            // без перерисовки приложение заметило бы выбор только при
+            // следующем действии пользователя.
+            ctx.request_repaint_after(DIALOG_POLL_INTERVAL);
         }
         draw_window(
             ctx,

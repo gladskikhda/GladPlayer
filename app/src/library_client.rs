@@ -18,7 +18,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gladplayer_library::import::{DirEntry, Scan};
+use gladplayer_library::import::Scan;
 use gladplayer_library::m3u::ReadReport;
 use gladplayer_library::tags::{LoftyReader, TagBatch, TagReader};
 use gladplayer_library::{CancelToken, LibraryEvent, LibraryPool, PoolError, TrackId, TrackState};
@@ -57,10 +57,6 @@ pub struct LibraryClient {
     scans: VecDeque<ScanRequest>,
     /// Обход, который идёт сейчас.
     scan_current: Option<ScanRequest>,
-    /// Каталоги, содержимое которых ждёт очереди.
-    lists: VecDeque<PathBuf>,
-    /// Каталог, который читается сейчас.
-    list_current: Option<PathBuf>,
     /// Ожидающие файлы плейлиста M3U — по порядку запросов.
     m3u: VecDeque<PathBuf>,
     /// Треки, чьи теги запрошены, но ещё не пришли.
@@ -85,8 +81,6 @@ impl LibraryClient {
             pool: Some(Arc::new(pool)),
             scans: VecDeque::new(),
             scan_current: None,
-            lists: VecDeque::new(),
-            list_current: None,
             m3u: VecDeque::new(),
             requested: HashSet::new(),
         })
@@ -101,8 +95,6 @@ impl LibraryClient {
             pool: None,
             scans: VecDeque::new(),
             scan_current: None,
-            lists: VecDeque::new(),
-            list_current: None,
             m3u: VecDeque::new(),
             requested: HashSet::new(),
         }
@@ -164,18 +156,6 @@ impl LibraryClient {
         }
     }
 
-    /// Поставить каталог на листинг содержимого.
-    ///
-    /// Содержимое читается в пуле на один уровень, результат приходит
-    /// сообщением канала: вызов не ждёт диск (INV-4).
-    pub fn submit_list(&mut self, dir: PathBuf) {
-        if self.pool.is_none() {
-            return;
-        }
-        self.lists.push_back(dir);
-        self.start_next_list();
-    }
-
     /// Пустить следующий обход из очереди, если пул свободен.
     ///
     /// Обходы идут по одному: пул читает в два потока, и ответы приходят не
@@ -194,23 +174,6 @@ impl LibraryClient {
         };
         pool.submit_scan(request.paths.clone(), request.cancel.clone());
         self.scan_current = Some(request);
-    }
-
-    /// Пустить следующий листинг из очереди, если пул свободен.
-    ///
-    /// Листинги идут по одному — по той же причине, что и обходы.
-    fn start_next_list(&mut self) {
-        if self.list_current.is_some() {
-            return;
-        }
-        let Some(pool) = self.pool.clone() else {
-            return;
-        };
-        let Some(dir) = self.lists.pop_front() else {
-            return;
-        };
-        pool.submit_list(dir.clone());
-        self.list_current = Some(dir);
     }
 
     /// Поставить файл плейлиста M3U на чтение.
@@ -261,7 +224,6 @@ impl LibraryClient {
                 LibraryEvent::Tags(batch) => self.apply_tags(batch, state),
                 LibraryEvent::Scan(result) => self.apply_scan(result, state),
                 LibraryEvent::M3u(result) => self.apply_m3u(result, state),
-                LibraryEvent::List(result) => self.apply_list(result, state),
             }
         }
         applied
@@ -331,38 +293,6 @@ impl LibraryClient {
     fn finish_scan(&self, state: &mut AppState) {
         if self.scans.is_empty() && self.scan_current.is_none() {
             state.finish_scan();
-        }
-    }
-
-    /// Разобрать результат листинга содержимого каталога.
-    ///
-    /// Список приходит в диалог выбора файлов: он рисует готовые записи, а
-    /// UI-поток диск не читает (INV-4).
-    fn apply_list(&mut self, result: Result<Vec<DirEntry>, PoolError>, state: &mut AppState) {
-        let Some(dir) = self.list_current.take() else {
-            // Результат без запроса: сопоставлять не с чем.
-            return;
-        };
-        // Следующий листинг из очереди уходит в пул: листинги идут по одному.
-        self.start_next_list();
-        match result {
-            Ok(entries) => {
-                // Каталог мог смениться, пока шёл листинг: чужой список не
-                // показываем.
-                if state.file_dialog.dir == dir {
-                    state.set_file_dialog_entries(entries);
-                }
-            }
-            Err(error) => {
-                tracing::warn!("листинг каталога не удался: {error}");
-                if state.file_dialog.dir == dir {
-                    state.set_file_dialog_error(format!(
-                        "{}: {}",
-                        i18n::t("library.error.list"),
-                        dir.display()
-                    ));
-                }
-            }
         }
     }
 

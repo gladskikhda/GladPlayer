@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Modifiers, Pos2, Vec2};
 use gladplayer_audio::Transport;
-use gladplayer_library::import::DirEntry;
 use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
@@ -21,10 +20,10 @@ use gladplayer_store::Config;
 use gladplayer_store::session::{PlaylistSession, Session, SessionItem};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
-use gladplayer_ui::widgets::file_dialog::FileDialogMode;
 use gladplayer_ui::widgets::playlist::PlaylistNav;
 
 use crate::layout::WindowGeometry;
+use crate::native_dialog::NativeDialog;
 
 /// Общее состояние трёх окон.
 pub type SharedState = Arc<Mutex<AppState>>;
@@ -79,31 +78,6 @@ pub fn set_startup(startup: Startup) {
 fn take_startup() -> Option<Startup> {
     let mut guard = STARTUP.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.take()
-}
-
-/// Состояние диалога выбора файлов.
-///
-/// Живёт в состоянии приложения, а не в виджете (INV-5): виджет рисует
-/// переданные данные и сообщает о действиях. Содержимое каталога приходит
-/// из io-пула — UI-поток диск не читает (INV-4).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct FileDialogState {
-    /// Открыт ли диалог.
-    pub open: bool,
-    /// Режим диалога: файлы или каталог.
-    pub mode: FileDialogMode,
-    /// Текущий каталог.
-    pub dir: PathBuf,
-    /// Содержимое каталога на один уровень.
-    pub entries: Vec<DirEntry>,
-    /// Выбранные файлы: мультивыбор.
-    pub selected: Vec<PathBuf>,
-    /// Фильтр по расширениям.
-    pub filter: String,
-    /// Идёт ли листинг каталога: список ещё не пришёл.
-    pub loading: bool,
-    /// Ошибка чтения каталога.
-    pub error: Option<String>,
 }
 
 /// Состояние обхода каталога.
@@ -237,14 +211,14 @@ pub struct AppState {
     /// загрузке трека (`Event::Loaded`), и позиция оттуда — та, с которой
     /// просили грузить, а не ноль.
     pub pending_load_position: Option<Duration>,
-    /// Состояние диалога выбора файлов.
-    ///
-    /// Диалог — модальное окно приложения (ADR-0019, решение D5 спеки):
-    /// состояние открыт ли он, какой каталог показан и что выбрано — лежит
-    /// здесь, а не в виджете (INV-5).
-    pub file_dialog: FileDialogState,
     /// Состояние обхода каталога: идёт, отменён или не начат.
     pub scan: ScanState,
+    /// Нативное окно ОС: открыто ли и что оно выбрало.
+    ///
+    /// Окно ОС — единственный источник выбора файлов и папок (ADR-0021):
+    /// ответ приходит из отдельного потока, а UI-поток его забирает без
+    /// блокировки (INV-4).
+    pub dialog: NativeDialog,
 }
 
 impl Default for AppState {
@@ -283,7 +257,7 @@ impl Default for AppState {
             session_save_failed: false,
             resume_position: None,
             pending_load_position: None,
-            file_dialog: FileDialogState::default(),
+            dialog: NativeDialog::new(),
             scan: ScanState::Idle,
         }
     }
@@ -733,62 +707,6 @@ impl AppState {
         self.playlist.insert_paths_at(position, paths)
     }
 
-    /// Открыть диалог выбора файлов.
-    ///
-    /// Каталог — тот, с которого диалог начинает: содержимое читает io-пул
-    /// (INV-4), а UI-поток только отправляет запрос.
-    pub fn open_file_dialog(&mut self, mode: FileDialogMode, dir: PathBuf) {
-        self.file_dialog = FileDialogState {
-            open: true,
-            mode,
-            dir,
-            loading: true,
-            ..FileDialogState::default()
-        };
-    }
-
-    /// Закрыть диалог выбора файлов.
-    pub fn close_file_dialog(&mut self) {
-        self.file_dialog.open = false;
-        self.file_dialog.entries.clear();
-        self.file_dialog.selected.clear();
-        self.file_dialog.error = None;
-    }
-
-    /// Перейти в другой каталог диалога.
-    ///
-    /// Список старого каталога сбрасывается, а новое содержимое ещё не
-    /// пришло: пока идёт листинг, список пуст.
-    pub fn set_file_dialog_dir(&mut self, dir: PathBuf) {
-        self.file_dialog.dir = dir;
-        self.file_dialog.entries.clear();
-        self.file_dialog.selected.clear();
-        self.file_dialog.error = None;
-        self.file_dialog.loading = true;
-    }
-
-    /// Содержимое каталога пришло из io-пула.
-    pub fn set_file_dialog_entries(&mut self, entries: Vec<DirEntry>) {
-        self.file_dialog.entries = entries;
-        self.file_dialog.loading = false;
-    }
-
-    /// Каталог прочитать не удалось: пользователь видит, что именно.
-    pub fn set_file_dialog_error(&mut self, error: String) {
-        self.file_dialog.error = Some(error);
-        self.file_dialog.loading = false;
-    }
-
-    /// Выбор в диалоге изменился.
-    pub fn set_file_dialog_selection(&mut self, selected: Vec<PathBuf>) {
-        self.file_dialog.selected = selected;
-    }
-
-    /// Фильтр по расширениям изменился.
-    pub fn set_file_dialog_filter(&mut self, text: String) {
-        self.file_dialog.filter = text;
-    }
-
     /// Начать обход каталога: кнопка подвала «ВСЕ» превращается в «Отмена».
     pub fn start_scan(&mut self) {
         self.scan = ScanState::Running;
@@ -1164,30 +1082,12 @@ mod tests {
         );
     }
 
-    /// Диалог выбора файлов: открыт ли он, какой каталог и что выбрано —
-    /// состояние приложения (INV-5).
+    /// Нативное окно ОС: открыто ли оно — состояние приложения (INV-5).
     #[test]
-    fn the_file_dialog_state_lives_in_the_state() {
-        let mut state = AppState::default();
-        let dir = PathBuf::from("/music");
+    fn the_native_dialog_state_lives_in_the_state() {
+        let state = AppState::default();
 
-        state.open_file_dialog(FileDialogMode::Files, dir.clone());
-        assert!(state.file_dialog.open, "диалог не открыт");
-        assert_eq!(state.file_dialog.dir, dir, "каталог не тот");
-        assert!(state.file_dialog.loading, "листинг не заказан");
-
-        state.set_file_dialog_selection(vec![PathBuf::from("/music/one.mp3")]);
-        assert_eq!(state.file_dialog.selected.len(), 1, "выбор не сохранён");
-
-        state.set_file_dialog_dir(PathBuf::from("/music/album"));
-        assert_eq!(
-            state.file_dialog.selected.len(),
-            0,
-            "выбор прошлого каталога не сброшен"
-        );
-
-        state.close_file_dialog();
-        assert!(!state.file_dialog.open, "диалог не закрыт");
+        assert!(!state.dialog.is_open(), "окно ОС не открыто");
     }
 
     /// Обход каталога: пока он идёт, кнопка «ВСЕ» показывает «Отмена», а

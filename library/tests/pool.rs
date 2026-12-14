@@ -468,52 +468,6 @@ fn scan_of_missing_directory_is_an_io_error() {
     }
 }
 
-/// Листинг каталога — один уровень: вложенные файлы в список не попадают.
-#[test]
-fn list_from_pool_reports_the_top_level_only() {
-    let root = fixture("list");
-    let song = root.join("song.mp3");
-    std::fs::write(&song, b"fixture").expect("создать файл фикстуры");
-    let album = root.join("album");
-    std::fs::create_dir_all(&album).expect("создать каталог фикстуры");
-    let nested = album.join("deep.mp3");
-    std::fs::write(&nested, b"fixture").expect("создать файл фикстуры");
-    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
-
-    pool.submit_list(root.clone());
-
-    match wait_event(&pool, Duration::from_secs(10)) {
-        LibraryEvent::List(Ok(entries)) => {
-            let paths: Vec<PathBuf> = entries.iter().map(|entry| entry.path.clone()).collect();
-            assert!(paths.contains(&song), "файл верхнего уровня пропущен");
-            assert!(paths.contains(&album), "подкаталог пропущен");
-            assert!(
-                !paths.contains(&nested),
-                "вложенный файл попал в листинг: {paths:?}"
-            );
-            let album_entry = entries
-                .iter()
-                .find(|entry| entry.path == album)
-                .expect("подкаталог в листинге");
-            assert!(album_entry.is_dir, "каталог не отмечен");
-        }
-        other => panic!("ожидался результат листинга: {other:?}"),
-    }
-}
-
-/// Каталога нет: листинг — ошибка ввода-вывода, а не пустой список.
-#[test]
-fn list_of_missing_directory_is_an_io_error() {
-    let pool = LibraryPool::new(Arc::new(FakeReader::new())).expect("пул собран");
-
-    pool.submit_list(PathBuf::from("каталога-нет"));
-
-    match wait_event(&pool, Duration::from_secs(10)) {
-        LibraryEvent::List(Err(PoolError::Io(_))) => {}
-        other => panic!("ожидалась ошибка листинга: {other:?}"),
-    }
-}
-
 #[test]
 fn m3u_from_pool_reports_entries() {
     let root = fixture("m3u");

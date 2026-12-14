@@ -71,12 +71,16 @@ pub const FOOTER_BOTTOM_OFFSET: f32 = 10.0;
 pub const BUTTON_ADD_X: f32 = 12.0;
 /// Кнопка «− ФАЙЛ»: x (L-7).
 pub const BUTTON_REMOVE_X: f32 = 80.0;
+/// Кнопка «+ ПАПКА»: x (L-7).
+pub const BUTTON_ADD_FOLDER_X: f32 = 148.0;
 /// Кнопка «ВСЕ»: x (L-7).
-pub const BUTTON_ALL_X: f32 = 148.0;
+pub const BUTTON_ALL_X: f32 = 222.0;
 /// Кнопка «+ ФАЙЛ»: ширина (L-7).
 pub const BUTTON_ADD_W: f32 = 62.0;
 /// Кнопка «− ФАЙЛ»: ширина (L-7).
 pub const BUTTON_REMOVE_W: f32 = 62.0;
+/// Кнопка «+ ПАПКА»: ширина (L-7).
+pub const BUTTON_ADD_FOLDER_W: f32 = 68.0;
 /// Кнопка «ВСЕ»: ширина (L-7).
 pub const BUTTON_ALL_W: f32 = 44.0;
 /// Таймкод подвала: отступ от правого края окна (L-8).
@@ -100,6 +104,8 @@ pub enum PlaylistButton {
     Add,
     /// «− ФАЙЛ» и `Delete`: убрать выделенное из списка.
     Remove,
+    /// «+ ПАПКА»: выбрать каталог и обойти его целиком.
+    AddFolder,
     /// «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2: во время сканирования
     /// на этом месте — «Отмена»).
     ///
@@ -647,6 +653,12 @@ fn draw_footer(
             BUTTON_REMOVE_W,
             "window.playlist.remove",
             PlaylistButton::Remove,
+        ),
+        (
+            BUTTON_ADD_FOLDER_X,
+            BUTTON_ADD_FOLDER_W,
+            "window.playlist.addFolder",
+            PlaylistButton::AddFolder,
         ),
         (BUTTON_ALL_X, BUTTON_ALL_W, all_key, PlaylistButton::All),
     ] {
