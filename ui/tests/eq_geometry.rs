@@ -64,12 +64,8 @@ fn bands_fill_the_window_field() {
     assert_eq!(last + slider::BAND_KNOB_W / 2.0, 404.0, "правый край полос");
     assert!(last + slider::BAND_KNOB_W / 2.0 <= eq::WIDTH - 12.0);
     // Слева пустоты нет: шкала дБ у левого поля, preamp рядом с ней.
-    let (scale, preamp, first, divider) = (
-        eq::SCALE_X,
-        eq::PREAMP_X,
-        eq::BAND_FIRST_X,
-        eq::DIVIDER_X,
-    );
+    let (scale, preamp, first, divider) =
+        (eq::SCALE_X, eq::PREAMP_X, eq::BAND_FIRST_X, eq::DIVIDER_X);
     assert_eq!(scale, 12.0, "шкала дБ у левого поля");
     assert!(scale < preamp, "preamp правее шкалы");
     // Preamp стоит вплотную к полосам: между ним и первой полосой — разделитель.
