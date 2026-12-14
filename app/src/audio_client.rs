@@ -338,6 +338,33 @@ fn clamp_to_duration(position: Duration, duration: Option<Duration>) -> Duration
     }
 }
 
+/// Включить или выключить звук.
+///
+/// Громкость при этом сохраняется: выключенному звуку уходит ноль, включённому
+/// — прежняя громкость (`docs/02-ui-spec.md`, §2, P-15).
+pub fn toggle_mute(client: &mut AudioClient, state: &mut AppState) {
+    state.muted = !state.muted;
+    apply_volume(client, state);
+}
+
+/// Изменить громкость на шаг.
+///
+/// Изменение громкости снимает mute: пользователь услышал, что ползунок
+/// поехал, — значит, звук нужен (`docs/02-ui-spec.md`, §2, P-15).
+pub fn set_volume(client: &mut AudioClient, state: &mut AppState, delta: f32) {
+    state.volume = (state.volume + delta).clamp(0.0, 1.0);
+    state.muted = false;
+    apply_volume(client, state);
+}
+
+/// Отправить движку громкость с учётом mute.
+fn apply_volume(client: &mut AudioClient, state: &AppState) {
+    let volume = if state.muted { 0.0 } else { state.volume };
+    if let Err(error) = client.send(Command::SetVolume(volume)) {
+        tracing::warn!("команда громкости не доставлена: {error}");
+    }
+}
+
 /// Отправить `Prefetch` для следующего трека: он ляжет в pre-roll-кольцо и
 /// даст переход без паузы.
 fn prefetch_next(client: &mut AudioClient, state: &AppState) {

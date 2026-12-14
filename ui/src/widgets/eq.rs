@@ -37,21 +37,21 @@ pub const RESET_Y: f32 = 41.0;
 /// Селектор пресета: верхняя граница (на линии тумблеров, E-3).
 pub const PRESET_TOP: f32 = RESET_Y - PRESET_HEIGHT / 2.0;
 /// Шкала дБ: x.
-pub const SCALE_X: f32 = 14.0;
+pub const SCALE_X: f32 = 12.0;
 /// Дорожка полос: верх.
 pub const GRID_TOP: f32 = 70.0;
 /// Дорожка полос: низ.
 pub const GRID_BOTTOM: f32 = 142.0;
 /// Preamp: центр по горизонтали.
-pub const PREAMP_X: f32 = 64.0;
+pub const PREAMP_X: f32 = 46.0;
 /// Первая полоса: центр по горизонтали.
-pub const BAND_FIRST_X: f32 = 120.0;
+pub const BAND_FIRST_X: f32 = 74.0;
 /// Шаг между полосами.
-pub const BAND_STEP: f32 = 31.8;
+pub const BAND_STEP: f32 = 36.0;
 /// Число полос.
 pub const BAND_COUNT: usize = 10;
 /// Разделитель preamp: x.
-pub const DIVIDER_X: f32 = 96.0;
+pub const DIVIDER_X: f32 = 60.0;
 /// Подписи частот: центр по вертикали.
 pub const FREQUENCY_Y: f32 = 152.0;
 /// Подпись PRE: центр по вертикали.

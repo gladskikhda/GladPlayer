@@ -35,6 +35,8 @@ pub enum Icon {
     Repeat,
     /// Динамик с волной.
     Volume,
+    /// Динамик перечёркнут: звук выключен.
+    VolumeMuted,
     /// Лупа.
     Search,
 }
@@ -169,6 +171,30 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
             // Дуга — по эталону `design/make_mockup.py` (`cv.arc`).
             let wave = volume_arc(center, s);
             polyline(painter, color, &wave);
+        }
+        Icon::VolumeMuted => {
+            // Тот же динамик, но без волны и с перечёркиванием: звук
+            // выключен (`docs/02-ui-spec.md`, §2, P-15).
+            polygon(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.85 * s, -0.28 * s),
+                    center + Vec2::new(-0.45 * s, -0.28 * s),
+                    center + Vec2::new(0.10 * s, -0.75 * s),
+                    center + Vec2::new(0.10 * s, 0.75 * s),
+                    center + Vec2::new(-0.45 * s, 0.28 * s),
+                    center + Vec2::new(-0.85 * s, 0.28 * s),
+                ],
+            );
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.70 * s, 0.70 * s),
+                    center + Vec2::new(0.55 * s, -0.70 * s),
+                ],
+            );
         }
         Icon::Search => {
             painter.circle_stroke(

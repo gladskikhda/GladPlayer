@@ -78,6 +78,7 @@ fn player_view(playing: bool) -> PlayerView<'static> {
         playing,
         loading: false,
         volume: 0.68,
+        muted: false,
         spectrum,
     }
 }
@@ -93,6 +94,7 @@ fn player_view_empty() -> PlayerView<'static> {
         playing: false,
         loading: false,
         volume: 0.68,
+        muted: false,
         spectrum: [0.0_f32; 48],
     }
 }

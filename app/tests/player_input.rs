@@ -172,6 +172,38 @@ fn play_button() -> egui::Pos2 {
     egui::pos2(player::PLAY_X, player::TRANSPORT_Y)
 }
 
+/// Иконка громкости в окне проигрывателя (P-15).
+fn volume_icon() -> egui::Pos2 {
+    egui::pos2(player::VOLUME_X, player::TRANSPORT_Y)
+}
+
+/// Нажать клавишу в окне проигрывателя: нажатие и отпускание в двух кадрах.
+fn press_key(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    key: egui::Key,
+) {
+    let library = null_library();
+    for pressed in [true, false] {
+        let events = vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }];
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(player_screen()),
+                events,
+                ..Default::default()
+            },
+            |ctx| draw_window(ctx, windows::PLAYER, state, client, &library),
+        );
+    }
+}
+
 #[test]
 fn player_window_draws_from_state() {
     let ctx = context();
@@ -230,4 +262,49 @@ fn play_button_loads_the_current_track() {
     let guard = state.lock().expect("замок не отравлен");
     assert!(guard.track_switched, "трек не загружен");
     assert_eq!(guard.position, Duration::ZERO);
+}
+
+/// Клик по иконке динамика включает и выключает звук (P-15).
+///
+/// Громкость при этом сохраняется: снятие mute возвращает её
+/// (`docs/02-ui-spec.md`, §2, P-15).
+#[test]
+fn clicking_the_volume_icon_toggles_mute() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+
+    click_player(&ctx, &state, &client, volume_icon());
+
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert!(guard.muted, "звук не выключен");
+        assert_eq!(guard.volume, DEFAULT_VOLUME, "громкость сохранилась");
+    }
+
+    click_player(&ctx, &state, &client, volume_icon());
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(!guard.muted, "звук не включён обратно");
+    assert_eq!(guard.volume, DEFAULT_VOLUME, "громкость сохранилась");
+}
+
+/// Клавиша `M` делает то же, что клик по иконке динамика (§6).
+#[test]
+fn the_m_key_toggles_mute() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+
+    press_key(&ctx, &state, &client, egui::Key::M);
+
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert!(guard.muted, "звук не выключен");
+    }
+
+    press_key(&ctx, &state, &client, egui::Key::M);
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(!guard.muted, "звук не включён обратно");
 }

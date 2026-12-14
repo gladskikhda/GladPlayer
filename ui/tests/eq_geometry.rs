@@ -45,14 +45,39 @@ fn preset_and_reset_match_spec() {
 
 #[test]
 fn scale_and_bands_match_spec() {
-    assert_eq!(eq::SCALE_X, 14.0, "x шкалы дБ");
+    assert_eq!(eq::SCALE_X, 12.0, "x шкалы дБ");
     assert_eq!(eq::GRID_TOP, 70.0, "верх дорожки");
     assert_eq!(eq::GRID_BOTTOM, 142.0, "низ дорожки");
-    assert_eq!(eq::PREAMP_X, 64.0, "центр preamp");
-    assert_eq!(eq::BAND_FIRST_X, 120.0, "центр первой полосы");
-    assert_eq!(eq::BAND_STEP, 31.8, "шаг полос");
+    assert_eq!(eq::PREAMP_X, 46.0, "центр preamp");
+    assert_eq!(eq::BAND_FIRST_X, 74.0, "центр первой полосы");
+    assert_eq!(eq::BAND_STEP, 36.0, "шаг полос");
     assert_eq!(eq::BAND_COUNT, 10, "число полос");
-    assert_eq!(eq::DIVIDER_X, 96.0, "разделитель preamp");
+    assert_eq!(eq::DIVIDER_X, 60.0, "разделитель preamp");
+}
+
+/// Полосы занимают поле окна без пустоты слева, а последняя полоса не
+/// выходит за правое поле (`docs/02-ui-spec.md`, §3, E-5…E-9).
+#[test]
+fn bands_fill_the_window_field() {
+    let last = eq::BAND_FIRST_X + (eq::BAND_COUNT - 1) as f32 * eq::BAND_STEP;
+    // Ползунок полосы — 12 px: его правый край не выходит за поле окна.
+    assert_eq!(last + slider::BAND_KNOB_W / 2.0, 404.0, "правый край полос");
+    assert!(last + slider::BAND_KNOB_W / 2.0 <= eq::WIDTH - 12.0);
+    // Слева пустоты нет: шкала дБ у левого поля, preamp рядом с ней.
+    let (scale, preamp, first, divider) =
+        (eq::SCALE_X, eq::PREAMP_X, eq::BAND_FIRST_X, eq::DIVIDER_X);
+    assert_eq!(scale, 12.0, "шкала дБ у левого поля");
+    assert!(scale < preamp, "preamp правее шкалы");
+    // Preamp стоит вплотную к полосам: между ним и первой полосой — разделитель.
+    assert_eq!(
+        first - preamp,
+        28.0,
+        "расстояние от preamp до первой полосы"
+    );
+    assert!(
+        preamp < divider && divider < first,
+        "разделитель между preamp и полосами"
+    );
 }
 
 #[test]
