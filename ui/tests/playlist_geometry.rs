@@ -73,9 +73,11 @@ fn footer_matches_spec() {
     assert_eq!(playlist::FOOTER_BOTTOM_OFFSET, 10.0, "низ кнопок футера");
     assert_eq!(playlist::BUTTON_ADD_X, 12.0, "x «+ ФАЙЛ»");
     assert_eq!(playlist::BUTTON_REMOVE_X, 80.0, "x «− ФАЙЛ»");
-    assert_eq!(playlist::BUTTON_ALL_X, 148.0, "x «ВСЕ»");
+    assert_eq!(playlist::BUTTON_ADD_FOLDER_X, 148.0, "x «+ ПАПКА»");
+    assert_eq!(playlist::BUTTON_ALL_X, 222.0, "x «ВСЕ»");
     assert_eq!(playlist::BUTTON_ADD_W, 62.0, "ширина «+ ФАЙЛ»");
     assert_eq!(playlist::BUTTON_REMOVE_W, 62.0, "ширина «− ФАЙЛ»");
+    assert_eq!(playlist::BUTTON_ADD_FOLDER_W, 68.0, "ширина «+ ПАПКА»");
     assert_eq!(playlist::BUTTON_ALL_W, 44.0, "ширина «ВСЕ»");
     let time = playlist::TIME_RIGHT_OFFSET;
     assert_eq!(time, 40.0, "отступ таймкода от правого края окна");
@@ -385,7 +387,7 @@ fn first_row_is_at_spec_position() {
     assert_near(x, right, "правый край длительности строки");
 }
 
-/// C22: подвал — кнопки (`x 12/80/148`, `y 262…282`), таймкод (правый край
+/// C22: подвал — кнопки (`x 12/80/148/222`, `y 262…282`), таймкод (правый край
 /// `x 380`, центр `y 272`) и кнопка play (`x 400`, `y 272`, радиус 10).
 #[test]
 fn footer_is_at_spec_position() {
@@ -395,6 +397,7 @@ fn footer_is_at_spec_position() {
     let expected = [
         (playlist::BUTTON_ADD_X, playlist::BUTTON_ADD_W),
         (playlist::BUTTON_REMOVE_X, playlist::BUTTON_REMOVE_W),
+        (playlist::BUTTON_ADD_FOLDER_X, playlist::BUTTON_ADD_FOLDER_W),
         (playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W),
     ];
     assert_eq!(buttons.len(), expected.len(), "число кнопок подвала");

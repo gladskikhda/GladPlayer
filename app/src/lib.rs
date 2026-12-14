@@ -11,6 +11,7 @@ pub mod draw;
 pub mod fonts;
 pub mod layout;
 pub mod library_client;
+pub mod native_dialog;
 pub mod session;
 pub mod state;
 pub mod window;

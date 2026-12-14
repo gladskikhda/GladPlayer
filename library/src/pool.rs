@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use crossbeam_channel::{Receiver, Sender};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::import::{CancelToken, DirEntry, Scan, list_dir, scan_path_with};
+use crate::import::{CancelToken, Scan, scan_path_with};
 use crate::m3u::{ReadReport, read_report};
 use crate::playlist::TrackId;
 use crate::tags::{TagBatch, TagError, TagInfo, TagReader};
@@ -52,8 +52,6 @@ pub enum LibraryEvent {
     Scan(Result<Scan, PoolError>),
     /// Результат чтения M3U.
     M3u(Result<ReadReport, PoolError>),
-    /// Содержимое каталога на один уровень.
-    List(Result<Vec<DirEntry>, PoolError>),
 }
 
 /// Ошибка io-пула.
@@ -230,22 +228,6 @@ impl LibraryPool {
             };
             // Приёмника больше нет — доставлять некуда.
             let _ = sender.send(LibraryEvent::Scan(result));
-        });
-    }
-
-    /// Поставить каталог на листинг.
-    ///
-    /// Содержимое каталога читается на один уровень и в пуле: UI-поток только
-    /// отправляет запрос и рисует готовый список (INV-4, решение D4 спеки).
-    /// Каталог недоступен — результат с ошибкой [`PoolError::Io`].
-    pub fn submit_list(&self, dir: PathBuf) {
-        let sender = self.sender.clone();
-
-        self.pool.spawn(move || {
-            let result = list_dir(&dir)
-                .map_err(|error| PoolError::Io(format!("{}: {error}", dir.display())));
-            // Приёмника больше нет — доставлять некуда.
-            let _ = sender.send(LibraryEvent::List(result));
         });
     }
 

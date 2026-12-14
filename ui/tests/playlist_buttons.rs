@@ -1,10 +1,10 @@
-//! Кнопки подвала плейлиста (L-7): «+ ФАЙЛ», «− ФАЙЛ», «ВСЕ».
+//! Кнопки подвала плейлиста (L-7): «+ ФАЙЛ», «− ФАЙЛ», «+ ПАПКА», «ВСЕ».
 //!
 //! Виджет сообщает о нажатии, политику решает крейт `app` (INV-5): тест
 //! проверяет, что кнопки кликабельны и что нажата именно та кнопка.
 //!
-//! Координаты кнопок — из модуля плейлиста (L-7): `x 12/80/148`, ширины
-//! `62/62/44`, `y = h-30 … h-10`. Харнесс рисует ровно в окно, поэтому
+//! Координаты кнопок — из модуля плейлиста (L-7): `x 12/80/148/222`, ширины
+//! `62/62/68/44`, `y = h-30 … h-10`. Харнесс рисует ровно в окно, поэтому
 //! координаты указателя — координаты окна.
 
 use std::cell::RefCell;
@@ -138,23 +138,42 @@ fn the_remove_button_is_clickable() {
     );
 }
 
-/// «ВСЕ»: клик запускает обход всего. Это не `Ctrl+A` — разные действия.
+/// «+ ПАПКА»: клик выбирает каталог — виджет сообщает о нажатии.
+#[test]
+fn the_add_folder_button_is_clickable() {
+    assert_eq!(
+        action_on_click(
+            playlist::BUTTON_ADD_FOLDER_X,
+            playlist::BUTTON_ADD_FOLDER_W,
+            false
+        ),
+        PlaylistAction::Button(PlaylistButton::AddFolder),
+        "«+ ПАПКА» — выбрать каталог"
+    );
+}
+
+/// «ВСЕ»: клик выделяет все треки. Это не `Ctrl+A` по кнопке — то же
+/// действие, но другим способом.
 #[test]
 fn the_all_button_is_clickable() {
     assert_eq!(
         action_on_click(playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W, false),
         PlaylistAction::Button(PlaylistButton::All),
-        "«ВСЕ» — обойти всё"
+        "«ВСЕ» — выделить всё"
     );
 }
 
-/// Во время сканирования на месте «ВСЕ» стоит «Отмена» — но действие у
+/// Во время сканирования на месте «+ ПАПКА» стоит «Отмена» — но действие у
 /// кнопки то же: приложение смотрит на состояние обхода.
 #[test]
-fn the_all_button_cancels_the_scan() {
+fn the_add_folder_button_cancels_the_scan() {
     assert_eq!(
-        action_on_click(playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W, true),
-        PlaylistAction::Button(PlaylistButton::All),
+        action_on_click(
+            playlist::BUTTON_ADD_FOLDER_X,
+            playlist::BUTTON_ADD_FOLDER_W,
+            true
+        ),
+        PlaylistAction::Button(PlaylistButton::AddFolder),
         "во время сканирования кнопка отменяет обход"
     );
 }

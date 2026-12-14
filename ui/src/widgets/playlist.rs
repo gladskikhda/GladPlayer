@@ -71,12 +71,16 @@ pub const FOOTER_BOTTOM_OFFSET: f32 = 10.0;
 pub const BUTTON_ADD_X: f32 = 12.0;
 /// Кнопка «− ФАЙЛ»: x (L-7).
 pub const BUTTON_REMOVE_X: f32 = 80.0;
+/// Кнопка «+ ПАПКА»: x (L-7).
+pub const BUTTON_ADD_FOLDER_X: f32 = 148.0;
 /// Кнопка «ВСЕ»: x (L-7).
-pub const BUTTON_ALL_X: f32 = 148.0;
+pub const BUTTON_ALL_X: f32 = 222.0;
 /// Кнопка «+ ФАЙЛ»: ширина (L-7).
 pub const BUTTON_ADD_W: f32 = 62.0;
 /// Кнопка «− ФАЙЛ»: ширина (L-7).
 pub const BUTTON_REMOVE_W: f32 = 62.0;
+/// Кнопка «+ ПАПКА»: ширина (L-7).
+pub const BUTTON_ADD_FOLDER_W: f32 = 68.0;
 /// Кнопка «ВСЕ»: ширина (L-7).
 pub const BUTTON_ALL_W: f32 = 44.0;
 /// Таймкод подвала: отступ от правого края окна (L-8).
@@ -100,11 +104,10 @@ pub enum PlaylistButton {
     Add,
     /// «− ФАЙЛ» и `Delete`: убрать выделенное из списка.
     Remove,
-    /// «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2: во время сканирования
-    /// на этом месте — «Отмена»).
-    ///
-    /// Действие одно: приложение смотрит на состояние обхода — начать
-    /// обход или отменить его.
+    /// «+ ПАПКА»: выбрать каталог и обойти его целиком.
+    AddFolder,
+    /// «ВСЕ»: выделить все треки списка — то же, что `Ctrl+A`
+    /// (`docs/02-ui-spec.md` §4.1).
     All,
     /// `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
     SelectAll,
@@ -220,7 +223,7 @@ pub struct PlaylistView<'a> {
     pub scroll: PlaylistScroll,
     /// Цели навигации с клавиатуры.
     pub nav: PlaylistNav,
-    /// Идёт ли обход каталога: на месте кнопки «ВСЕ» стоит «Отмена»
+    /// Идёт ли обход каталога: на месте кнопки «+ ПАПКА» стоит «Отмена»
     /// (`docs/02-ui-spec.md` §4.2).
     pub scanning: bool,
 }
@@ -604,10 +607,11 @@ fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
 
 /// Подвал: разделитель, кнопки, таймкод, кнопка play (L-6…L-9).
 ///
-/// Кнопки кликабельны: «+ ФАЙЛ» открывает диалог выбора файлов, «− ФАЙЛ»
-/// убирает выделенное, «ВСЕ» обходит всё (а во время сканирования на этом
-/// месте — «Отмена», `docs/02-ui-spec.md` §4.2). Виджет сообщает о нажатии,
-/// политику решает крейт `app` (INV-5).
+/// Кнопки кликабельны: «+ ФАЙЛ» открывает нативное окно ОС выбора файлов,
+/// «− ФАЙЛ» убирает выделенное, «+ ПАПКА» — окно выбора каталога (а во время
+/// сканирования на этом месте — «Отмена», `docs/02-ui-spec.md` §4.2), «ВСЕ»
+/// выделяет все треки. Виджет сообщает о нажатии, политику решает крейт `app`
+/// (INV-5).
 fn draw_footer(
     ui: &egui::Ui,
     palette: &Palette,
@@ -626,13 +630,13 @@ fn draw_footer(
 
     let top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
     let bottom = origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
-    // Во время сканирования на месте «ВСЕ» стоит «Отмена» (§4.2). Действие у
-    // кнопки одно: приложение решает по состоянию обхода — начать или
+    // Во время сканирования на месте «+ ПАПКА» стоит «Отмена» (§4.2). Действие
+    // у кнопки одно: приложение решает по состоянию обхода — начать или
     // отменить.
-    let all_key = if view.scanning {
+    let folder_key = if view.scanning {
         "window.playlist.cancel"
     } else {
-        "window.playlist.all"
+        "window.playlist.addFolder"
     };
     let mut pressed = None;
     for (x, w, key, button) in [
@@ -648,7 +652,18 @@ fn draw_footer(
             "window.playlist.remove",
             PlaylistButton::Remove,
         ),
-        (BUTTON_ALL_X, BUTTON_ALL_W, all_key, PlaylistButton::All),
+        (
+            BUTTON_ADD_FOLDER_X,
+            BUTTON_ADD_FOLDER_W,
+            folder_key,
+            PlaylistButton::AddFolder,
+        ),
+        (
+            BUTTON_ALL_X,
+            BUTTON_ALL_W,
+            "window.playlist.all",
+            PlaylistButton::All,
+        ),
     ] {
         let rect = Rect::from_min_max(
             Pos2::new(origin.x + x, top),

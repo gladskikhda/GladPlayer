@@ -48,6 +48,7 @@ window.playlist.column.title = "TITLE"
 window.playlist.column.duration = "DUR."
 window.playlist.add = "+ FILE"
 window.playlist.remove = "− FILE"
+window.playlist.addFolder = "+ FOLDER"
 window.playlist.all = "ALL"
 
 window.playlist.missing = "no file"
@@ -58,16 +59,10 @@ window.playlist.no_results = "Nothing found"
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Cancel"
 
-# File picker — a modal window of the app (docs/02-ui-spec.md, §7).
-dialog.file.title = "Select files"
-dialog.folder.title = "Select folder"
-dialog.open = "Open"
-dialog.cancel = "Cancel"
-dialog.directories = "Folders"
-dialog.files = "Files"
-dialog.filter.hint = "mp3 flac"
-dialog.loading = "Reading the folder…"
-dialog.empty = "Nothing found"
+# Native OS dialog: titles and the extension filter (ADR-0021).
+dialog.file.title = "Choose files"
+dialog.folder.title = "Choose folder"
+dialog.filter.audio = "Audio files"
 
 player.underruns = "dropouts"
 player.error.label = "Error"
@@ -79,7 +74,6 @@ player.error.resample = "Resampling failed"
 player.error.output = "Output device failed"
 
 library.error.scan = "Could not read the folder"
-library.error.list = "Could not read the folder contents"
 library.error.m3u = "Could not read the playlist file"
 library.error.truncated = "List truncated: more files than can be added at once"
 

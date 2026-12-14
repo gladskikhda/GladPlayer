@@ -175,7 +175,7 @@ fn playlist_view(empty: bool) -> PlaylistView<'static> {
             first_row: 0,
         },
         nav: PlaylistNav::default(),
-        // Обход каталога не идёт: на месте кнопки «ВСЕ» стоит «Отмена»
+        // Обход каталога не идёт: на месте кнопки «+ ПАПКА» стоит «Отмена»
         // (`docs/02-ui-spec.md`, §4.2), но в снимке обхода нет.
         scanning: false,
     }

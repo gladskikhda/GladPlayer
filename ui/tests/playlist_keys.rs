@@ -171,8 +171,8 @@ fn keys_of_another_window_do_not_reach_the_playlist() {
 
 /// `Ctrl+A` — выделить всё.
 ///
-/// Кнопка подвала «ВСЕ» — другое действие (обход всего, `docs/02-ui-spec.md`
-/// §4.2), поэтому у `Ctrl+A` свой вариант команды.
+/// Кнопка подвала «ВСЕ» делает то же (выделяет всё, `docs/02-ui-spec.md`
+/// §4.1), но своим вариантом команды.
 #[test]
 fn ctrl_a_selects_everything() {
     let modifiers = egui::Modifiers {
