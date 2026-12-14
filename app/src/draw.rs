@@ -334,7 +334,7 @@ fn apply_playlist_action(
             // (`docs/05-playlist.md` §2).
             let mut client = library.lock().unwrap_or_else(|poison| poison.into_inner());
             if client.submit_scan(paths, index) {
-                // Идёт обход: на месте кнопки «ВСЕ» — «Отмена» (§4.2).
+                // Идёт обход: на месте кнопки «+ ПАПКА» — «Отмена» (§4.2).
                 state.start_scan();
             }
             changed = true;

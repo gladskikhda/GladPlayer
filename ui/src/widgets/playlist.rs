@@ -223,7 +223,7 @@ pub struct PlaylistView<'a> {
     pub scroll: PlaylistScroll,
     /// Цели навигации с клавиатуры.
     pub nav: PlaylistNav,
-    /// Идёт ли обход каталога: на месте кнопки «ВСЕ» стоит «Отмена»
+    /// Идёт ли обход каталога: на месте кнопки «+ ПАПКА» стоит «Отмена»
     /// (`docs/02-ui-spec.md` §4.2).
     pub scanning: bool,
 }

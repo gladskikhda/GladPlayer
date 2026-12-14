@@ -181,7 +181,7 @@ pub fn apply_outcome(outcome: DialogOutcome, state: &mut AppState, library: &mut
         // Выбранный каталог: рекурсивный обход.
         DialogKind::Folder => {
             if library.submit_scan(paths, None) {
-                // Идёт обход: на месте кнопки «ВСЕ» — «Отмена» (§4.2).
+                // Идёт обход: на месте кнопки «+ ПАПКА» — «Отмена» (§4.2).
                 state.start_scan();
             }
         }
