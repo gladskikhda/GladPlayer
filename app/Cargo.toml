@@ -13,6 +13,7 @@ gladplayer-ui = { workspace = true }
 gladplayer-audio = { workspace = true }
 gladplayer-library = { workspace = true }
 gladplayer-store = { workspace = true }
+rfd = { workspace = true }
 winit = "0.30.13"
 egui = "0.32.3"
 eframe = { version = "0.32.3", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11", "wgpu"] }
