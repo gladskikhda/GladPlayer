@@ -60,12 +60,12 @@ fn seek_and_times_match_spec() {
 
 #[test]
 fn transport_matches_spec() {
-    assert_eq!(player::SHUFFLE_X, 130.0, "центр shuffle");
-    assert_eq!(player::REPEAT_X, 162.0, "центр repeat");
-    assert_eq!(player::PREV_X, 194.0, "центр prev");
-    assert_eq!(player::PLAY_X, 226.0, "центр play");
-    assert_eq!(player::STOP_X, 258.0, "центр stop");
-    assert_eq!(player::NEXT_X, 290.0, "центр next");
+    assert_eq!(player::SHUFFLE_X, 114.0, "центр shuffle");
+    assert_eq!(player::REPEAT_X, 146.0, "центр repeat");
+    assert_eq!(player::PREV_X, 178.0, "центр prev");
+    assert_eq!(player::PLAY_X, 210.0, "центр play");
+    assert_eq!(player::STOP_X, 242.0, "центр stop");
+    assert_eq!(player::NEXT_X, 274.0, "центр next");
     assert_eq!(player::VOLUME_X, 320.0, "центр громкости");
     assert_eq!(player::VOLUME_TRACK_LEFT, 336.0, "левая граница громкости");
     assert_eq!(
@@ -77,17 +77,17 @@ fn transport_matches_spec() {
     assert_eq!(player::PLAY_RADIUS, 14.0, "радиус кнопки play");
 }
 
-/// Транспорт — единый блок из шести кнопок по центру окна.
+/// Транспорт: круг play/pause — на оси окна, блок кнопок — влево.
 ///
-/// Середина блока — середина окна: слева и справа от кнопок одинаковое поле,
-/// а громкость прижата вправо (`docs/02-ui-spec.md`, §2, P-8…P-15).
+/// Блок из шести кнопок с шагом 32 px. Самая заметная кнопка — круг
+/// play/pause — стоит на оси окна (`x 210`), поэтому пять остальных смещены
+/// влево: блок занимает `x 114 … 274`, его середина — `x 194`. Громкость
+/// прижата вправо (`docs/02-ui-spec.md`, §2, P-8…P-15).
 #[test]
-fn transport_block_is_centred() {
-    let left = player::SHUFFLE_X;
-    let right = player::NEXT_X;
-    let center = (left + right) / 2.0;
-    assert_eq!(center, 210.0, "середина блока транспорта");
-    assert_eq!(player::WIDTH / 2.0, 210.0, "середина окна");
+fn the_play_button_sits_on_the_window_axis() {
+    let axis = player::WIDTH / 2.0;
+    assert_eq!(axis, 210.0, "ось окна");
+    assert_eq!(player::PLAY_X, axis, "круг play на оси окна");
     // Шаг между кнопками блока — одинаковый.
     let centers = [
         player::SHUFFLE_X,
@@ -100,9 +100,13 @@ fn transport_block_is_centred() {
     for pair in centers.windows(2) {
         assert_eq!(pair[1] - pair[0], 32.0, "шаг между кнопками транспорта");
     }
+    // Блок смещён влево: его середина — на 16 px левее оси окна.
+    let block_center = (player::SHUFFLE_X + player::NEXT_X) / 2.0;
+    assert_eq!(block_center, 194.0, "середина блока транспорта");
+    assert!(block_center < axis, "блок смещён влево от оси окна");
     // Громкость — за блоком, у правого края окна.
     let volume = player::VOLUME_X;
-    assert!(volume > right, "громкость за блоком");
+    assert!(volume > player::NEXT_X, "громкость за блоком");
     assert_eq!(player::VOLUME_TRACK_RIGHT, player::WIDTH - 12.0);
 }
 
