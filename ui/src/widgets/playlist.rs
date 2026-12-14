@@ -106,11 +106,8 @@ pub enum PlaylistButton {
     Remove,
     /// «+ ПАПКА»: выбрать каталог и обойти его целиком.
     AddFolder,
-    /// «ВСЕ»: обойти всё (`docs/02-ui-spec.md`, §4.2: во время сканирования
-    /// на этом месте — «Отмена»).
-    ///
-    /// Действие одно: приложение смотрит на состояние обхода — начать
-    /// обход или отменить его.
+    /// «ВСЕ»: выделить все треки списка — то же, что `Ctrl+A`
+    /// (`docs/02-ui-spec.md` §4.1).
     All,
     /// `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
     SelectAll,
@@ -610,10 +607,11 @@ fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
 
 /// Подвал: разделитель, кнопки, таймкод, кнопка play (L-6…L-9).
 ///
-/// Кнопки кликабельны: «+ ФАЙЛ» открывает диалог выбора файлов, «− ФАЙЛ»
-/// убирает выделенное, «ВСЕ» обходит всё (а во время сканирования на этом
-/// месте — «Отмена», `docs/02-ui-spec.md` §4.2). Виджет сообщает о нажатии,
-/// политику решает крейт `app` (INV-5).
+/// Кнопки кликабельны: «+ ФАЙЛ» открывает нативное окно ОС выбора файлов,
+/// «− ФАЙЛ» убирает выделенное, «+ ПАПКА» — окно выбора каталога (а во время
+/// сканирования на этом месте — «Отмена», `docs/02-ui-spec.md` §4.2), «ВСЕ»
+/// выделяет все треки. Виджет сообщает о нажатии, политику решает крейт `app`
+/// (INV-5).
 fn draw_footer(
     ui: &egui::Ui,
     palette: &Palette,
@@ -632,13 +630,13 @@ fn draw_footer(
 
     let top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
     let bottom = origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
-    // Во время сканирования на месте «ВСЕ» стоит «Отмена» (§4.2). Действие у
-    // кнопки одно: приложение решает по состоянию обхода — начать или
+    // Во время сканирования на месте «+ ПАПКА» стоит «Отмена» (§4.2). Действие
+    // у кнопки одно: приложение решает по состоянию обхода — начать или
     // отменить.
-    let all_key = if view.scanning {
+    let folder_key = if view.scanning {
         "window.playlist.cancel"
     } else {
-        "window.playlist.all"
+        "window.playlist.addFolder"
     };
     let mut pressed = None;
     for (x, w, key, button) in [
@@ -657,10 +655,15 @@ fn draw_footer(
         (
             BUTTON_ADD_FOLDER_X,
             BUTTON_ADD_FOLDER_W,
-            "window.playlist.addFolder",
+            folder_key,
             PlaylistButton::AddFolder,
         ),
-        (BUTTON_ALL_X, BUTTON_ALL_W, all_key, PlaylistButton::All),
+        (
+            BUTTON_ALL_X,
+            BUTTON_ALL_W,
+            "window.playlist.all",
+            PlaylistButton::All,
+        ),
     ] {
         let rect = Rect::from_min_max(
             Pos2::new(origin.x + x, top),

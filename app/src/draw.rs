@@ -371,18 +371,9 @@ fn apply_playlist_button(
             true
         }
         // «+ ПАПКА» — нативное окно ОС выбора каталога: выбранная папка
-        // обходится целиком в io-пуле.
+        // обходится целиком в io-пуле. Пока обход идёт, на этом месте стоит
+        // «Отмена» — и она отменяет обход (`docs/02-ui-spec.md` §4.2).
         PlaylistButton::AddFolder => {
-            state.dialog.open(DialogKind::Folder);
-            true
-        }
-        // «ВСЕ»: обойти каталог целиком (`docs/02-ui-spec.md` §4.2). Пока обход
-        // идёт, на этом месте стоит «Отмена» — и она отменяет обход.
-        //
-        // Корня библиотеки у приложения нет, поэтому каталог выбирает
-        // пользователь: обход домашнего каталога целиком приложение не
-        // начинает никогда.
-        PlaylistButton::All => {
             if state.scan.is_running() {
                 // Отмена: обход в пуле останавливается на ходу, а результат
                 // клиент отбросит.
@@ -396,6 +387,12 @@ fn apply_playlist_button(
                 state.dialog.open(DialogKind::Folder);
                 true
             }
+        }
+        // «ВСЕ» — выделить все треки: то же, что `Ctrl+A`
+        // (`docs/02-ui-spec.md` §4.1).
+        PlaylistButton::All => {
+            state.select_all();
+            true
         }
         // `Ctrl+A`: выделить всё (`docs/02-ui-spec.md` §4.1).
         PlaylistButton::SelectAll => {
@@ -1176,34 +1173,6 @@ mod tests {
         )
     }
 
-    /// «ВСЕ» открывает нативное окно ОС выбора каталога: обход всего
-    /// запускает то, что пользователь выбрал сам (`docs/02-ui-spec.md` §4.2).
-    #[test]
-    fn the_all_button_opens_the_folder_dialog() {
-        let mut state = AppState::default();
-        let (client, library) = clients();
-
-        let changed = apply_playlist_button(&mut state, PlaylistButton::All, &client, &library);
-
-        assert!(changed, "состояние изменилось");
-        assert!(state.dialog.is_open(), "окно ОС не открыто");
-    }
-
-    /// «ВСЕ» во время сканирования — это «Отмена»: обход останавливается, а
-    /// окно ОС не открывается (`docs/02-ui-spec.md` §4.2).
-    #[test]
-    fn the_all_button_cancels_a_running_scan() {
-        let mut state = AppState::default();
-        state.start_scan();
-        let (client, library) = clients();
-
-        let changed = apply_playlist_button(&mut state, PlaylistButton::All, &client, &library);
-
-        assert!(changed, "состояние изменилось");
-        assert!(!state.scan.is_running(), "обход не остановлен");
-        assert!(!state.dialog.is_open(), "окно ОС не должно открываться");
-    }
-
     /// «+ ПАПКА» открывает нативное окно ОС выбора каталога.
     #[test]
     fn the_add_folder_button_opens_the_folder_dialog() {
@@ -1215,6 +1184,39 @@ mod tests {
 
         assert!(changed, "состояние изменилось");
         assert!(state.dialog.is_open(), "окно ОС не открыто");
+    }
+
+    /// «+ ПАПКА» во время сканирования — это «Отмена»: обход останавливается,
+    /// а окно ОС не открывается (`docs/02-ui-spec.md` §4.2).
+    #[test]
+    fn the_add_folder_button_cancels_a_running_scan() {
+        let mut state = AppState::default();
+        state.start_scan();
+        let (client, library) = clients();
+
+        let changed =
+            apply_playlist_button(&mut state, PlaylistButton::AddFolder, &client, &library);
+
+        assert!(changed, "состояние изменилось");
+        assert!(!state.scan.is_running(), "обход не остановлен");
+        assert!(!state.dialog.is_open(), "окно ОС не должно открываться");
+    }
+
+    /// «ВСЕ» выделяет все треки: то же, что `Ctrl+A`.
+    #[test]
+    fn the_all_button_selects_every_track() {
+        let mut state = state_with_two_tracks();
+        let (client, library) = clients();
+
+        let changed = apply_playlist_button(&mut state, PlaylistButton::All, &client, &library);
+
+        assert!(changed, "состояние изменилось");
+        assert_eq!(
+            state.playlist.selected_ids().len(),
+            2,
+            "выделены не все треки: {:?}",
+            state.playlist.selected_ids()
+        );
     }
 
     /// Сканирование кончилось: счётчик снова показывает состав плейлиста.

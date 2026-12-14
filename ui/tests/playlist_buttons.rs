@@ -152,23 +152,28 @@ fn the_add_folder_button_is_clickable() {
     );
 }
 
-/// «ВСЕ»: клик запускает обход всего. Это не `Ctrl+A` — разные действия.
+/// «ВСЕ»: клик выделяет все треки. Это не `Ctrl+A` по кнопке — то же
+/// действие, но другим способом.
 #[test]
 fn the_all_button_is_clickable() {
     assert_eq!(
         action_on_click(playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W, false),
         PlaylistAction::Button(PlaylistButton::All),
-        "«ВСЕ» — обойти всё"
+        "«ВСЕ» — выделить всё"
     );
 }
 
-/// Во время сканирования на месте «ВСЕ» стоит «Отмена» — но действие у
+/// Во время сканирования на месте «+ ПАПКА» стоит «Отмена» — но действие у
 /// кнопки то же: приложение смотрит на состояние обхода.
 #[test]
-fn the_all_button_cancels_the_scan() {
+fn the_add_folder_button_cancels_the_scan() {
     assert_eq!(
-        action_on_click(playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W, true),
-        PlaylistAction::Button(PlaylistButton::All),
+        action_on_click(
+            playlist::BUTTON_ADD_FOLDER_X,
+            playlist::BUTTON_ADD_FOLDER_W,
+            true
+        ),
+        PlaylistAction::Button(PlaylistButton::AddFolder),
         "во время сканирования кнопка отменяет обход"
     );
 }
