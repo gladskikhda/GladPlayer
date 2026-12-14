@@ -60,15 +60,14 @@ fn seek_and_times_match_spec() {
 
 #[test]
 fn transport_matches_spec() {
-    assert_eq!(player::SHUFFLE_X, 18.0, "центр shuffle");
-    assert_eq!(player::REPEAT_X, 42.0, "центр repeat");
-    assert_eq!(player::PREV_X, 144.0, "центр prev");
-    assert_eq!(player::PLAY_X, 178.0, "центр play");
-    assert_eq!(player::PAUSE_X, 212.0, "центр pause");
-    assert_eq!(player::STOP_X, 244.0, "центр stop");
-    assert_eq!(player::NEXT_X, 276.0, "центр next");
-    assert_eq!(player::VOLUME_X, 306.0, "центр громкости");
-    assert_eq!(player::VOLUME_TRACK_LEFT, 320.0, "левая граница громкости");
+    assert_eq!(player::SHUFFLE_X, 130.0, "центр shuffle");
+    assert_eq!(player::REPEAT_X, 162.0, "центр repeat");
+    assert_eq!(player::PREV_X, 194.0, "центр prev");
+    assert_eq!(player::PLAY_X, 226.0, "центр play");
+    assert_eq!(player::STOP_X, 258.0, "центр stop");
+    assert_eq!(player::NEXT_X, 290.0, "центр next");
+    assert_eq!(player::VOLUME_X, 320.0, "центр громкости");
+    assert_eq!(player::VOLUME_TRACK_LEFT, 336.0, "левая граница громкости");
     assert_eq!(
         player::VOLUME_TRACK_RIGHT,
         408.0,
@@ -76,6 +75,35 @@ fn transport_matches_spec() {
     );
     assert_eq!(player::TRANSPORT_Y, 148.0, "линия транспорта");
     assert_eq!(player::PLAY_RADIUS, 14.0, "радиус кнопки play");
+}
+
+/// Транспорт — единый блок из шести кнопок по центру окна.
+///
+/// Середина блока — середина окна: слева и справа от кнопок одинаковое поле,
+/// а громкость прижата вправо (`docs/02-ui-spec.md`, §2, P-8…P-15).
+#[test]
+fn transport_block_is_centred() {
+    let left = player::SHUFFLE_X;
+    let right = player::NEXT_X;
+    let center = (left + right) / 2.0;
+    assert_eq!(center, 210.0, "середина блока транспорта");
+    assert_eq!(player::WIDTH / 2.0, 210.0, "середина окна");
+    // Шаг между кнопками блока — одинаковый.
+    let centers = [
+        player::SHUFFLE_X,
+        player::REPEAT_X,
+        player::PREV_X,
+        player::PLAY_X,
+        player::STOP_X,
+        player::NEXT_X,
+    ];
+    for pair in centers.windows(2) {
+        assert_eq!(pair[1] - pair[0], 32.0, "шаг между кнопками транспорта");
+    }
+    // Громкость — за блоком, у правого края окна.
+    let volume = player::VOLUME_X;
+    assert!(volume > right, "громкость за блоком");
+    assert_eq!(player::VOLUME_TRACK_RIGHT, player::WIDTH - 12.0);
 }
 
 /// Данные окна проигрывателя для отрисовки.
@@ -89,6 +117,7 @@ fn view() -> player::PlayerView<'static> {
         playing: true,
         loading: false,
         volume: 0.5,
+        muted: false,
         spectrum: [0.5; player::SPECTRUM_BARS],
     }
 }

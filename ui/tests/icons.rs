@@ -148,6 +148,37 @@ fn glyph_matches_mockup() {
     }
 }
 
+/// Глиф «динамик перечёркнут» отличается от обычного динамика и помещается
+/// в квадрат глифа (`docs/02-ui-spec.md`, §2, P-15).
+///
+/// Эталона в макете нет: макет показывает плеер со включённым звуком, поэтому
+/// у глифа mute своя проверка — он отличается от обычного динамика.
+#[test]
+fn muted_volume_differs_from_volume() {
+    let size = theme::icon::MEDIUM;
+    let (plain_bounds, plain_shapes) = measure(Icon::Volume, size);
+    let (muted_bounds, muted_shapes) = measure(Icon::VolumeMuted, size);
+
+    assert!(muted_shapes > 0, "глиф mute не нарисовал ни одной фигуры");
+    assert!(
+        muted_shapes < plain_shapes,
+        "у mute должно быть меньше фигур: у обычного динамика есть дуга"
+    );
+    assert_ne!(
+        muted_bounds, plain_bounds,
+        "габариты mute совпали с обычным динамиком"
+    );
+
+    let half = size / 2.0 + STROKE_SLACK;
+    assert!(
+        muted_bounds.min.x >= CENTER.x - half
+            && muted_bounds.max.x <= CENTER.x + half
+            && muted_bounds.min.y >= CENTER.y - half
+            && muted_bounds.max.y <= CENTER.y + half,
+        "габариты {muted_bounds:?} вышли за квадрат {half}×{half}"
+    );
+}
+
 /// Дуга громкости — девять точек эллипса с центром `(cx + 0.125s)`.
 ///
 /// Проверяются сами точки: bbox и число фигур у прежней формулы дуги такие же.

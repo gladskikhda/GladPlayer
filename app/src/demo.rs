@@ -26,7 +26,7 @@ const BANDS: [f32; BAND_COUNT] = [
 /// Данные окна проигрывателя.
 ///
 /// Трек играет: по спецификации P-11 круг play/pause показывает паузу,
-/// а отдельная кнопка паузы (P-12) скрыта.
+/// отдельной кнопки паузы нет (P-12 удалена).
 pub fn player() -> PlayerView<'static> {
     PlayerView {
         title: "Sultans of Swing",
@@ -37,6 +37,7 @@ pub fn player() -> PlayerView<'static> {
         playing: true,
         loading: false,
         volume: 0.68,
+        muted: false,
         spectrum: spectrum(),
     }
 }

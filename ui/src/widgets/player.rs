@@ -74,23 +74,21 @@ pub const DURATION_X: f32 = 408.0;
 /// Длительность: центр по вертикали.
 pub const DURATION_Y: f32 = 126.0;
 /// Shuffle: центр по горизонтали.
-pub const SHUFFLE_X: f32 = 18.0;
+pub const SHUFFLE_X: f32 = 130.0;
 /// Repeat: центр по горизонтали.
-pub const REPEAT_X: f32 = 42.0;
+pub const REPEAT_X: f32 = 162.0;
 /// Prev: центр по горизонтали.
-pub const PREV_X: f32 = 144.0;
+pub const PREV_X: f32 = 194.0;
 /// Play: центр по горизонтали.
-pub const PLAY_X: f32 = 178.0;
-/// Pause: центр по горизонтали.
-pub const PAUSE_X: f32 = 212.0;
+pub const PLAY_X: f32 = 226.0;
 /// Stop: центр по горизонтали.
-pub const STOP_X: f32 = 244.0;
+pub const STOP_X: f32 = 258.0;
 /// Next: центр по горизонтали.
-pub const NEXT_X: f32 = 276.0;
+pub const NEXT_X: f32 = 290.0;
 /// Громкость: центр по горизонтали.
-pub const VOLUME_X: f32 = 306.0;
+pub const VOLUME_X: f32 = 320.0;
 /// Дорожка громкости: левая граница.
-pub const VOLUME_TRACK_LEFT: f32 = 320.0;
+pub const VOLUME_TRACK_LEFT: f32 = 336.0;
 /// Дорожка громкости: правая граница.
 pub const VOLUME_TRACK_RIGHT: f32 = 408.0;
 /// Линия транспорта: центр по вертикали.
@@ -117,6 +115,11 @@ pub struct PlayerView<'a> {
     pub loading: bool,
     /// Громкость: 0.0..=1.0.
     pub volume: f32,
+    /// Выключен ли звук.
+    ///
+    /// Громкость при этом сохраняется: снятие mute возвращает её
+    /// (`docs/02-ui-spec.md`, §2, P-15).
+    pub muted: bool,
     /// Спектр: `SPECTRUM_BARS` значений, 0.0..=1.0.
     pub spectrum: [f32; SPECTRUM_BARS],
 }
@@ -322,18 +325,8 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
         theme::to_color32(palette.on_accent),
     );
 
-    // Отдельная кнопка паузы (P-12, `PAUSE_X = 212`) по спецификации P-12
-    // скрыта, пока играет: тогда же P-11 показывает pause. Рисовать её всегда
-    // нельзя — в состоянии «играет» получаются две паузы.
-    if !view.playing {
-        icons::draw(
-            ui,
-            Icon::Pause,
-            Pos2::new(origin.x + PAUSE_X, y),
-            medium,
-            theme::to_color32(palette.text_secondary),
-        );
-    }
+    // Отдельной кнопки паузы нет (P-12 удалена): во время воспроизведения
+    // глиф P-11 сам показывает паузу, в паузе — play.
     icons::draw(
         ui,
         Icon::Stop,
@@ -350,7 +343,11 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
     );
     icons::draw(
         ui,
-        Icon::Volume,
+        if view.muted {
+            Icon::VolumeMuted
+        } else {
+            Icon::Volume
+        },
         Pos2::new(origin.x + VOLUME_X, y),
         medium,
         theme::to_color32(palette.text_muted),

@@ -59,7 +59,7 @@ pub fn draw_window(
         Theme::resolve(guard.theme, guard.system_dark)
     };
 
-    handle_shortcuts(ctx, state, library);
+    handle_shortcuts(ctx, state, client, library);
     handle_close_request(ctx, spec, state);
 
     egui::CentralPanel::default()
@@ -585,6 +585,7 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
             playing: state.transport == Transport::Playing,
             loading: state.transport == Transport::Loading,
             volume: state.volume,
+            muted: state.muted,
             // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
             spectrum: [0.0; player::SPECTRUM_BARS],
         },
@@ -678,6 +679,22 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         stop_playback(state, client);
     }
 
+    // Иконка громкости (P-15): клик — включить или выключить звук.
+    let volume_icon = Rect::from_center_size(
+        origin + Vec2::new(player::VOLUME_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(theme::icon::MEDIUM),
+    );
+    if ui
+        .interact(
+            volume_icon,
+            ui.id().with("player.volume"),
+            egui::Sense::click(),
+        )
+        .clicked()
+    {
+        audio_client::toggle_mute(client, state);
+    }
+
     // Seek: клик и перетаскивание по дорожке P-5.
     let track = seek_rect(origin);
     let response = ui.interact(
@@ -715,8 +732,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
                 .unwrap_or(Pos2::ZERO),
         ) {
             let delta = if up { VOLUME_STEP } else { -VOLUME_STEP };
-            state.volume = (state.volume + delta).clamp(0.0, 1.0);
-            let _ = client.send(Command::SetVolume(state.volume));
+            audio_client::set_volume(client, state, delta);
         }
     }
 }
@@ -873,7 +889,7 @@ fn handle_close_request(ctx: &egui::Context, spec: WindowSpec, state: &SharedSta
     ctx.request_repaint_of(ViewportId::ROOT);
 }
 
-/// Горячие клавиши: `E` — эквалайзер, `L` — плейлист.
+/// Горячие клавиши: `E` — эквалайзер, `L` — плейлист, `M` — звук.
 ///
 /// egui доставляет клавиши только в сфокусированный вьюпорт, поэтому
 /// обработчик один и для всех трёх окон.
@@ -881,12 +897,18 @@ fn handle_close_request(ctx: &egui::Context, spec: WindowSpec, state: &SharedSta
 /// `Ctrl+O` и `Ctrl+Shift+O` — диалог выбора файлов и каталога: они
 /// глобальные (`docs/02-ui-spec.md` §6), а сам диалог живёт в окне плейлиста
 /// (`docs/05-playlist.md` §2). В виджете списка их нет: там нет политики.
-fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, library: &Arc<Mutex<LibraryClient>>) {
+fn handle_shortcuts(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    library: &Arc<Mutex<LibraryClient>>,
+) {
     if ctx.wants_keyboard_input() {
         return;
     }
     let mut changed = None;
     let mut open = None;
+    let mut mute = false;
     ctx.input(|input| {
         if input.key_pressed(egui::Key::E) {
             changed = Some(WindowKind::Equalizer);
@@ -896,11 +918,20 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, library: &Arc<Mute
             // `Ctrl+O` — файлы, `Ctrl+Shift+O` — каталог. Без `Ctrl` клавиша
             // «O» — обычный текст, и диалог не открывается.
             open = open_dialog_mode(input.modifiers);
+        } else if input.key_pressed(egui::Key::M) {
+            // `M` — звук: то же, что клик по иконке динамика (P-15).
+            mute = true;
         }
     });
     if let Some(kind) = changed {
         windows::toggle(state, kind);
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    if mute {
+        let mut guard = lock(state);
+        let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+        audio_client::toggle_mute(&mut client, &mut guard);
+        ctx.request_repaint();
     }
     if let Some(mode) = open {
         // Диалог живёт в окне плейлиста: если окно скрыто, его надо показать
