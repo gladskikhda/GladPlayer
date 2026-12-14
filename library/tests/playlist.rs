@@ -4,7 +4,7 @@
 //! Тест берёт идентификаторы у плейлиста.
 
 use gladplayer_library::playlist::{
-    PlaybackPolicy, Playlist, RepeatMode, Selection, TrackState, build_search,
+    PlaybackPolicy, Playlist, RepeatMode, Selection, TrackId, TrackState, build_search,
 };
 use std::path::{Path, PathBuf};
 
@@ -441,6 +441,78 @@ fn set_current_ignores_an_unknown_id() {
 
     assert_eq!(playlist.current_index(), Some(1));
     assert_eq!(playlist.current().map(|track| track.id), Some(second));
+}
+
+/// Идентификаторы треков списка — по порядку.
+fn ids(playlist: &Playlist) -> Vec<TrackId> {
+    playlist.items().iter().map(|track| track.id).collect()
+}
+
+/// Указатель «идентификатор → позиция» переживает удаление трека.
+///
+/// После удаления позиции оставшихся треков сдвинулись: поиск по
+/// идентификатору обязан вести в новое место (задача 22).
+#[test]
+fn the_index_follows_the_tracks_after_removal() {
+    let mut playlist = playlist(4);
+    let ids = ids(&playlist);
+
+    playlist.remove(&[ids[1]]);
+
+    assert_eq!(playlist.len(), 3);
+    assert_eq!(playlist.position_of(ids[0]), Some(0));
+    assert_eq!(playlist.position_of(ids[1]), None);
+    assert_eq!(playlist.position_of(ids[2]), Some(1));
+    assert_eq!(playlist.position_of(ids[3]), Some(2));
+    assert_eq!(
+        playlist.track(ids[3]).map(|track| track.title.as_str()),
+        Some("track3")
+    );
+}
+
+/// Указатель переживает вставку пачки в середину списка.
+#[test]
+fn the_index_follows_the_tracks_after_insertion() {
+    let mut playlist = playlist(2);
+    let ids = ids(&playlist);
+
+    let inserted = playlist.insert_paths_at(1, &[PathBuf::from("/music/new.mp3")]);
+
+    assert_eq!(playlist.len(), 3);
+    assert_eq!(playlist.position_of(ids[0]), Some(0));
+    assert_eq!(playlist.position_of(inserted[0]), Some(1));
+    assert_eq!(playlist.position_of(ids[1]), Some(2));
+}
+
+/// Указатель переживает перестановку строки.
+#[test]
+fn the_index_follows_the_tracks_after_a_move() {
+    let mut playlist = playlist(3);
+    let ids = ids(&playlist);
+
+    playlist.move_track(0, 2);
+
+    assert_eq!(playlist.position_of(ids[0]), Some(2));
+    assert_eq!(playlist.position_of(ids[1]), Some(0));
+    assert_eq!(playlist.position_of(ids[2]), Some(1));
+}
+
+/// Поиск трека по идентификатору находит нужный трек и даёт его изменить.
+#[test]
+fn a_track_is_found_by_its_id() {
+    let mut playlist = playlist(3);
+    let id = playlist.items()[2].id;
+
+    assert_eq!(
+        playlist.track(id).map(|track| track.title.as_str()),
+        Some("track2")
+    );
+    let track = playlist.track_mut(id).expect("трек найден");
+    track.title = "новое название".to_owned();
+    assert_eq!(
+        playlist.track(id).map(|track| track.title.as_str()),
+        Some("новое название")
+    );
 }
 
 #[test]

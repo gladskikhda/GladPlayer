@@ -367,3 +367,34 @@ fn the_selection_and_the_current_track_survive_the_sort() {
     assert!(playlist.is_selected(second));
     assert_eq!(playlist.current().map(|track| track.id), Some(second));
 }
+
+/// После сортировки указатель «идентификатор → позиция» пересобран.
+///
+/// Треки поменялись местами: поиск по идентификатору обязан вести в новое
+/// место, иначе пачка тегов легла бы не в те треки (задача 22).
+#[test]
+fn the_index_follows_the_tracks_after_the_sort() {
+    let mut playlist = playlist();
+    let ids: Vec<TrackId> = playlist.items().iter().map(|track| track.id).collect();
+
+    playlist.sort(SortKey::Title, SortDir::Asc);
+    // По названию по возрастанию: One, Three, Two.
+    assert_eq!(titles(&playlist), ["One", "Three", "Two"]);
+
+    // Указатель пересобран: каждый идентификатор ведёт в свой трек.
+    assert_eq!(playlist.position_of(ids[0]), Some(0));
+    assert_eq!(playlist.position_of(ids[2]), Some(1));
+    assert_eq!(playlist.position_of(ids[1]), Some(2));
+    assert_eq!(
+        playlist.track(ids[0]).map(|track| track.title.as_str()),
+        Some("One")
+    );
+    assert_eq!(
+        playlist.track(ids[2]).map(|track| track.title.as_str()),
+        Some("Three")
+    );
+    assert_eq!(
+        playlist.track(ids[1]).map(|track| track.title.as_str()),
+        Some("Two")
+    );
+}

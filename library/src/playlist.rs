@@ -3,7 +3,7 @@
 //! Формат данных — `docs/05-playlist.md` §1, решения вехи —
 //! `docs/superpowers/specs/2026-12-09-m2-playlist-design.md` §3.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -170,6 +170,16 @@ pub struct PlaybackPolicy {
 pub struct Playlist {
     /// Треки в истинном порядке.
     pub(crate) items: Vec<Track>,
+    /// Указатель: идентификатор трека → позиция в `items`.
+    ///
+    /// Поиск по идентификатору — O(1). Без указателя приложение перебирало бы
+    /// список на каждый трек в пачке тегов, и применение пачки становилось
+    /// квадратичным: 50 000 тегов — полторы секунды в UI-потоке
+    /// (`docs/08-quality.md`, §3, бюджет `tags_50k`).
+    ///
+    /// Указатель живёт внутри крейта: наружу модель отдаёт только поиск по
+    /// идентификатору.
+    pub(crate) index: HashMap<TrackId, usize>,
     /// Индексы `items` после фильтрации.
     pub(crate) visible: Vec<u32>,
     /// Активный поисковый запрос.
@@ -201,6 +211,7 @@ impl Playlist {
         let id = self.take_id();
         self.items.push(Track::new(id, path));
         self.order.push((self.items.len() - 1) as u32);
+        self.index.insert(id, self.items.len() - 1);
         self.recompute_visible();
         id
     }
@@ -213,6 +224,7 @@ impl Playlist {
             ids.push(id);
             self.items.push(Track::new(id, path.as_ref()));
             self.order.push((self.items.len() - 1) as u32);
+            self.index.insert(id, self.items.len() - 1);
         }
         self.recompute_visible();
         ids
@@ -231,6 +243,8 @@ impl Playlist {
         let position = position.min(self.items.len());
         let old_len = self.items.len();
         self.items.insert(position, track);
+        // Позиции треков за вставленным сдвинулись: указатель пересобирается.
+        self.reindex();
         // Старые индексы сдвинулись: всё, что стояло на позиции `position` и
         // дальше, сдвинулось на единицу.
         let mapping: Vec<Option<u32>> = (0..old_len)
@@ -274,6 +288,8 @@ impl Playlist {
         }
         let old_len = self.items.len();
         self.items.splice(position..position, tracks);
+        // Позиции треков за вставленными сдвинулись: указатель пересобирается.
+        self.reindex();
         // Старые индексы сдвинулись: всё, что стояло на позиции `position` и
         // дальше, сдвинулось на число вставленных треков.
         let shift = count as u32;
@@ -315,6 +331,8 @@ impl Playlist {
             }
         }
         self.items = kept;
+        // Позиции оставшихся треков сдвинулись: указатель пересобирается.
+        self.reindex();
         self.remap_order(&mapping);
         if let Some(current) = self.current {
             if removing.contains(&current) {
@@ -355,6 +373,9 @@ impl Playlist {
         let track = self.items.remove(from_item);
         let position = to_item.min(self.items.len());
         self.items.insert(position, track);
+        // Трек занял новую позицию, остальные сдвинулись: указатель
+        // пересобирается.
+        self.reindex();
         // Перенесённый трек занял новую позицию, треки между ним и старым
         // местом сдвинулись на единицу.
         let mapping: Vec<Option<u32>> = (0..old_len)
@@ -377,6 +398,7 @@ impl Playlist {
     /// Очистить список; вернуть очищенные треки.
     pub fn clear(&mut self) -> Vec<Track> {
         let removed = std::mem::take(&mut self.items);
+        self.index.clear();
         self.order.clear();
         self.selection = Selection::None;
         self.current = None;
@@ -475,18 +497,37 @@ impl Playlist {
     }
 
     /// Трек по идентификатору.
+    ///
+    /// Поиск — O(1): трек лежит по указателю, а не ищется перебором списка.
     pub fn track(&self, id: TrackId) -> Option<&Track> {
-        self.items.iter().find(|track| track.id == id)
+        let position = *self.index.get(&id)?;
+        self.items.get(position)
     }
 
     /// Трек по идентификатору — для изменения полей.
+    ///
+    /// Поиск — O(1): трек лежит по указателю, а не ищется перебором списка.
     pub fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
-        self.items.iter_mut().find(|track| track.id == id)
+        let position = *self.index.get(&id)?;
+        self.items.get_mut(position)
     }
 
     /// Позиция трека в `items`.
     pub fn position_of(&self, id: TrackId) -> Option<usize> {
-        self.items.iter().position(|track| track.id == id)
+        self.index.get(&id).copied()
+    }
+
+    /// Пересобрать указатель: идентификатор трека → позиция в `items`.
+    ///
+    /// Вызывается там, где позиции треков сдвинулись: вставка, удаление,
+    /// перестановка, сортировка. Сама операция линейна — но и сама вставка
+    /// линейна: список — это `Vec`.
+    pub(crate) fn reindex(&mut self) {
+        self.index.clear();
+        self.index.reserve(self.items.len());
+        for (position, track) in self.items.iter().enumerate() {
+            self.index.insert(track.id, position);
+        }
     }
 
     /// Играющий трек.

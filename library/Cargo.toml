@@ -20,7 +20,8 @@ thiserror = { workspace = true }
 workspace = true
 
 # Бенчмарки бюджетов (docs/08-quality.md, §3) — задача 17:
-# `library/benches/filter.rs` и `library/benches/import.rs`.
+# `library/benches/filter.rs` и `library/benches/import.rs`; задача 22:
+# `library/benches/tags.rs`.
 [dev-dependencies]
 criterion = { workspace = true }
 
@@ -33,4 +34,8 @@ harness = false
 
 [[bench]]
 name = "import"
+harness = false
+
+[[bench]]
+name = "tags"
 harness = false
