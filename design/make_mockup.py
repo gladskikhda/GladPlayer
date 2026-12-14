@@ -270,18 +270,18 @@ def draw_player(cv, c, x, y, w, h):
     cv.text((x + 12, y + 126), "1:42", font("mono", 12), c["text_secondary"], "lm")
     cv.text((x + w - 12, y + 126), "4:07", font("mono", 12), c["text_muted"], "rm")
 
-    # transport
+    # transport: единый блок из шести кнопок по центру окна (шаг 32 px),
+    # громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
     my = y + 148
-    i_shuffle(cv, x + 18, my, 6, c["text_muted"])
-    i_repeat(cv, x + 42, my, 6, c["accent"])
-    i_prev(cv, x + 144, my, 8, c["text_secondary"])
-    cv.circle(x + 178, my, 14, fill=c["accent"])
-    i_play(cv, x + 178, my, 8, c["on_accent"])
-    i_pause(cv, x + 212, my, 8, c["text_secondary"])
-    i_stop(cv, x + 244, my, 8, c["text_secondary"])
-    i_next(cv, x + 276, my, 8, c["text_secondary"])
-    i_volume(cv, x + 306, my, 8, c["text_muted"])
-    slider(cv, c, x + 320, x + w - 12, my, 0.68)
+    i_shuffle(cv, x + 130, my, 6, c["text_muted"])
+    i_repeat(cv, x + 162, my, 6, c["accent"])
+    i_prev(cv, x + 194, my, 8, c["text_secondary"])
+    cv.circle(x + 226, my, 14, fill=c["accent"])
+    i_play(cv, x + 226, my, 8, c["on_accent"])
+    i_stop(cv, x + 258, my, 8, c["text_secondary"])
+    i_next(cv, x + 290, my, 8, c["text_secondary"])
+    i_volume(cv, x + 320, my, 8, c["text_muted"])
+    slider(cv, c, x + 336, x + w - 12, my, 0.68)
 
 
 def draw_eq(cv, c, x, y, w, h):
@@ -301,16 +301,16 @@ def draw_eq(cv, c, x, y, w, h):
     half = (g_bot - g_top) / 2
     # dB ladder
     for lbl, dy in (("+20", g_top), ("0", g_mid), ("−20", g_bot)):
-        cv.text((x + 14, dy), lbl, font("mono", 11), c["text_muted"], "lm")
+        cv.text((x + 12, dy), lbl, font("mono", 11), c["text_muted"], "lm")
     # grid
     for v in (20, 10, 0, -10, -20):
         gy = g_mid - v / 20 * half
         for k in range(0, 10):
-            gx = x + 120 + k * 31.8
+            gx = x + 74 + k * 36
             cv.circle(gx, gy, 0.7, fill=blend(c["divider"], c["surface"], 0.35))
 
-    pre_x = x + 64
-    cv.line([(x + 96, g_top - 4), (x + 96, g_bot + 4)], c["divider"], 1)
+    pre_x = x + 46
+    cv.line([(x + 60, g_top - 4), (x + 60, g_bot + 4)], c["divider"], 1)
 
     def band(cx, val):
         ty = g_mid - (val / 20.0) * half
@@ -323,7 +323,7 @@ def draw_eq(cv, c, x, y, w, h):
     freqs = ["60", "170", "310", "600", "1K", "3K", "6K", "12K", "14K", "16K"]
     vals = [-1, 3, 5.5, 4, 1, -1.5, 1.5, 4.5, 6, 2.5]
     for i, (f, v) in enumerate(zip(freqs, vals)):
-        cx = x + 120 + i * 31.8
+        cx = x + 74 + i * 36
         band(cx, v)
         cv.text((cx, y + 152), f, font("mono", 11), c["text_muted"], "mm")
 
