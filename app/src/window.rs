@@ -69,9 +69,25 @@ pub fn pump_library(
     let applied = library.pump(state);
     if applied {
         ctx.request_repaint();
+        request_playlist_repaint(ctx, state);
     }
     request_wake_up(ctx, library);
     applied
+}
+
+/// Попросить перерисовку окна плейлиста.
+///
+/// Окно плейлиста — отдельное окно ОС, и egui рисует его по запросу
+/// перерисовки **своего** вьюпорта: запрос корневого вьюпорта дочернее окно
+/// не касается. Поэтому изменившийся список просит перерисовку и окна
+/// плейлиста — иначе окно показывало бы старую картинку до первого события
+/// мыши в нём (`docs/05-playlist.md` §2).
+pub fn request_playlist_repaint(ctx: &egui::Context, state: &AppState) {
+    if !state.show_playlist {
+        // Окна нет: перерисовывать нечего.
+        return;
+    }
+    ctx.request_repaint_after_for(Duration::ZERO, windows::PLAYLIST.viewport_id());
 }
 
 /// Приложение: корневое окно проигрывателя и дочерние окна.
@@ -360,6 +376,9 @@ impl App for PlayerApp {
         };
         if dialog_applied {
             ctx.request_repaint();
+            // Выбранные файлы попали в список сразу: окну плейлиста нужна
+            // перерисовка, иначе список будет полон, а окно — старое.
+            request_playlist_repaint(ctx, &lock(&self.state));
         }
         if dialog_open {
             // Ответ окна придёт из другого потока, а egui сам кадры не рисует:

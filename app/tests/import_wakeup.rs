@@ -308,3 +308,55 @@ fn a_dropped_folder_lands_in_the_list() {
         "треки из брошенной папки должны появиться в списке без ввода"
     );
 }
+
+/// Окно плейлиста — отдельное окно ОС: egui рисует его по запросу
+/// перерисовки **своего** вьюпорта, а запрос корневого вьюпорта дочернее окно
+/// не касается. Поэтому изменившийся список должен просить перерисовку окна
+/// плейлиста: иначе список полон, а окно показывает старую картинку — до
+/// первого события мыши в нём (`docs/05-playlist.md` §2).
+#[test]
+fn the_playlist_window_asks_for_a_repaint_when_the_list_changes() {
+    let ctx = context();
+    let seen = record_repaints(&ctx);
+    let fixture = Fixture::new("window-repaint");
+    let mut state = AppState::default();
+    let mut client = LibraryClient::with_reader(Arc::new(SlowReader {
+        delay: Duration::from_millis(1),
+    }))
+    .expect("пул собран");
+
+    client.submit_scan(vec![fixture.path.clone()], None);
+
+    // Кадры без ввода: насос забирает результат обхода.
+    let mut filled = false;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(5));
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            },
+            |ctx| {
+                pump_library(ctx, &mut state, &mut client);
+            },
+        );
+        if !state.playlist.is_empty() {
+            filled = true;
+            break;
+        }
+    }
+
+    assert!(
+        filled,
+        "треки из каталога должны появиться в списке без ввода"
+    );
+
+    let playlist = windows::PLAYLIST.viewport_id();
+    assert!(
+        seen.lock()
+            .expect("замок не отравлен")
+            .iter()
+            .any(|(viewport, _)| *viewport == playlist),
+        "изменившийся список должен просить перерисовку окна плейлиста"
+    );
+}
