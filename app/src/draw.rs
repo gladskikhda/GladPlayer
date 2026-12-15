@@ -335,6 +335,11 @@ fn apply_playlist_action(
             });
             changed = true;
         }
+        PlaylistAction::MenuClosed => {
+            // `Esc` закрывает меню импорта (`docs/02-ui-spec.md`, §7).
+            state.close_import_menu();
+            changed = true;
+        }
         PlaylistAction::RowMoved { from, to } => {
             state.move_row(from, to);
             changed = true;
@@ -1240,6 +1245,27 @@ mod tests {
         );
 
         assert_eq!(state.dialog.kind(), Some(DialogKind::Folder), "окно не то");
+        assert!(!state.import_menu, "меню не закрыто");
+    }
+
+    /// `Esc` закрывает меню импорта (`docs/02-ui-spec.md`, §7).
+    #[test]
+    fn the_escape_closes_the_import_menu() {
+        let mut state = AppState {
+            import_menu: true,
+            ..AppState::default()
+        };
+        let (client, library) = clients();
+
+        apply_playlist_action(
+            &egui::Context::default(),
+            &mut state,
+            PlaylistAction::MenuClosed,
+            &data(),
+            &client,
+            &library,
+        );
+
         assert!(!state.import_menu, "меню не закрыто");
     }
 

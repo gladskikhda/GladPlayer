@@ -197,6 +197,27 @@ fn the_closed_import_menu_ignores_clicks() {
     );
 }
 
+/// Открытое меню импорта закрывается по `Esc` (§7).
+#[test]
+fn the_import_menu_closes_on_escape() {
+    let (mut harness, action) = playlist_harness(false, true);
+
+    harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+
+    assert_eq!(
+        action.borrow().clone(),
+        PlaylistAction::MenuClosed,
+        "«Esc» закрывает меню импорта"
+    );
+}
+
 /// «− ФАЙЛ»: клик убирает выделенное из списка.
 #[test]
 fn the_remove_button_is_clickable() {

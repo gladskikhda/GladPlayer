@@ -177,6 +177,8 @@ pub enum PlaylistAction {
     Button(PlaylistButton),
     /// Выбран пункт меню импорта: файлы или каталог (§7).
     Import(ImportChoice),
+    /// Меню импорта закрыто по `Esc` (§7).
+    MenuClosed,
     /// Строку перетащили на новое место.
     RowMoved {
         /// Откуда перетащили (индекс в видимом списке).
@@ -289,8 +291,12 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         keyboard_action(ui, &view.nav)
     };
     let scroll = scroll_action(ui, view, origin, width, height);
+    // Открытое меню импорта закрывается по `Esc` (§7).
+    let menu_closed = view.import_menu && ui.input(|input| input.key_pressed(egui::Key::Escape));
 
-    if let Some(action) = dropped {
+    if menu_closed {
+        PlaylistAction::MenuClosed
+    } else if let Some(action) = dropped {
         action
     } else if search.action != PlaylistAction::None {
         search.action
