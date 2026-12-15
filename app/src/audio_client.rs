@@ -352,7 +352,15 @@ pub fn toggle_mute(client: &mut AudioClient, state: &mut AppState) {
 /// Изменение громкости снимает mute: пользователь услышал, что ползунок
 /// поехал, — значит, звук нужен (`docs/02-ui-spec.md`, §2, P-15).
 pub fn set_volume(client: &mut AudioClient, state: &mut AppState, delta: f32) {
-    state.volume = (state.volume + delta).clamp(0.0, 1.0);
+    set_volume_to(client, state, state.volume + delta);
+}
+
+/// Задать громкость по значению: 0.0…1.0.
+///
+/// Клик по дорожке громкости (P-15) — это изменение громкости, поэтому mute
+/// снимается, как и при колесе (`docs/02-ui-spec.md`, §2, P-15).
+pub fn set_volume_to(client: &mut AudioClient, state: &mut AppState, value: f32) {
+    state.volume = value.clamp(0.0, 1.0);
     state.muted = false;
     apply_volume(client, state);
 }
