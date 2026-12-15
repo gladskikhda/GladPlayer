@@ -88,6 +88,7 @@ fn action_on_wheel(pointer: egui::Pos2) -> PlaylistAction {
                     },
                     nav: PlaylistNav::default(),
                     scanning: false,
+                    import_menu: false,
                 };
                 *reported.borrow_mut() = playlist::draw(ui, &theme::DARK, &view);
             });

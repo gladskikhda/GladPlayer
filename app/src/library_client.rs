@@ -289,7 +289,7 @@ impl LibraryClient {
     /// Обход закончился: состояние снова пустое.
     ///
     /// Пока в очереди есть ещё обходы, состояние не трогают: кнопка
-    /// «+ ПАПКА» остаётся «Отмена».
+    /// «+ ФАЙЛ/ПАПКА» остаётся «Отмена».
     fn finish_scan(&self, state: &mut AppState) {
         if self.scans.is_empty() && self.scan_current.is_none() {
             state.finish_scan();

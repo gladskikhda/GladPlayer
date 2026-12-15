@@ -67,22 +67,26 @@ pub const FOOTER_DIVIDER_OFFSET: f32 = playlist_rows::FOOTER_RESERVE;
 pub const FOOTER_TOP_OFFSET: f32 = 30.0;
 /// Низ кнопок подвала: смещение от низа окна (L-7).
 pub const FOOTER_BOTTOM_OFFSET: f32 = 10.0;
-/// Кнопка «+ ФАЙЛ»: x (L-7).
+/// Кнопка «+ ФАЙЛ/ПАПКА»: x (L-7).
 pub const BUTTON_ADD_X: f32 = 12.0;
 /// Кнопка «− ФАЙЛ»: x (L-7).
-pub const BUTTON_REMOVE_X: f32 = 80.0;
-/// Кнопка «+ ПАПКА»: x (L-7).
-pub const BUTTON_ADD_FOLDER_X: f32 = 148.0;
+pub const BUTTON_REMOVE_X: f32 = 134.0;
 /// Кнопка «ВСЕ»: x (L-7).
-pub const BUTTON_ALL_X: f32 = 222.0;
-/// Кнопка «+ ФАЙЛ»: ширина (L-7).
-pub const BUTTON_ADD_W: f32 = 62.0;
+pub const BUTTON_ALL_X: f32 = 202.0;
+/// Кнопка «+ ФАЙЛ/ПАПКА»: ширина (L-7).
+pub const BUTTON_ADD_W: f32 = 116.0;
 /// Кнопка «− ФАЙЛ»: ширина (L-7).
 pub const BUTTON_REMOVE_W: f32 = 62.0;
-/// Кнопка «+ ПАПКА»: ширина (L-7).
-pub const BUTTON_ADD_FOLDER_W: f32 = 68.0;
 /// Кнопка «ВСЕ»: ширина (L-7).
 pub const BUTTON_ALL_W: f32 = 44.0;
+/// Меню импорта: ширина карточки (§7).
+pub const IMPORT_MENU_W: f32 = 140.0;
+/// Меню импорта: высота пункта (§7).
+pub const IMPORT_MENU_ITEM_H: f32 = 26.0;
+/// Меню импорта: зазор между карточкой и кнопкой (§7).
+pub const IMPORT_MENU_GAP: f32 = 4.0;
+/// Меню импорта: отступ текста пункта от края (§7).
+pub const IMPORT_MENU_PAD: f32 = 12.0;
 /// Таймкод подвала: отступ от правого края окна (L-8).
 pub const TIME_RIGHT_OFFSET: f32 = 40.0;
 /// Кнопка play: отступ от правого края окна (L-9).
@@ -100,12 +104,10 @@ const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 /// списка, `Ctrl+A` — выделить всё, `Ctrl+Z` — отменить).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaylistButton {
-    /// «+ ФАЙЛ»: добавить файлы в список.
+    /// «+ ФАЙЛ/ПАПКА»: открыть меню импорта («Файлы…» или «Папка…»).
     Add,
     /// «− ФАЙЛ» и `Delete`: убрать выделенное из списка.
     Remove,
-    /// «+ ПАПКА»: выбрать каталог и обойти его целиком.
-    AddFolder,
     /// «ВСЕ»: выделить все треки списка — то же, что `Ctrl+A`
     /// (`docs/02-ui-spec.md` §4.1).
     All,
@@ -115,6 +117,18 @@ pub enum PlaylistButton {
     Play,
     /// `Ctrl+Z`: отменить последнее действие.
     Undo,
+}
+
+/// Что выбрано в меню импорта (§7).
+///
+/// Пункты меню открывают нативные окна ОС: выбор файлов или выбор каталога
+/// (`docs/02-ui-spec.md` §7; ADR-0021).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImportChoice {
+    /// Файлы: мультивыбор.
+    Files,
+    /// Каталог: обход папки целиком.
+    Folder,
 }
 
 /// Действие плейлиста.
@@ -161,6 +175,8 @@ pub enum PlaylistAction {
     },
     /// Нажата кнопка подвала.
     Button(PlaylistButton),
+    /// Выбран пункт меню импорта: файлы или каталог (§7).
+    Import(ImportChoice),
     /// Строку перетащили на новое место.
     RowMoved {
         /// Откуда перетащили (индекс в видимом списке).
@@ -223,9 +239,11 @@ pub struct PlaylistView<'a> {
     pub scroll: PlaylistScroll,
     /// Цели навигации с клавиатуры.
     pub nav: PlaylistNav,
-    /// Идёт ли обход каталога: на месте кнопки «+ ПАПКА» стоит «Отмена»
+    /// Идёт ли обход каталога: на месте кнопки «+ ФАЙЛ/ПАПКА» стоит «Отмена»
     /// (`docs/02-ui-spec.md` §4.2).
     pub scanning: bool,
+    /// Открыто ли меню импорта: его показывает кнопка «+ ФАЙЛ/ПАПКА» (§7).
+    pub import_menu: bool,
 }
 
 /// Нарисовать окно плейлиста.
@@ -288,8 +306,8 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         PlaylistAction::RowMoved { from, to }
     } else if keys != PlaylistAction::None {
         keys
-    } else if let Some(button) = footer {
-        PlaylistAction::Button(button)
+    } else if let Some(action) = footer {
+        action
     } else if rows.auto_scroll != 0.0 {
         // Автоскролл у края области: скорость — px за кадр (§4.1).
         PlaylistAction::Scrolled {
@@ -607,11 +625,10 @@ fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
 
 /// Подвал: разделитель, кнопки, таймкод, кнопка play (L-6…L-9).
 ///
-/// Кнопки кликабельны: «+ ФАЙЛ» открывает нативное окно ОС выбора файлов,
-/// «− ФАЙЛ» убирает выделенное, «+ ПАПКА» — окно выбора каталога (а во время
-/// сканирования на этом месте — «Отмена», `docs/02-ui-spec.md` §4.2), «ВСЕ»
-/// выделяет все треки. Виджет сообщает о нажатии, политику решает крейт `app`
-/// (INV-5).
+/// Кнопки кликабельны: «+ ФАЙЛ/ПАПКА» открывает меню импорта (а во время
+/// сканирования на этом месте — «Отмена», `docs/02-ui-spec.md` §4.2), «− ФАЙЛ»
+/// убирает выделенное, «ВСЕ» выделяет все треки. Виджет сообщает о нажатии,
+/// политику решает крейт `app` (INV-5).
 fn draw_footer(
     ui: &egui::Ui,
     palette: &Palette,
@@ -619,7 +636,7 @@ fn draw_footer(
     origin: Pos2,
     width: f32,
     height: f32,
-) -> Option<PlaylistButton> {
+) -> Option<PlaylistAction> {
     let painter = ui.painter();
     let divider_y = origin.y + height - FOOTER_DIVIDER_OFFSET - theme::TITLE_BAR_H;
     painter.hline(
@@ -630,33 +647,22 @@ fn draw_footer(
 
     let top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
     let bottom = origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
-    // Во время сканирования на месте «+ ПАПКА» стоит «Отмена» (§4.2). Действие
-    // у кнопки одно: приложение решает по состоянию обхода — начать или
-    // отменить.
-    let folder_key = if view.scanning {
+    // Во время сканирования на месте «+ ФАЙЛ/ПАПКА» стоит «Отмена» (§4.2).
+    // Действие у кнопки одно: приложение решает по состоянию обхода — отменить
+    // обход или открыть меню импорта.
+    let add_key = if view.scanning {
         "window.playlist.cancel"
     } else {
-        "window.playlist.addFolder"
+        "window.playlist.add"
     };
     let mut pressed = None;
     for (x, w, key, button) in [
-        (
-            BUTTON_ADD_X,
-            BUTTON_ADD_W,
-            "window.playlist.add",
-            PlaylistButton::Add,
-        ),
+        (BUTTON_ADD_X, BUTTON_ADD_W, add_key, PlaylistButton::Add),
         (
             BUTTON_REMOVE_X,
             BUTTON_REMOVE_W,
             "window.playlist.remove",
             PlaylistButton::Remove,
-        ),
-        (
-            BUTTON_ADD_FOLDER_X,
-            BUTTON_ADD_FOLDER_W,
-            folder_key,
-            PlaylistButton::AddFolder,
         ),
         (
             BUTTON_ALL_X,
@@ -715,5 +721,77 @@ fn draw_footer(
         theme::icon::SMALL,
         theme::to_color32(palette.on_accent),
     );
-    pressed
+
+    // Меню импорта — над кнопкой «+ ФАЙЛ/ПАПКА» (§7). Показывает его
+    // приложение: пока меню открыто, виджет рисует его и ловит выбор пункта.
+    if view.import_menu {
+        if let Some(choice) = draw_import_menu(ui, palette, origin, top) {
+            return Some(PlaylistAction::Import(choice));
+        }
+    }
+    pressed.map(PlaylistAction::Button)
+}
+
+/// Меню импорта: «Файлы…» и «Папка…» (§7).
+///
+/// Карточка стоит над кнопкой «+ ФАЙЛ/ПАПКА». Пункты кликабельны: виджет
+/// сообщает, что выбрали, политику решает крейт `app` (INV-5).
+fn draw_import_menu(
+    ui: &egui::Ui,
+    palette: &Palette,
+    origin: Pos2,
+    button_top: f32,
+) -> Option<ImportChoice> {
+    let painter = ui.painter();
+    let left = origin.x + BUTTON_ADD_X;
+    let bottom = button_top - IMPORT_MENU_GAP;
+    let top = bottom - IMPORT_MENU_ITEM_H * 2.0;
+    let card = Rect::from_min_max(
+        Pos2::new(left, top),
+        Pos2::new(left + IMPORT_MENU_W, bottom),
+    );
+    painter.rect_filled(
+        card,
+        CornerRadius::same(theme::radius::DIALOG as u8),
+        theme::to_color32(palette.card_surface),
+    );
+    painter.rect_stroke(
+        card,
+        CornerRadius::same(theme::radius::DIALOG as u8),
+        egui::Stroke::new(
+            theme::stroke::HAIRLINE,
+            theme::to_color32(palette.card_border),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let mut chosen = None;
+    for (index, (key, choice)) in [
+        ("window.playlist.import.files", ImportChoice::Files),
+        ("window.playlist.import.folder", ImportChoice::Folder),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let item_top = top + IMPORT_MENU_ITEM_H * index as f32;
+        let item = Rect::from_min_max(
+            Pos2::new(left, item_top),
+            Pos2::new(left + IMPORT_MENU_W, item_top + IMPORT_MENU_ITEM_H),
+        );
+        painter.text(
+            item.left_top() + Vec2::new(IMPORT_MENU_PAD, IMPORT_MENU_ITEM_H / 2.0),
+            Align2::LEFT_CENTER,
+            i18n::t(key),
+            body_font(TypeScale::body_small()),
+            theme::to_color32(palette.text_primary),
+        );
+        let response = ui.interact(
+            item,
+            ui.id().with(("playlist.import", choice)),
+            egui::Sense::click(),
+        );
+        if response.clicked() {
+            chosen = Some(choice);
+        }
+    }
+    chosen
 }

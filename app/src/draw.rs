@@ -16,8 +16,8 @@ use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{
-    EmptyState, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow, PlaylistScroll,
-    PlaylistView,
+    EmptyState, ImportChoice, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow,
+    PlaylistScroll, PlaylistView,
 };
 use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
@@ -124,6 +124,7 @@ fn draw_content(
                 scroll: data.scroll,
                 nav: data.nav,
                 scanning: state.scan.is_running(),
+                import_menu: state.import_menu,
             };
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
@@ -324,6 +325,16 @@ fn apply_playlist_action(
         PlaylistAction::Button(button) => {
             changed = apply_playlist_button(state, button, client, library);
         }
+        PlaylistAction::Import(choice) => {
+            // Пункт меню импорта: открыть своё нативное окно ОС — выбор файлов
+            // или выбор каталога (`docs/02-ui-spec.md`, §7; ADR-0021).
+            state.close_import_menu();
+            state.dialog.open(match choice {
+                ImportChoice::Files => DialogKind::Files,
+                ImportChoice::Folder => DialogKind::Folder,
+            });
+            changed = true;
+        }
         PlaylistAction::RowMoved { from, to } => {
             state.move_row(from, to);
             changed = true;
@@ -334,7 +345,7 @@ fn apply_playlist_action(
             // (`docs/05-playlist.md` §2).
             let mut client = library.lock().unwrap_or_else(|poison| poison.into_inner());
             if client.submit_scan(paths, index) {
-                // Идёт обход: на месте кнопки «+ ПАПКА» — «Отмена» (§4.2).
+                // Идёт обход: на месте кнопки «+ ФАЙЛ/ПАПКА» — «Отмена» (§4.2).
                 state.start_scan();
             }
             changed = true;
@@ -358,22 +369,10 @@ fn apply_playlist_button(
     library: &Arc<Mutex<LibraryClient>>,
 ) -> bool {
     match button {
-        // «+ ФАЙЛ» — нативное окно ОС выбора файлов (`docs/02-ui-spec.md` §4,
-        // L-7; ADR-0021). Окно открывает отдельный поток: UI-поток не ждёт его
-        // закрытия (INV-4).
+        // «+ ФАЙЛ/ПАПКА» — меню импорта: «Файлы…» или «Папка…»
+        // (`docs/02-ui-spec.md`, §4, L-7). Пока идёт обход, на месте этой
+        // кнопки — «Отмена», и она отменяет обход (§4.2).
         PlaylistButton::Add => {
-            state.dialog.open(DialogKind::Files);
-            true
-        }
-        // «− ФАЙЛ» и `Delete`: убрать выделенное из списка, без подтверждения.
-        PlaylistButton::Remove => {
-            state.remove_selected();
-            true
-        }
-        // «+ ПАПКА» — нативное окно ОС выбора каталога: выбранная папка
-        // обходится целиком в io-пуле. Пока обход идёт, на этом месте стоит
-        // «Отмена» — и она отменяет обход (`docs/02-ui-spec.md` §4.2).
-        PlaylistButton::AddFolder => {
             if state.scan.is_running() {
                 // Отмена: обход в пуле останавливается на ходу, а результат
                 // клиент отбросит.
@@ -384,9 +383,14 @@ fn apply_playlist_button(
                     .cancel_scan();
                 true
             } else {
-                state.dialog.open(DialogKind::Folder);
+                state.toggle_import_menu();
                 true
             }
+        }
+        // «− ФАЙЛ» и `Delete`: убрать выделенное из списка, без подтверждения.
+        PlaylistButton::Remove => {
+            state.remove_selected();
+            true
         }
         // «ВСЕ» — выделить все треки: то же, что `Ctrl+A`
         // (`docs/02-ui-spec.md` §4.1).
@@ -1173,33 +1177,70 @@ mod tests {
         )
     }
 
-    /// «+ ПАПКА» открывает нативное окно ОС выбора каталога.
+    /// Данные окна плейлиста: для проверки действий они пустые.
+    fn data() -> PlaylistData {
+        PlaylistData {
+            query: String::new(),
+            counter: String::new(),
+            footer_time: String::new(),
+            rows: Vec::new(),
+            scroll: PlaylistScroll::default(),
+            nav: PlaylistNav::default(),
+            content_height: 0.0,
+            list_height: 0.0,
+        }
+    }
+
+    /// «+ ФАЙЛ/ПАПКА» открывает меню импорта, а не окно ОС: что выбрать —
+    /// решают пункты меню (`docs/02-ui-spec.md`, §7).
     #[test]
-    fn the_add_folder_button_opens_the_folder_dialog() {
+    fn the_add_button_opens_the_import_menu() {
         let mut state = AppState::default();
         let (client, library) = clients();
 
-        let changed =
-            apply_playlist_button(&mut state, PlaylistButton::AddFolder, &client, &library);
+        let changed = apply_playlist_button(&mut state, PlaylistButton::Add, &client, &library);
 
         assert!(changed, "состояние изменилось");
-        assert!(state.dialog.is_open(), "окно ОС не открыто");
+        assert!(state.import_menu, "меню импорта не открыто");
+        assert!(!state.dialog.is_open(), "окно ОС не должно открываться");
     }
 
-    /// «+ ПАПКА» во время сканирования — это «Отмена»: обход останавливается,
+    /// «+ ФАЙЛ/ПАПКА» во время обхода — это «Отмена»: обход останавливается,
     /// а окно ОС не открывается (`docs/02-ui-spec.md` §4.2).
     #[test]
-    fn the_add_folder_button_cancels_a_running_scan() {
+    fn the_add_button_cancels_a_running_scan() {
         let mut state = AppState::default();
         state.start_scan();
         let (client, library) = clients();
 
-        let changed =
-            apply_playlist_button(&mut state, PlaylistButton::AddFolder, &client, &library);
+        let changed = apply_playlist_button(&mut state, PlaylistButton::Add, &client, &library);
 
         assert!(changed, "состояние изменилось");
         assert!(!state.scan.is_running(), "обход не остановлен");
         assert!(!state.dialog.is_open(), "окно ОС не должно открываться");
+    }
+
+    /// Пункт меню «Папка…» открывает нативное окно ОС выбора каталога, а меню
+    /// закрывается (`docs/02-ui-spec.md`, §7).
+    #[test]
+    fn the_folder_item_opens_the_folder_dialog() {
+        let mut state = AppState {
+            import_menu: true,
+            ..AppState::default()
+        };
+        let (client, library) = clients();
+
+        apply_playlist_action(
+            &egui::Context::default(),
+            &mut state,
+            PlaylistAction::Import(ImportChoice::Folder),
+            &data(),
+            &client,
+            &library,
+        );
+
+        assert_eq!(state.dialog.kind(), Some(DialogKind::Folder), "окно не то");
+        assert!(!state.import_menu, "меню не закрыто");
     }
 
     /// «ВСЕ» выделяет все треки: то же, что `Ctrl+A`.

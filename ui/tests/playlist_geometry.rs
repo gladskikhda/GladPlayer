@@ -71,14 +71,23 @@ fn footer_matches_spec() {
     assert_eq!(playlist::FOOTER_DIVIDER_OFFSET, 36.0, "разделитель футера");
     assert_eq!(playlist::FOOTER_TOP_OFFSET, 30.0, "верх кнопок футера");
     assert_eq!(playlist::FOOTER_BOTTOM_OFFSET, 10.0, "низ кнопок футера");
-    assert_eq!(playlist::BUTTON_ADD_X, 12.0, "x «+ ФАЙЛ»");
-    assert_eq!(playlist::BUTTON_REMOVE_X, 80.0, "x «− ФАЙЛ»");
-    assert_eq!(playlist::BUTTON_ADD_FOLDER_X, 148.0, "x «+ ПАПКА»");
-    assert_eq!(playlist::BUTTON_ALL_X, 222.0, "x «ВСЕ»");
-    assert_eq!(playlist::BUTTON_ADD_W, 62.0, "ширина «+ ФАЙЛ»");
+    assert_eq!(playlist::BUTTON_ADD_X, 12.0, "x «+ ФАЙЛ/ПАПКА»");
+    assert_eq!(playlist::BUTTON_REMOVE_X, 134.0, "x «− ФАЙЛ»");
+    assert_eq!(playlist::BUTTON_ALL_X, 202.0, "x «ВСЕ»");
+    assert_eq!(playlist::BUTTON_ADD_W, 116.0, "ширина «+ ФАЙЛ/ПАПКА»");
     assert_eq!(playlist::BUTTON_REMOVE_W, 62.0, "ширина «− ФАЙЛ»");
-    assert_eq!(playlist::BUTTON_ADD_FOLDER_W, 68.0, "ширина «+ ПАПКА»");
     assert_eq!(playlist::BUTTON_ALL_W, 44.0, "ширина «ВСЕ»");
+    assert_eq!(playlist::IMPORT_MENU_W, 140.0, "ширина меню импорта");
+    assert_eq!(
+        playlist::IMPORT_MENU_ITEM_H,
+        26.0,
+        "высота пункта меню импорта"
+    );
+    assert_eq!(
+        playlist::IMPORT_MENU_GAP,
+        4.0,
+        "зазор меню импорта до кнопки"
+    );
     let time = playlist::TIME_RIGHT_OFFSET;
     assert_eq!(time, 40.0, "отступ таймкода от правого края окна");
     let play = playlist::PLAY_RIGHT_OFFSET;
@@ -153,6 +162,7 @@ fn view() -> PlaylistView<'static> {
         },
         nav: PlaylistNav::default(),
         scanning: false,
+        import_menu: false,
     }
 }
 
@@ -387,7 +397,7 @@ fn first_row_is_at_spec_position() {
     assert_near(x, right, "правый край длительности строки");
 }
 
-/// C22: подвал — кнопки (`x 12/80/148/222`, `y 262…282`), таймкод (правый край
+/// C22: подвал — кнопки (`x 12/134/202`, `y 262…282`), таймкод (правый край
 /// `x 380`, центр `y 272`) и кнопка play (`x 400`, `y 272`, радиус 10).
 #[test]
 fn footer_is_at_spec_position() {
@@ -397,7 +407,6 @@ fn footer_is_at_spec_position() {
     let expected = [
         (playlist::BUTTON_ADD_X, playlist::BUTTON_ADD_W),
         (playlist::BUTTON_REMOVE_X, playlist::BUTTON_REMOVE_W),
-        (playlist::BUTTON_ADD_FOLDER_X, playlist::BUTTON_ADD_FOLDER_W),
         (playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W),
     ];
     assert_eq!(buttons.len(), expected.len(), "число кнопок подвала");
