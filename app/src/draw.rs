@@ -633,6 +633,23 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         seek_by_pointer(state, client, &track, pointer, false);
     }
 
+    // Дорожка громкости (P-15): клик и перетаскивание задают громкость по
+    // точке указателя — доля дорожки от 0 до 1 (`docs/02-ui-spec.md`, §2, P-15).
+    let volume_track = volume_rect(origin);
+    let volume_response = ui.interact(
+        volume_track,
+        ui.id().with("player.volume.track"),
+        egui::Sense::click_and_drag(),
+    );
+    if volume_response.clicked() || volume_response.dragged() {
+        set_volume_by_pointer(
+            state,
+            client,
+            &volume_track,
+            volume_response.interact_pointer_pos,
+        );
+    }
+
     // Колесо: над дорожкой — seek ±5 с, над громкостью — ±2 %.
     let scroll = ui.input(|input| input.raw_scroll_delta.y);
     if scroll.abs() >= SCROLL_CLICK {
@@ -741,6 +758,23 @@ fn seek_by_pointer(
         position = Duration::from_secs(position.as_secs_f64().round() as u64);
     }
     audio_client::seek(client, state, position);
+}
+
+/// Громкость по указателю: доля дорожки — громкость.
+///
+/// Указатель за пределами дорожки не меняет ничего: доля ограничивается
+/// диапазоном 0.0…1.0 (`docs/02-ui-spec.md`, §2, P-15).
+fn set_volume_by_pointer(
+    state: &mut AppState,
+    client: &mut AudioClient,
+    track: &Rect,
+    pointer: Option<Pos2>,
+) {
+    let Some(pointer) = pointer else {
+        return;
+    };
+    let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+    audio_client::set_volume_to(client, state, fraction);
 }
 
 /// Применить действие кнопок окна: политику решает крейт `app` (INV-5).

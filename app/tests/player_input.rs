@@ -177,6 +177,58 @@ fn volume_icon() -> egui::Pos2 {
     egui::pos2(player::VOLUME_X, player::TRANSPORT_Y)
 }
 
+/// Точка дорожки громкости (P-15) по доле дорожки: 0 — левый край, 1 — правый.
+fn volume_track_point(fraction: f32) -> egui::Pos2 {
+    egui::pos2(
+        player::VOLUME_TRACK_LEFT
+            + fraction * (player::VOLUME_TRACK_RIGHT - player::VOLUME_TRACK_LEFT),
+        player::TRANSPORT_Y,
+    )
+}
+
+/// Перетащить указатель в окне проигрывателя: нажатие, движение, отпускание.
+fn drag_player(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    from: egui::Pos2,
+    to: egui::Pos2,
+) {
+    // Первый кадр — пустой: egui считает взаимодействие по прямоугольникам
+    // предыдущего кадра, поэтому нажатие на ещё не нарисованный виджет не
+    // засчитывается.
+    draw_player(ctx, state, client);
+    let library = null_library();
+    let frames = [
+        vec![
+            egui::Event::PointerMoved(from),
+            egui::Event::PointerButton {
+                pos: from,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+        vec![egui::Event::PointerMoved(to)],
+        vec![egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    ];
+    for events in frames {
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(player_screen()),
+                events,
+                ..Default::default()
+            },
+            |ctx| draw_window(ctx, windows::PLAYER, state, client, &library),
+        );
+    }
+}
+
 /// Нажать клавишу в окне проигрывателя: нажатие и отпускание в двух кадрах.
 fn press_key(
     ctx: &egui::Context,
@@ -287,6 +339,70 @@ fn clicking_the_volume_icon_toggles_mute() {
     let guard = state.lock().expect("замок не отравлен");
     assert!(!guard.muted, "звук не включён обратно");
     assert_eq!(guard.volume, DEFAULT_VOLUME, "громкость сохранилась");
+}
+
+/// Клик по дорожке громкости задаёт громкость по точке клика (P-15).
+///
+/// Доля дорожки от 0 до 1 — это и есть громкость (`docs/02-ui-spec.md`, §2, P-15).
+#[test]
+fn clicking_the_volume_track_sets_the_volume() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+
+    click_player(&ctx, &state, &client, volume_track_point(0.25));
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(
+        (guard.volume - 0.25).abs() < 0.001,
+        "громкость по точке клика: {}",
+        guard.volume
+    );
+}
+
+/// Перетаскивание по дорожке громкости ведёт громкость за указателем (P-15).
+#[test]
+fn dragging_the_volume_track_moves_the_volume() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+
+    drag_player(
+        &ctx,
+        &state,
+        &client,
+        volume_track_point(0.25),
+        volume_track_point(0.75),
+    );
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(
+        (guard.volume - 0.75).abs() < 0.001,
+        "громкость за указателем: {}",
+        guard.volume
+    );
+}
+
+/// Клик по дорожке громкости снимает mute — как и колесо (P-15).
+#[test]
+fn clicking_the_volume_track_clears_mute() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.muted = true;
+    }
+
+    click_player(&ctx, &state, &client, volume_track_point(0.5));
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(!guard.muted, "mute не снят");
+    assert!(
+        (guard.volume - 0.5).abs() < 0.001,
+        "громкость по точке клика: {}",
+        guard.volume
+    );
 }
 
 /// Клавиша `M` делает то же, что клик по иконке динамика (§6).
