@@ -39,6 +39,41 @@ const SAVE_INTERVAL: Duration = Duration::from_millis(500);
 /// открыто, приложение просыпается не чаще этого интервала.
 const DIALOG_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Как часто приложение просыпается, пока io-пул занят.
+///
+/// Результаты пула приходят между кадрами, а egui без запроса перерисовки окно
+/// не рисует. Без этого интервала список ждал бы следующего ввода
+/// пользователя: обход папки заканчивался бы, а треки появлялись бы только
+/// после движения мыши (`docs/05-playlist.md`, §2).
+pub const LIBRARY_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Попросить перерисовку, пока в io-пуле есть незавершённая работа.
+///
+/// Перерисовка просит **корневой** вьюпорт: там насос пула, который забирает
+/// готовые результаты (`PlayerApp::update`).
+pub fn request_wake_up(ctx: &egui::Context, library: &LibraryClient) {
+    if library.is_busy() {
+        ctx.request_repaint_after_for(LIBRARY_POLL_INTERVAL, ViewportId::ROOT);
+    }
+}
+
+/// Насос io-пула: применить готовые результаты и не дать приложению уснуть.
+///
+/// Возвращает `true` — что-то применилось: интерфейс должен перерисоваться,
+/// иначе пришедшие теги не появятся на экране.
+pub fn pump_library(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    library: &mut LibraryClient,
+) -> bool {
+    let applied = library.pump(state);
+    if applied {
+        ctx.request_repaint();
+    }
+    request_wake_up(ctx, library);
+    applied
+}
+
 /// Приложение: корневое окно проигрывателя и дочерние окна.
 #[derive(Debug)]
 pub struct PlayerApp {
@@ -293,19 +328,16 @@ impl App for PlayerApp {
             client.pump(&mut state);
         }
         // События библиотеки — тоже в состояние: теги и результаты обхода
-        // приходят из io-пула, разбор без блокировки (INV-4, INV-5).
-        let library_applied = {
+        // приходят из io-пула, разбор без блокировки (INV-4, INV-5). Пока в
+        // пуле есть работа, насос просит перерисовку — иначе результаты,
+        // пришедшие между кадрами, ждали бы ввода пользователя.
+        {
             let mut state = lock(&self.state);
             let mut library = self
                 .library
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            library.pump(&mut state)
-        };
-        if library_applied {
-            // Теги приехали: egui перерисовывает окно по запросу, а не само,
-            // поэтому без перерисовки новые названия не появятся.
-            ctx.request_repaint();
+            pump_library(ctx, &mut state, &mut library);
         }
         // Ответ нативного окна ОС: файлы — в плейлист, каталог — в обход.
         // Окно живёт в отдельном потоке, ответ приходит по каналу, а забирает
