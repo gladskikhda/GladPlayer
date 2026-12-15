@@ -378,10 +378,9 @@ def draw_playlist(cv, c, x, y, w, h):
     fy = y + h - 30
     cv.line([(x + 12, fy - 6), (x + w - 12, fy - 6)], c["divider"], 1)
     for label, bx, bw in (
-        ("+ ФАЙЛ", x + 12, 62),
-        ("− ФАЙЛ", x + 80, 62),
-        ("+ ПАПКА", x + 148, 68),
-        ("ВСЕ", x + 222, 44),
+        ("+ ФАЙЛ/ПАПКА", x + 12, 116),
+        ("− ФАЙЛ", x + 134, 62),
+        ("ВСЕ", x + 202, 44),
     ):
         cv.rect((bx, fy, bx + bw, fy + 20), outline=c["border"], r=3)
         cv.text((bx + bw / 2, fy + 10), label, font("bold", 11), c["text_secondary"], "mm", tracking=0.6)
