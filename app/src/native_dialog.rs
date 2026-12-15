@@ -94,7 +94,16 @@ fn start_dir() -> Option<PathBuf> {
 #[derive(Clone, Debug, Default)]
 pub struct NativeDialog {
     /// Приёмник ответа; `None` — окно не открыто.
-    pending: Arc<Mutex<Option<Receiver<DialogOutcome>>>>,
+    pending: Arc<Mutex<Option<PendingDialog>>>,
+}
+
+/// Открытое окно: что выбирают и где придёт ответ.
+#[derive(Debug)]
+struct PendingDialog {
+    /// Что выбирают: файлы или каталог.
+    kind: DialogKind,
+    /// Приёмник ответа из потока окна.
+    receiver: Receiver<DialogOutcome>,
 }
 
 impl NativeDialog {
@@ -133,15 +142,15 @@ impl NativeDialog {
             // тогда ответу некуда идти, и это не ошибка.
             let _ = sender.send(outcome);
         });
-        *self.lock() = Some(receiver);
+        *self.lock() = Some(PendingDialog { kind, receiver });
     }
 
     /// Ответ окна, если он уже есть; `None` — окно ещё открыто.
     pub fn poll(&self) -> Option<DialogOutcome> {
         let mut guard = self.lock();
         let outcome = {
-            let receiver = guard.as_ref()?;
-            match receiver.try_recv() {
+            let pending = guard.as_ref()?;
+            match pending.receiver.try_recv() {
                 Ok(outcome) => outcome,
                 Err(TryRecvError::Empty) => return None,
                 // Поток окна закончился, а ответа не прислал: считаем, что
@@ -158,8 +167,13 @@ impl NativeDialog {
         self.lock().is_some()
     }
 
+    /// Что выбирает открытое окно; `None` — окно не открыто.
+    pub fn kind(&self) -> Option<DialogKind> {
+        self.lock().as_ref().map(|pending| pending.kind)
+    }
+
     /// Захват приёмника: яд залипает при отравленном мьютексе.
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Receiver<DialogOutcome>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<PendingDialog>> {
         self.pending
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -181,7 +195,7 @@ pub fn apply_outcome(outcome: DialogOutcome, state: &mut AppState, library: &mut
         // Выбранный каталог: рекурсивный обход.
         DialogKind::Folder => {
             if library.submit_scan(paths, None) {
-                // Идёт обход: на месте кнопки «+ ПАПКА» — «Отмена» (§4.2).
+                // Идёт обход: на месте кнопки «+ ФАЙЛ/ПАПКА» — «Отмена» (§4.2).
                 state.start_scan();
             }
         }

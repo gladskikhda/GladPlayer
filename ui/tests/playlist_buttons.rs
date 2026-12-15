@@ -1,10 +1,10 @@
-//! Кнопки подвала плейлиста (L-7): «+ ФАЙЛ», «− ФАЙЛ», «+ ПАПКА», «ВСЕ».
+//! Кнопки подвала плейлиста (L-7): «+ ФАЙЛ/ПАПКА», «− ФАЙЛ», «ВСЕ».
 //!
 //! Виджет сообщает о нажатии, политику решает крейт `app` (INV-5): тест
 //! проверяет, что кнопки кликабельны и что нажата именно та кнопка.
 //!
-//! Координаты кнопок — из модуля плейлиста (L-7): `x 12/80/148/222`, ширины
-//! `62/62/68/44`, `y = h-30 … h-10`. Харнесс рисует ровно в окно, поэтому
+//! Координаты кнопок — из модуля плейлиста (L-7): `x 12/134/202`, ширины
+//! `116/62/44`, `y = h-30 … h-10`. Харнесс рисует ровно в окно, поэтому
 //! координаты указателя — координаты окна.
 
 use std::cell::RefCell;
@@ -16,8 +16,8 @@ use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::playlist::{
-    self, EmptyState, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow, PlaylistScroll,
-    PlaylistView,
+    self, EmptyState, ImportChoice, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow,
+    PlaylistScroll, PlaylistView,
 };
 
 /// Окно плейлиста в харнессе.
@@ -30,6 +30,17 @@ fn button_center(x: f32, width: f32) -> egui::Pos2 {
     egui::Pos2::new(
         x + width / 2.0,
         HEIGHT - (playlist::FOOTER_TOP_OFFSET + playlist::FOOTER_BOTTOM_OFFSET) / 2.0,
+    )
+}
+
+/// Центр пункта меню импорта: `0` — «Файлы…», `1` — «Папка…» (§7).
+fn import_item_center(index: f32) -> egui::Pos2 {
+    let button_top = HEIGHT - playlist::FOOTER_TOP_OFFSET;
+    let bottom = button_top - playlist::IMPORT_MENU_GAP;
+    let top = bottom - playlist::IMPORT_MENU_ITEM_H * 2.0;
+    egui::Pos2::new(
+        playlist::BUTTON_ADD_X + playlist::IMPORT_MENU_W / 2.0,
+        top + playlist::IMPORT_MENU_ITEM_H * (index + 0.5),
     )
 }
 
@@ -47,8 +58,34 @@ fn rows(ids: &[TrackId]) -> Vec<PlaylistRow> {
         .collect()
 }
 
-/// Действие после клика по кнопке подвала.
-fn action_on_click(x: f32, width: f32, scanning: bool) -> PlaylistAction {
+/// Клик указателем в точке.
+fn click(harness: &mut Harness<'_>, pos: egui::Pos2) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+}
+
+/// Харнесс окна плейлиста и действие, которое виджет сообщил.
+///
+/// `scanning` — идёт ли обход, `import_menu` — открыто ли меню импорта.
+fn playlist_harness(
+    scanning: bool,
+    import_menu: bool,
+) -> (Harness<'static>, Rc<RefCell<PlaylistAction>>) {
     let mut playlist = Playlist::new();
     let ids: Vec<TrackId> = (0..3)
         .map(|index| playlist.push(Path::new(&format!("/music/трек-{index}.mp3"))))
@@ -88,6 +125,7 @@ fn action_on_click(x: f32, width: f32, scanning: bool) -> PlaylistAction {
                     },
                     nav: PlaylistNav::default(),
                     scanning,
+                    import_menu,
                 };
                 let result = playlist::draw(ui, &theme::DARK, &view);
                 if result != PlaylistAction::None {
@@ -96,35 +134,87 @@ fn action_on_click(x: f32, width: f32, scanning: bool) -> PlaylistAction {
             });
     });
     harness.run();
+    (harness, action)
+}
 
-    let pos = button_center(x, width);
-    harness
-        .input_mut()
-        .events
-        .push(egui::Event::PointerMoved(pos));
-    harness.input_mut().events.push(egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed: true,
-        modifiers: egui::Modifiers::default(),
-    });
-    harness.input_mut().events.push(egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: egui::Modifiers::default(),
-    });
-    harness.step();
+/// Действие после клика по кнопке подвала.
+fn action_on_click(x: f32, width: f32, scanning: bool) -> PlaylistAction {
+    let (mut harness, action) = playlist_harness(scanning, false);
+    click(&mut harness, button_center(x, width));
     action.borrow().clone()
 }
 
-/// «+ ФАЙЛ»: клик по кнопке добавляет файлы — виджет сообщает о нажатии.
+/// «+ ФАЙЛ/ПАПКА»: клик по кнопке открывает меню импорта — виджет сообщает о
+/// нажатии.
 #[test]
 fn the_add_button_is_clickable() {
     assert_eq!(
         action_on_click(playlist::BUTTON_ADD_X, playlist::BUTTON_ADD_W, false),
         PlaylistAction::Button(PlaylistButton::Add),
-        "«+ ФАЙЛ» — добавить файлы"
+        "«+ ФАЙЛ/ПАПКА» — открыть меню импорта"
+    );
+}
+
+/// Пункт «Файлы…» меню импорта: клик выбирает файлы (§7).
+#[test]
+fn the_files_item_of_the_import_menu_is_clickable() {
+    let (mut harness, action) = playlist_harness(false, true);
+
+    click(&mut harness, import_item_center(0.0));
+
+    assert_eq!(
+        action.borrow().clone(),
+        PlaylistAction::Import(ImportChoice::Files),
+        "«Файлы…» — выбрать файлы"
+    );
+}
+
+/// Пункт «Папка…» меню импорта: клик выбирает каталог (§7).
+#[test]
+fn the_folder_item_of_the_import_menu_is_clickable() {
+    let (mut harness, action) = playlist_harness(false, true);
+
+    click(&mut harness, import_item_center(1.0));
+
+    assert_eq!(
+        action.borrow().clone(),
+        PlaylistAction::Import(ImportChoice::Folder),
+        "«Папка…» — выбрать каталог"
+    );
+}
+
+/// Закрытое меню импорта не ловит клики: клик по месту пункта не выбирает ни
+/// файлы, ни каталог.
+#[test]
+fn the_closed_import_menu_ignores_clicks() {
+    let (mut harness, action) = playlist_harness(false, false);
+
+    click(&mut harness, import_item_center(1.0));
+
+    assert!(
+        !matches!(action.borrow().clone(), PlaylistAction::Import(_)),
+        "закрытое меню не должно выбирать пункт"
+    );
+}
+
+/// Открытое меню импорта закрывается по `Esc` (§7).
+#[test]
+fn the_import_menu_closes_on_escape() {
+    let (mut harness, action) = playlist_harness(false, true);
+
+    harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+
+    assert_eq!(
+        action.borrow().clone(),
+        PlaylistAction::MenuClosed,
+        "«Esc» закрывает меню импорта"
     );
 }
 
@@ -135,20 +225,6 @@ fn the_remove_button_is_clickable() {
         action_on_click(playlist::BUTTON_REMOVE_X, playlist::BUTTON_REMOVE_W, false),
         PlaylistAction::Button(PlaylistButton::Remove),
         "«− ФАЙЛ» — убрать выделенное"
-    );
-}
-
-/// «+ ПАПКА»: клик выбирает каталог — виджет сообщает о нажатии.
-#[test]
-fn the_add_folder_button_is_clickable() {
-    assert_eq!(
-        action_on_click(
-            playlist::BUTTON_ADD_FOLDER_X,
-            playlist::BUTTON_ADD_FOLDER_W,
-            false
-        ),
-        PlaylistAction::Button(PlaylistButton::AddFolder),
-        "«+ ПАПКА» — выбрать каталог"
     );
 }
 
@@ -163,17 +239,13 @@ fn the_all_button_is_clickable() {
     );
 }
 
-/// Во время сканирования на месте «+ ПАПКА» стоит «Отмена» — но действие у
+/// Во время сканирования на месте «+ ФАЙЛ/ПАПКА» стоит «Отмена» — но действие у
 /// кнопки то же: приложение смотрит на состояние обхода.
 #[test]
-fn the_add_folder_button_cancels_the_scan() {
+fn the_add_button_cancels_the_scan() {
     assert_eq!(
-        action_on_click(
-            playlist::BUTTON_ADD_FOLDER_X,
-            playlist::BUTTON_ADD_FOLDER_W,
-            true
-        ),
-        PlaylistAction::Button(PlaylistButton::AddFolder),
+        action_on_click(playlist::BUTTON_ADD_X, playlist::BUTTON_ADD_W, true),
+        PlaylistAction::Button(PlaylistButton::Add),
         "во время сканирования кнопка отменяет обход"
     );
 }

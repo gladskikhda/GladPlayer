@@ -101,7 +101,9 @@ fn the_dialog_keys_exist_in_both_languages() {
         "dialog.file.title",
         "dialog.folder.title",
         "dialog.filter.audio",
-        "window.playlist.addFolder",
+        "window.playlist.add",
+        "window.playlist.import.files",
+        "window.playlist.import.folder",
         "window.playlist.cancel",
     ];
 
