@@ -28,6 +28,27 @@ const MEASURE: usize = 12_000;
 /// Допуск отклонения АЧХ, дБ.
 const TOLERANCE_DB: f32 = 0.5;
 
+/// Допуск спада АЧХ на полумощностных точках, дБ.
+///
+/// Окно ±0.05 дБ фиксирует добротность полосы с точностью около ±0.03:
+/// при Q = 1.39 спад на 708 Гц — 2.940 дБ, при Q = 1.45 — 3.062 дБ, оба
+/// вне окна. Расчётная величина (cookbook RBJ, Q = √2) — 2.995 дБ.
+const DROP_TOLERANCE_DB: f32 = 0.05;
+
+/// Спад от пика на 708 Гц по расчёту cookbook RBJ, дБ.
+const DROP_AT_708_DB: f32 = 2.995;
+
+/// Спад от пика на 1412 Гц по расчёту cookbook RBJ, дБ.
+const DROP_AT_1412_DB: f32 = 2.999;
+
+/// Длина рампы сглаживания, сэмплов: 50 мс при 48 кГц.
+///
+/// Тишина этой длины доводит рампу коэффициентов до цели, а от тишины
+/// состояние фильтров не растёт. Тест сброса привязан к этой длине: при
+/// другой длине сглаживания рампа не успеет завершиться и сравнение будет
+/// неверным.
+const SMOOTHING_SAMPLES: usize = 2_400;
+
 /// Усиление одной полосы, дБ.
 const BOOST_DB: f32 = 6.0;
 
@@ -109,6 +130,15 @@ fn assert_gain(actual: f32, expected: f32) {
         (actual - expected).abs() <= TOLERANCE_DB,
         "усиление {actual} дБ, ожидалось {expected} дБ (допуск ±{TOLERANCE_DB} дБ)"
     );
+}
+
+/// Спад отклика от пика своей полосы на частоте `f0`, дБ.
+///
+/// Пик меряется на частоте самой полосы — это и есть верхняя точка, от
+/// которой считается спад.
+fn drop_db_at(index: usize, f0: f32) -> f32 {
+    let peak = gain_db_at(index, BAND_FREQUENCIES[index]);
+    peak - gain_db_at(index, f0)
 }
 
 #[test]
@@ -202,7 +232,7 @@ fn the_crossfade_reaches_the_dry_signal_within_fifty_milliseconds() {
 
     // Вес wet доходит до нуля за 50 мс (2400 сэмплов): после кроссфейда
     // выход — сухой сигнал, побайтово.
-    let crossfade = 2_400;
+    let crossfade = SMOOTHING_SAMPLES;
     assert_eq!(
         &samples[switch + crossfade..],
         &signal[switch + crossfade..],
@@ -240,7 +270,7 @@ fn the_reset_clears_the_filter_state() {
     // состояние не растёт — оно остаётся нулевым, как у нового процессора.
     let mut virgin = EqProcessor::new(RATE);
     virgin.set_bands(&bands);
-    let mut silence = vec![0.0f32; 2_400];
+    let mut silence = vec![0.0f32; SMOOTHING_SAMPLES];
     let frames = silence.len();
     virgin.process(&mut silence, frames, 1);
     let untouched = run(&mut virgin, &signal);
@@ -321,14 +351,26 @@ fn the_response_at_a_peak_band_matches_the_calculated_gain() {
     }
 }
 
-/// Добротность полосы — √2: отклик пика на 3 дБ ниже пикового там, где даёт
-/// Q = √2, — на 707.6 и 1412.2 Гц (расчёт по cookbook RBJ). Частоты взяты
-/// чётными: при длине измерения 12 000 сэмплов это целые полукорзины ДПФ,
-/// и утечки Гёрцеля нет.
+/// Добротность полосы — √2: спад от пика на полумощностных точках.
+///
+/// Истинные полумощностные точки пика 1000 Гц при Q = √2 — 706.8 и
+/// 1413.9 Гц (cookbook RBJ). Меряем на ближайших корзинах ДПФ: при длине
+/// измерения 12 000 сэмплов шаг сетки 4 Гц, поэтому 708 и 1412 Гц — корзины
+/// 177 и 353, и утечки Гёрцеля нет.
 #[test]
 fn the_response_drops_three_decibels_at_the_half_power_points() {
-    assert_gain(gain_db_at(4, 708.0), BOOST_DB - 3.0);
-    assert_gain(gain_db_at(4, 1412.0), BOOST_DB - 3.0);
+    let low = drop_db_at(4, 708.0);
+    assert!(
+        (low - DROP_AT_708_DB).abs() <= DROP_TOLERANCE_DB,
+        "спад на 708 Гц: {low} дБ, ожидалось {DROP_AT_708_DB} дБ \
+         (допуск ±{DROP_TOLERANCE_DB} дБ)"
+    );
+    let high = drop_db_at(4, 1412.0);
+    assert!(
+        (high - DROP_AT_1412_DB).abs() <= DROP_TOLERANCE_DB,
+        "спад на 1412 Гц: {high} дБ, ожидалось {DROP_AT_1412_DB} дБ \
+         (допуск ±{DROP_TOLERANCE_DB} дБ)"
+    );
 }
 
 #[test]
