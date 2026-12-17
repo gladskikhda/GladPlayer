@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub mod biquad;
+pub mod processor;
 
 /// Число полос эквалайзера.
 pub const BAND_COUNT: usize = 10;

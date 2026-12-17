@@ -1,0 +1,276 @@
+//! Каскад эквалайзера: preamp, десять полос, сглаживание (docs/04-audio.md, §7).
+//!
+//! Процессор живёт в замыкании RT-колбэка: состояние фильтров переживает
+//! вызовы, аллокаций и блокировок внутри нет (INV-3).
+
+use crate::eq::biquad::{BiquadState, Coefficients};
+use crate::eq::{BAND_COUNT, BAND_FREQUENCIES, EqBands};
+use crate::ring::MAX_CHANNELS;
+
+/// Длительность сглаживания, мс.
+pub const SMOOTHING_MS: u32 = 50;
+
+/// Доля частоты, выше которой полоса обходится: предохранитель Найквиста.
+///
+/// Полоса 16 кГц при 48 кГц — это 0.33·fs, всё в порядке. При частоте
+/// устройства 32 кГц — 0.5·fs, и формулы RBJ на таком шаге вырождаются.
+pub const NYQUIST_GUARD: f32 = 0.45;
+
+/// Добротность полосы: √2 (`docs/04-audio.md`, §7).
+const BAND_Q: f32 = std::f32::consts::SQRT_2;
+
+/// Полоса каскада: текущие и целевые коэффициенты, состояние фильтра.
+#[derive(Clone, Copy, Debug)]
+struct Band {
+    /// Коэффициенты, которые применяются сейчас.
+    current: Coefficients,
+    /// Коэффициенты, с которых началась рампа.
+    start: Coefficients,
+    /// Коэффициенты, к которым идёт рампа.
+    target: Coefficients,
+    /// Состояние фильтра на канал.
+    state: [BiquadState; MAX_CHANNELS],
+    /// Полоса изменилась — её коэффициенты интерполируются.
+    dirty: bool,
+}
+
+/// Процессор эквалайзера: каскад, сглаживание, кроссфейд wet/dry.
+#[derive(Clone, Debug)]
+pub struct EqProcessor {
+    /// Частота потока вывода, Гц.
+    sample_rate: f32,
+    /// Полосы каскада.
+    bands: [Band; BAND_COUNT],
+    /// Текущее усиление preamp.
+    preamp: f32,
+    /// Усиление preamp, с которого началась рампа.
+    preamp_start: f32,
+    /// Целевое усиление preamp.
+    preamp_target: f32,
+    /// Остаток рампы коэффициентов, сэмплов.
+    ramp_left: u32,
+    /// Длина рампы коэффициентов, сэмплов.
+    ramp_len: u32,
+    /// Вес wet-сигнала: откуда идём.
+    wet_start: f32,
+    /// Вес wet-сигнала: текущий.
+    wet: f32,
+    /// Целевой вес wet-сигнала.
+    wet_target: f32,
+    /// Остаток рампы wet/dry, сэмплов.
+    wet_left: u32,
+    /// Длина рампы wet/dry, сэмплов.
+    wet_len: u32,
+    /// Эквалайзер включён.
+    enabled: bool,
+    /// Все полосы нулевые: цепочка — ровно единичный фильтр.
+    flat: bool,
+}
+
+impl EqProcessor {
+    /// Новый процессор для потока с частотой `sample_rate`.
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            sample_rate,
+            bands: [Band {
+                current: Coefficients::IDENTITY,
+                start: Coefficients::IDENTITY,
+                target: Coefficients::IDENTITY,
+                state: [BiquadState::default(); MAX_CHANNELS],
+                dirty: false,
+            }; BAND_COUNT],
+            preamp: 1.0,
+            preamp_start: 1.0,
+            preamp_target: 1.0,
+            ramp_left: 0,
+            ramp_len: 0,
+            wet_start: 0.0,
+            wet: 0.0,
+            wet_target: 0.0,
+            wet_left: 0,
+            wet_len: 0,
+            enabled: false,
+            flat: true,
+        }
+    }
+
+    /// Применить параметры: пересчитать цели и начать рампу.
+    pub fn set_bands(&mut self, bands: &EqBands) {
+        let mut changed = false;
+        for (index, band) in self.bands.iter_mut().enumerate() {
+            let target = band_coefficients(index, bands.bands[index], self.sample_rate);
+            if target != band.target {
+                // Рампа начинается заново: смена значения во время перехода не
+                // должна сокращать его (`docs/04-audio.md`, §7).
+                band.start = band.current;
+                band.target = target;
+                band.dirty = true;
+                changed = true;
+            }
+        }
+        let preamp = 10f32.powf(bands.preamp_db / 20.0);
+        if preamp != self.preamp_target {
+            self.preamp_start = self.preamp;
+            self.preamp_target = preamp;
+            changed = true;
+        }
+        self.flat = bands.bands.iter().all(|gain| *gain == 0.0) && bands.preamp_db == 0.0;
+        if bands.enabled != self.enabled {
+            self.enabled = bands.enabled;
+            if bands.enabled {
+                // Wet начинается с нуля: состояние фильтров обнулено, чтобы
+                // в кроссфейд не попал «хвост» прежней кривой.
+                self.reset();
+            }
+            self.start_wet_ramp();
+            changed = true;
+        }
+        if changed {
+            self.ramp_len = self.smoothing_samples();
+            self.ramp_left = self.ramp_len;
+        }
+    }
+
+    /// Обнулить состояние фильтров: после seek или смены трека.
+    pub fn reset(&mut self) {
+        for band in &mut self.bands {
+            for state in &mut band.state {
+                state.reset();
+            }
+        }
+    }
+
+    /// Обработать перемеженные кадры на месте.
+    ///
+    /// `samples` — перемеженные кадры: на кадр `channels` сэмплов подряд
+    /// (левый, затем правый) — как в кольце (`docs/04-audio.md`, §1).
+    pub fn process(&mut self, samples: &mut [f32], frames: usize, channels: usize) {
+        if channels == 0 || frames == 0 {
+            return;
+        }
+        let ramp_total = self.ramp_len.max(1) as f32;
+        let wet_total = self.wet_len.max(1) as f32;
+        for frame in 0..frames {
+            let interpolating = self.ramp_left > 0;
+            let t = 1.0 - self.ramp_left as f32 / ramp_total;
+            let progress = 1.0 - self.wet_left as f32 / wet_total;
+            let wet = self.wet_start + (self.wet_target - self.wet_start) * progress;
+            let preamp = self.preamp_start + (self.preamp_target - self.preamp_start) * t;
+            self.preamp = preamp;
+            // Обход: выключенный эквалайзер и плоская кривая не меняют сигнал.
+            let bypass = !interpolating && self.wet_left == 0 && (!self.enabled || self.flat);
+            if !bypass {
+                for channel in 0..channels {
+                    let index = frame * channels + channel;
+                    let dry = samples[index];
+                    let mut value = dry * preamp;
+                    for band in &mut self.bands {
+                        let coefficients = if interpolating && band.dirty {
+                            let interpolated = Coefficients::lerp(&band.start, &band.target, t);
+                            // Живое значение: смена полосы во время перехода
+                            // начинается с него, а не с последнего settled.
+                            band.current = interpolated;
+                            interpolated
+                        } else {
+                            band.current
+                        };
+                        value = band.state[channel].process(value, &coefficients);
+                    }
+                    samples[index] = dry * (1.0 - wet) + value * wet;
+                }
+            }
+            if self.ramp_left > 0 {
+                self.ramp_left -= 1;
+                if self.ramp_left == 0 {
+                    for band in &mut self.bands {
+                        band.current = band.target;
+                        band.dirty = false;
+                    }
+                    self.preamp = self.preamp_target;
+                    self.preamp_start = self.preamp_target;
+                }
+            }
+            if self.wet_left > 0 {
+                self.wet_left -= 1;
+                if self.wet_left == 0 {
+                    self.wet = self.wet_target;
+                }
+            }
+        }
+    }
+
+    /// Начать рампу wet/dry: включение или выключение.
+    fn start_wet_ramp(&mut self) {
+        self.wet_start = self.wet;
+        self.wet_target = if self.enabled { 1.0 } else { 0.0 };
+        self.wet_len = self.smoothing_samples();
+        self.wet_left = self.wet_len;
+    }
+
+    /// Длина рампы в сэмплах: 50 мс при частоте потока.
+    fn smoothing_samples(&self) -> u32 {
+        (SMOOTHING_MS as f32 * self.sample_rate / 1000.0).round() as u32
+    }
+}
+
+/// Коэффициенты полосы: тип по частоте, предохранитель Найквиста.
+fn band_coefficients(index: usize, gain_db: f32, sample_rate: f32) -> Coefficients {
+    let f0 = BAND_FREQUENCIES[index];
+    if f0 >= NYQUIST_GUARD * sample_rate {
+        // Полоса выше предохранителя: обходим.
+        return Coefficients::IDENTITY;
+    }
+    if index == 0 {
+        Coefficients::low_shelf(f0, gain_db, sample_rate)
+    } else if index + 1 == BAND_COUNT {
+        Coefficients::high_shelf(f0, gain_db, sample_rate)
+    } else {
+        Coefficients::peaking(f0, gain_db, BAND_Q, sample_rate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Частота теста, Гц.
+    const RATE: f32 = 48_000.0;
+
+    #[test]
+    fn the_coefficients_reach_the_target_after_fifty_milliseconds() {
+        let mut processor = EqProcessor::new(RATE);
+        processor.set_bands(&EqBands {
+            enabled: true,
+            preamp_db: 0.0,
+            bands: [0.0; BAND_COUNT],
+        });
+        let mut bands = [0.0f32; BAND_COUNT];
+        bands[4] = 20.0;
+        processor.set_bands(&EqBands {
+            enabled: true,
+            preamp_db: 0.0,
+            bands,
+        });
+        assert!(processor.ramp_left > 0, "рампа не началась");
+        assert!(
+            processor.bands[4].current != processor.bands[4].target,
+            "коэффициенты прыгнули к цели мгновенно"
+        );
+
+        let frames = RATE as usize / 10;
+        let mut samples = vec![0.0f32; frames];
+        processor.process(&mut samples, frames, 1);
+        assert_eq!(processor.ramp_left, 0, "рампа не закончилась за 100 мс");
+        assert_eq!(
+            processor.bands[4].current, processor.bands[4].target,
+            "коэффициенты не дошли до цели"
+        );
+    }
+
+    #[test]
+    fn the_band_above_the_nyquist_guard_is_bypassed() {
+        // 16 кГц при 32 кГц — выше предохранителя (0.45·fs = 14.4 кГц).
+        let coefficients = band_coefficients(9, 20.0, 32_000.0);
+        assert_eq!(coefficients, Coefficients::IDENTITY);
+    }
+}
