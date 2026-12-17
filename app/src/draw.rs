@@ -333,6 +333,7 @@ fn apply_playlist_action(
                 ImportChoice::Files => DialogKind::Files,
                 ImportChoice::Folder => DialogKind::Folder,
             });
+            wake_root_for_dialog(ctx);
             changed = true;
         }
         PlaylistAction::MenuClosed => {
@@ -909,17 +910,27 @@ fn open_dialog_mode(modifiers: egui::Modifiers) -> Option<DialogKind> {
 /// Открыть нативное окно ОС выбора файлов или каталога.
 ///
 /// Окно открывает отдельный поток: UI-поток не ждёт его закрытия и окно
-/// приложения продолжает отвечать (INV-4, ADR-0021).
+/// приложения продолжает отвечать (INV-4, ADR-0021). Повторное нажатие
+/// открытое окно не сбрасывает: второе окно не открывает сам `NativeDialog`.
 fn open_file_dialog(ctx: &egui::Context, state: &SharedState, kind: DialogKind) {
     {
         let guard = lock(state);
-        if guard.dialog.is_open() {
-            // Окно уже открыто: повторное нажатие его не сбрасывает.
-            return;
-        }
         guard.dialog.open(kind);
     }
     ctx.request_repaint();
+    wake_root_for_dialog(ctx);
+}
+
+/// Разбудить корневой вьюпорт при открытии нативного окна ОС.
+///
+/// Ответ окна забирает только корневой проход приложения, и он же просит
+/// следующий проход, пока окно открыто. Окно ОС открывается из окна
+/// плейлиста — дочернего вьюпорта, чей запрос перерисовки корневого
+/// вьюпорта не касается. Без пробуждения цепочка опроса не запустится:
+/// окно закрыто, а треки появляются в списке только после следующего
+/// события ввода в главном окне (`docs/05-playlist.md` §2).
+fn wake_root_for_dialog(ctx: &egui::Context) {
+    ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// Зоны ресайза у краёв окна: лево, право, низ.
@@ -996,8 +1007,9 @@ pub fn apply_theme(ctx: &egui::Context, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_dialog::Picker;
     use gladplayer_library::Playlist;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     /// Трек с заданным состоянием файла.
@@ -1373,6 +1385,117 @@ mod tests {
             playlist_empty_state(&state),
             EmptyState::None,
             "есть строки — обычное состояние"
+        );
+    }
+
+    /// Окно-подделка: отвечает сразу, но ответ никто не забирает, поэтому окно
+    /// остаётся открытым и настоящее окно ОС в тесте не появляется.
+    #[derive(Debug)]
+    struct SilentPicker;
+
+    impl Picker for SilentPicker {
+        fn pick(&self, _kind: DialogKind) -> Option<Vec<PathBuf>> {
+            None
+        }
+    }
+
+    /// Записанные запросы перерисовки: обратный вызов egui — единственный
+    /// способ узнать, какой вьюпорт приложение попросило перерисовать.
+    fn record_repaints(ctx: &egui::Context) -> Arc<Mutex<Vec<ViewportId>>> {
+        let seen: Arc<Mutex<Vec<ViewportId>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&seen);
+        ctx.set_request_repaint_callback(move |info: egui::RequestRepaintInfo| {
+            recorder
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(info.viewport_id);
+        });
+        seen
+    }
+
+    /// Был ли запрос перерисовки корневого вьюпорта.
+    fn woke_root(seen: &Arc<Mutex<Vec<ViewportId>>>) -> bool {
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .contains(&ViewportId::ROOT)
+    }
+
+    /// Ввод кадра окна плейлиста: дочерний вьюпорт со своим идентификатором —
+    /// так его запускает eframe.
+    fn playlist_input() -> egui::RawInput {
+        let playlist = windows::PLAYLIST.viewport_id();
+        let info = egui::ViewportInfo {
+            parent: Some(ViewportId::ROOT),
+            ..Default::default()
+        };
+        egui::RawInput {
+            viewport_id: playlist,
+            viewports: [
+                (playlist, info),
+                (ViewportId::ROOT, egui::ViewportInfo::default()),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Пункт меню импорта открывает окно ОС из окна плейлиста — дочернего
+    /// вьюпорта. Ответ окна забирает только корневой проход приложения,
+    /// поэтому открытие должно будить корневой вьюпорт
+    /// (`docs/05-playlist.md` §2).
+    #[test]
+    fn the_import_item_wakes_the_root_viewport() {
+        let ctx = egui::Context::default();
+        let seen = record_repaints(&ctx);
+        let mut state = AppState {
+            import_menu: true,
+            ..AppState::default()
+        };
+        // Окно уже открыто подделкой: второе окно `NativeDialog` не открывает,
+        // и настоящее окно ОС в тесте не появляется.
+        state
+            .dialog
+            .open_with(DialogKind::Folder, Arc::new(SilentPicker));
+        let (client, library) = clients();
+
+        let _ = ctx.run(playlist_input(), |ctx| {
+            apply_playlist_action(
+                ctx,
+                &mut state,
+                PlaylistAction::Import(ImportChoice::Folder),
+                &data(),
+                &client,
+                &library,
+            );
+        });
+
+        assert!(
+            woke_root(&seen),
+            "открытие окна ОС из окна плейлиста должно будить корневой вьюпорт"
+        );
+    }
+
+    /// Горячая клавиша открывает окно ОС из любого окна приложения — в том
+    /// числе из окна плейлиста. Ответ окна забирает только корневой проход,
+    /// поэтому открытие должно будить корневой вьюпорт
+    /// (`docs/05-playlist.md` §2).
+    #[test]
+    fn the_shortcut_wakes_the_root_viewport() {
+        let ctx = egui::Context::default();
+        let seen = record_repaints(&ctx);
+        let state: SharedState = Arc::new(Mutex::new(AppState::default()));
+        lock(&state)
+            .dialog
+            .open_with(DialogKind::Files, Arc::new(SilentPicker));
+
+        let _ = ctx.run(playlist_input(), |ctx| {
+            open_file_dialog(ctx, &state, DialogKind::Files);
+        });
+
+        assert!(
+            woke_root(&seen),
+            "открытие окна ОС горячей клавишей должно будить корневой вьюпорт"
         );
     }
 }
