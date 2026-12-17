@@ -1,4 +1,5 @@
-//! Интеграционные тесты DSP эквалайзера: каскад, сглаживание, сброс и АЧХ.
+//! Интеграционные тесты DSP эквалайзера: каскад, сглаживание, кроссфейд,
+//! сброс и АЧХ.
 //!
 //! Тесты работают через публичный API `EqProcessor`: приватный доступ к
 //! состоянию процессора нужен только юнит-тестам модуля процессора.
@@ -132,6 +133,9 @@ fn the_disabled_processor_leaves_the_signal_untouched() {
     });
     let signal = sine(1000.0, 1024);
     let samples = run(&mut processor, &signal);
+    // Проверяется сигнал, а не обход цепочки: при выключенном эквалайзере
+    // вес wet нулевой, и выход равен сухому сигналу. Обход (цепочка не
+    // считается вовсе) проверяет соседний тест про плоскую кривую.
     assert_eq!(samples, signal, "выключенный эквалайзер меняет сигнал");
 }
 
@@ -153,6 +157,65 @@ fn the_flat_processor_leaves_the_signal_untouched() {
     );
 }
 
+/// Кроссфейд wet/dry: включение и выключение не рвут сигнал, а вес wet
+/// доходит до нуля за 50 мс.
+#[test]
+fn the_crossfade_reaches_the_dry_signal_within_fifty_milliseconds() {
+    let mut bands = [0.0f32; BAND_COUNT];
+    bands[4] = BOOST_DB;
+    let frames = RATE as usize;
+    let signal = sine(SIGNAL_HZ, frames);
+    let mut samples = signal.clone();
+
+    let mut processor = EqProcessor::new(RATE);
+    // Включение: рампа wet 0 → 1 и рампа коэффициентов, обе по 50 мс.
+    processor.set_bands(&EqBands {
+        enabled: true,
+        preamp_db: 0.0,
+        bands,
+    });
+    // Выключение — в пике синуса: там разрыв кроссфейда виден целиком.
+    let switch = 30012;
+    processor.process(&mut samples[..switch], switch, 1);
+    processor.set_bands(&EqBands {
+        enabled: false,
+        preamp_db: 0.0,
+        bands,
+    });
+    processor.process(&mut samples[switch..], frames - switch, 1);
+
+    // Непрерывность: выход меняется не быстрее наклона сигнала. Во время
+    // кроссфейда выход — смесь сухого сигнала и усиленного (+6 дБ), то есть
+    // амплитуда до 2, и наклон до 2·2π·f0/fs = 0.262. Граница — три наклона
+    // сухого сигнала (0.393): запас на переход амплитуды. Сломанный
+    // кроссфейд (переход за один сэмпл) прыгает на ≈1.0 — такой разрыв
+    // тест ловит.
+    let bound = 3.0 * 2.0 * std::f32::consts::PI * SIGNAL_HZ / RATE;
+    let mut steepest = 0.0f32;
+    for index in 0..frames - 1 {
+        steepest = steepest.max((samples[index + 1] - samples[index]).abs());
+    }
+    assert!(
+        steepest < bound,
+        "разрыв в кроссфейде wet/dry: {steepest}, граница {bound}"
+    );
+
+    // Вес wet доходит до нуля за 50 мс (2400 сэмплов): после кроссфейда
+    // выход — сухой сигнал, побайтово.
+    let crossfade = 2_400;
+    assert_eq!(
+        &samples[switch + crossfade..],
+        &signal[switch + crossfade..],
+        "после выключения выход не вернулся к сухому сигналу"
+    );
+    // И не раньше: за сэмпл до конца кроссфейда выход ещё не сухой.
+    assert_ne!(
+        samples[switch + crossfade - 1],
+        signal[switch + crossfade - 1],
+        "кроссфейд закончился раньше 50 мс"
+    );
+}
+
 #[test]
 fn the_reset_clears_the_filter_state() {
     let bands = EqBands {
@@ -163,6 +226,7 @@ fn the_reset_clears_the_filter_state() {
     let signal = sine(1000.0, 512);
     let warmup = sine(1000.0, 4_800);
 
+    // Процессор с историей: прогрев возбудил состояние фильтров.
     let mut processor = EqProcessor::new(RATE);
     processor.set_bands(&bands);
     let mut samples = warmup.clone();
@@ -171,17 +235,19 @@ fn the_reset_clears_the_filter_state() {
     processor.reset();
     let after_reset = run(&mut processor, &signal);
 
-    let mut fresh = EqProcessor::new(RATE);
-    fresh.set_bands(&bands);
-    let mut warm = warmup.clone();
-    let frames = warm.len();
-    fresh.process(&mut warm, frames, 1);
-    fresh.reset();
-    let virgin = run(&mut fresh, &signal);
+    // Процессор без истории: та же кривая, но состояние фильтров не
+    // возбуждалось. Тишина доводит рампу коэффициентов (50 мс), а от тишины
+    // состояние не растёт — оно остаётся нулевым, как у нового процессора.
+    let mut virgin = EqProcessor::new(RATE);
+    virgin.set_bands(&bands);
+    let mut silence = vec![0.0f32; 2_400];
+    let frames = silence.len();
+    virgin.process(&mut silence, frames, 1);
+    let untouched = run(&mut virgin, &signal);
 
     assert_eq!(
-        after_reset, virgin,
-        "после сброса состояние фильтра пустое, как у нового процессора"
+        after_reset, untouched,
+        "после сброса состояние фильтра пустое, как у процессора без истории"
     );
 }
 
@@ -216,7 +282,7 @@ fn the_smoothing_removes_the_jump() {
 
     // Разрыв в самой точке смены: в пике сигнал почти не меняется, значит и
     // выход не должен прыгать. Граница — четыре естественных шага синуса
-    // (0.0341): рампа амплитуцы добавляет не больше (10 − 1) / 2400 ≈ 0.004 на
+    // (0.0341): рампа амплитуды добавляет не больше (10 − 1) / 2400 ≈ 0.004 на
     // сэмпл, остальное — запас. Со сглаживанием скачок 0.0085, при мгновенной
     // смене коэффициентов — 0.1716, и тест падает.
     let natural = (signal[switch] - signal[switch - 1]).abs();
@@ -253,6 +319,16 @@ fn the_response_at_a_peak_band_matches_the_calculated_gain() {
         }
         assert_gain(gain_db_at(index, f0), BOOST_DB);
     }
+}
+
+/// Добротность полосы — √2: отклик пика на 3 дБ ниже пикового там, где даёт
+/// Q = √2, — на 707.6 и 1412.2 Гц (расчёт по cookbook RBJ). Частоты взяты
+/// чётными: при длине измерения 12 000 сэмплов это целые полукорзины ДПФ,
+/// и утечки Гёрцеля нет.
+#[test]
+fn the_response_drops_three_decibels_at_the_half_power_points() {
+    assert_gain(gain_db_at(4, 708.0), BOOST_DB - 3.0);
+    assert_gain(gain_db_at(4, 1412.0), BOOST_DB - 3.0);
 }
 
 #[test]
