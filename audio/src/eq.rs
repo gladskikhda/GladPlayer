@@ -59,6 +59,18 @@ pub struct EqValues {
 /// Число публикуемых значений: флаг, preamp, десять полос.
 const VALUE_COUNT: usize = 2 + BAND_COUNT;
 
+/// Значение для публикации: не-конечное — в ноль, остальное — в диапазон.
+///
+/// Интерфейс может прислать что угодно, а `clamp` для NaN возвращает NaN:
+/// без такой проверки NaN дошёл бы до коэффициентов биквадов и в RT-путь.
+fn publishable_db(value: f32, range_db: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(-range_db, range_db)
+    } else {
+        0.0
+    }
+}
+
 /// Разделяемое состояние параметров эквалайзера.
 ///
 /// Писатель — поток движка, читатель — RT-колбэк. Ни блокировок, ни
@@ -86,24 +98,26 @@ impl EqShared {
 
     /// Опубликовать параметры (писатель — поток движка).
     ///
-    /// Значения вне диапазона ±20 дБ обрезаются: фильтр вне диапазона не
-    /// строим, а лишних сравнений в RT-пути не нужно.
+    /// Значения вне диапазона ±20 дБ обрезаются, не-конечные значения
+    /// отбрасываются в ноль: фильтр вне диапазона не строим, а лишних
+    /// сравнений в RT-пути не нужно.
     pub fn set(&self, bands: &EqBands) {
         self.seq.fetch_add(1, Ordering::AcqRel);
+        // Барьер «маркер → данные»: без него читатель может увидеть новые
+        // значения, не увидев нечётный счётчик, и принять смесь за целый
+        // набор (в ядре Linux — `smp_wmb()` в той же точке).
+        std::sync::atomic::fence(Ordering::Release);
         self.values[0].store(
             f32::from(u8::from(bands.enabled)).to_bits(),
             Ordering::Relaxed,
         );
         self.values[1].store(
-            bands
-                .preamp_db
-                .clamp(-PREAMP_RANGE_DB, PREAMP_RANGE_DB)
-                .to_bits(),
+            publishable_db(bands.preamp_db, PREAMP_RANGE_DB).to_bits(),
             Ordering::Relaxed,
         );
         for (index, gain) in bands.bands.iter().enumerate() {
             self.values[index + 2].store(
-                gain.clamp(-BAND_RANGE_DB, BAND_RANGE_DB).to_bits(),
+                publishable_db(*gain, BAND_RANGE_DB).to_bits(),
                 Ordering::Relaxed,
             );
         }
@@ -196,6 +210,23 @@ mod tests {
         assert!(shared.read(&mut values));
         assert_eq!(values.preamp_db, PREAMP_RANGE_DB);
         assert_eq!(values.bands[0], -BAND_RANGE_DB);
+    }
+
+    /// Не-конечные значения отбрасываются писателем: в ноль.
+    #[test]
+    fn the_non_finite_values_are_rejected() {
+        let shared = EqShared::new();
+        let mut bands = bands_with(0.0);
+        bands.preamp_db = f32::NAN;
+        bands.bands[0] = f32::INFINITY;
+        bands.bands[1] = f32::NEG_INFINITY;
+        shared.set(&bands);
+
+        let mut values = EqValues::default();
+        assert!(shared.read(&mut values));
+        assert_eq!(values.preamp_db, 0.0);
+        assert_eq!(values.bands[0], 0.0);
+        assert_eq!(values.bands[1], 0.0);
     }
 
     /// «Рваный» набор не читается: прежние значения остаются.
