@@ -150,10 +150,21 @@ impl EqProcessor {
     ///
     /// `samples` — перемеженные кадры: на кадр `channels` сэмплов подряд
     /// (левый, затем правый) — как в кольце (`docs/04-audio.md`, §1).
+    ///
+    /// Размеры буферов не проверяются паникой: ошибка вызывающего не должна
+    /// ронять RT-поток — паника в колбэке невозможна по построению
+    /// (`docs/03-architecture.md` §7). Если буфер короче заявленного числа
+    /// кадров, обрабатывается столько кадров, сколько реально помещается;
+    /// если каналов больше `MAX_CHANNELS`, лишние каналы остаются без
+    /// обработки.
     pub fn process(&mut self, samples: &mut [f32], frames: usize, channels: usize) {
         if channels == 0 || frames == 0 {
             return;
         }
+        // Каналов больше, чем состояние фильтров: лишние остаются как есть.
+        let channels = channels.min(MAX_CHANNELS);
+        // Кадров больше, чем помещается в буфер: берём столько, сколько есть.
+        let frames = frames.min(samples.len() / channels);
         let ramp_total = self.ramp_len.max(1) as f32;
         let wet_total = self.wet_len.max(1) as f32;
         for frame in 0..frames {
@@ -245,25 +256,28 @@ mod tests {
     /// Частота теста, Гц.
     const RATE: f32 = 48_000.0;
 
+    /// Набор полос: заданный preamp и усиления полос по списку.
+    fn bands_with(preamp_db: f32, gains: &[(usize, f32)]) -> EqBands {
+        let mut bands = [0.0f32; BAND_COUNT];
+        for (index, gain) in gains {
+            bands[*index] = *gain;
+        }
+        EqBands {
+            enabled: true,
+            preamp_db,
+            bands,
+        }
+    }
+
     #[test]
     fn the_coefficients_reach_the_target_after_fifty_milliseconds() {
         let mut processor = EqProcessor::new(RATE);
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands: [0.0; BAND_COUNT],
-        });
-        let mut bands = [0.0f32; BAND_COUNT];
-        bands[4] = 20.0;
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands,
-        });
+        processor.set_bands(&bands_with(0.0, &[]));
+        processor.set_bands(&bands_with(0.0, &[(4, 20.0)]));
         assert!(processor.ramp_left > 0, "рампа не началась");
         assert!(
             processor.bands[4].current != processor.bands[4].target,
-            "коэффициенты прыгнули к цели мгновенно"
+            "прыгнули к цели"
         );
 
         let frames = RATE as usize / 10;
@@ -272,7 +286,7 @@ mod tests {
         assert_eq!(processor.ramp_left, 0, "рампа не закончилась за 100 мс");
         assert_eq!(
             processor.bands[4].current, processor.bands[4].target,
-            "коэффициенты не дошли до цели"
+            "не дошли до цели"
         );
     }
 
@@ -287,50 +301,30 @@ mod tests {
     #[test]
     fn the_band_in_transition_is_not_rolled_back_by_another_change() {
         let mut processor = EqProcessor::new(RATE);
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands: [0.0; BAND_COUNT],
-        });
-        let mut bands = [0.0f32; BAND_COUNT];
-        bands[4] = 20.0;
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands,
-        });
+        processor.set_bands(&bands_with(0.0, &[]));
+        processor.set_bands(&bands_with(0.0, &[(4, 20.0)]));
         let mut samples = vec![0.0f32; 1200];
         processor.process(&mut samples, 1200, 1);
         let live = processor.bands[4].current;
         assert_ne!(
             live,
             Coefficients::IDENTITY,
-            "коэффициенты полосы 4 не дошли до середины перехода"
+            "не дошли до середины перехода"
         );
 
         // Смена другой полосы перезапускает рампу: полоса 4 продолжает
         // переход от своего живого значения, а не откатывается к началу.
-        let mut bands = [0.0f32; BAND_COUNT];
-        bands[4] = 20.0;
-        bands[6] = 20.0;
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands,
-        });
+        processor.set_bands(&bands_with(0.0, &[(4, 20.0), (6, 20.0)]));
         assert_eq!(
             processor.bands[4].start, live,
-            "рампа полосы 4 началась не от живого значения"
+            "рампа началась не от живого"
         );
         processor.process(&mut samples, 1, 1);
         let next = processor.bands[4].current;
-        assert!(
-            (next.b0 - live.b0).abs() < 1e-3,
-            "коэффициенты полосы 4 откатились: {next:?} против {live:?}"
-        );
+        assert!((next.b0 - live.b0).abs() < 1e-3, "коэффициенты откатились");
         assert_ne!(
             processor.bands[4].current, processor.bands[4].target,
-            "переход полосы 4 закончился"
+            "переход закончился"
         );
     }
 
@@ -338,64 +332,61 @@ mod tests {
     #[test]
     fn the_preamp_in_transition_is_not_rolled_back_by_another_change() {
         let mut processor = EqProcessor::new(RATE);
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 6.0,
-            bands: [0.0; BAND_COUNT],
-        });
+        processor.set_bands(&bands_with(6.0, &[]));
         let mut samples = vec![0.0f32; 1200];
         processor.process(&mut samples, 1200, 1);
         let live = processor.preamp;
         assert!(
             live > 1.0 && live < 10f32.powf(6.0 / 20.0),
-            "preamp не в переходе: {live}"
+            "preamp не в переходе"
         );
 
-        let mut bands = [0.0f32; BAND_COUNT];
-        bands[4] = 20.0;
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 6.0,
-            bands,
-        });
-        assert_eq!(
-            processor.preamp_start, live,
-            "рампа preamp началась не от живого значения"
-        );
+        processor.set_bands(&bands_with(6.0, &[(4, 20.0)]));
+        assert_eq!(processor.preamp_start, live, "рампа preamp не от живого");
         processor.process(&mut samples, 1, 1);
-        assert!(
-            (processor.preamp - live).abs() < 1e-3,
-            "preamp откатился: {} против {live}",
-            processor.preamp
-        );
+        assert!((processor.preamp - live).abs() < 1e-3, "preamp откатился");
     }
 
     /// Вес wet/dry при повторном переключении продолжается от живого.
     #[test]
     fn the_wet_weight_continues_from_the_live_value() {
         let mut processor = EqProcessor::new(RATE);
-        let mut bands = [0.0f32; BAND_COUNT];
-        bands[4] = 6.0;
-        processor.set_bands(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands,
-        });
+        processor.set_bands(&bands_with(0.0, &[(4, 6.0)]));
         let mut samples = vec![0.0f32; 1200];
         processor.process(&mut samples, 1200, 1);
         let live = processor.wet;
-        assert!(live > 0.0 && live < 1.0, "вес wet не в переходе: {live}");
+        assert!(live > 0.0 && live < 1.0, "вес wet не в переходе");
 
         // Выключение на середине кроссфейда: вес продолжается от живого.
         processor.set_bands(&EqBands {
             enabled: false,
-            preamp_db: 0.0,
-            bands,
+            ..bands_with(0.0, &[(4, 6.0)])
         });
-        assert_eq!(
-            processor.wet_start, live,
-            "кроссфейд начался не от живого веса"
-        );
+        assert_eq!(processor.wet_start, live, "кроссфейд не от живого веса");
         assert_eq!(processor.wet_target, 0.0, "вес wet должен идти к нулю");
+    }
+
+    /// Ошибка вызывающего не роняет процессор: короткий буфер и лишние
+    /// каналы обрабатываются без паники.
+    #[test]
+    fn the_wrong_buffer_size_does_not_panic() {
+        let mut processor = EqProcessor::new(RATE);
+        processor.set_bands(&bands_with(0.0, &[(4, 6.0)]));
+
+        // Буфер короче заявленного числа кадров.
+        let mut short = vec![0.5f32; 10];
+        processor.process(&mut short, 100, 2);
+        assert!(
+            short.iter().all(|value| value.is_finite()),
+            "короткий буфер: не-число"
+        );
+
+        // Каналов больше, чем состояние фильтров.
+        let mut wide = vec![0.5f32; 12];
+        processor.process(&mut wide, 4, 3);
+        assert!(
+            wide.iter().all(|value| value.is_finite()),
+            "лишние каналы: не-число"
+        );
     }
 }
