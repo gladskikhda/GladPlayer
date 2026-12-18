@@ -10,7 +10,7 @@ slate/
 ├── audio/                # движок: декодер, ресемплер, EQ, вывод
 ├── library/              # плейлист, метаданные, поиск, M3U
 ├── store/                # конфиг, состояние сессии, миграции
-└── xtask/                # служебные команды: bench, lint-tokens, package
+└── xtask/                # служебные команды: bench, lint-tokens, lint-i18n, plan-check, package
 ```
 
 Зависимости строго в одну сторону: `app → ui → library → store`, `app → audio`,
@@ -68,6 +68,7 @@ pub enum Command {
     Seek { position: Duration },
     SetVolume(f32),          // 0.0..=1.0
     SetEq { bands: EqBands },
+    SetSpectrum { enabled: bool },
     // Next/Prev в M1 приложением не используются: порядок воспроизведения знает `app`,
     // следующий трек присылается через `Prefetch`. Команды остаются под медиа-клавиши M5-2.
     Next, Prev,
@@ -81,6 +82,7 @@ pub enum Event {
     TrackEnded { reason: EndReason },
     Loaded { duration: Option<Duration>, sample_rate: u32, channels: u8, codec: &'static str },
     Underrun { count: u64 },
+    Spectrum { bins: [f32; 48] }, // 30 Гц, M4-5
     /// Устройство вывода потеряно. В M1 событие зарезервировано: драйвер
     /// сообщает об ошибке счётчиком, UI получает `Event::Error`
     /// (`docs/04-audio.md`, §4). Переоткрытие по событию устройства — задача 13.
