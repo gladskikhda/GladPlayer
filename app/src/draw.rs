@@ -111,7 +111,7 @@ fn draw_content(
             let view = eq_content(state, &preset);
             eq::draw(ui, palette, &view);
             let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
-            eq_input::handle(ui, state, &mut client);
+            eq_input::handle(ui, palette, state, &mut client);
         }
         WindowKind::Playlist => {
             // Фильтр применяется в кадре: задержка считается от последнего

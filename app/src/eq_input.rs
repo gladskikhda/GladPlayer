@@ -4,9 +4,13 @@
 //! клик и перетаскивание задают значение, колесо — ±0.5 дБ, двойной клик
 //! по ползунку сбрасывает полосу, «СБРОС» — все значения (INV-5).
 
+use std::time::{Duration, Instant};
+
 use eframe::egui::{self, Pos2, Rect, Vec2};
+use gladplayer_audio::eq::BAND_FREQUENCIES;
 use gladplayer_audio::{BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB};
-use gladplayer_ui::theme;
+use gladplayer_ui::i18n;
+use gladplayer_ui::theme::{self, Palette};
 use gladplayer_ui::widgets::eq;
 
 use crate::audio_client::{self, AudioClient};
@@ -16,6 +20,10 @@ use crate::state::AppState;
 pub const DRAG_STEP_DB: f32 = 0.1;
 /// Шаг колеса над полосой, дБ.
 pub const WHEEL_STEP_DB: f32 = 0.5;
+/// Шаг стрелок клавиатуры, дБ.
+pub const KEY_STEP_DB: f32 = 0.5;
+/// Задержка появления тултипа (`docs/02-ui-spec.md`, §8).
+pub const TOOLTIP_DELAY: Duration = Duration::from_millis(400);
 /// Порог щелчка колеса: прокрутка меньше него — не шаг.
 const SCROLL_CLICK: f32 = 1.0;
 
@@ -63,18 +71,21 @@ fn set_control_db(state: &mut AppState, client: &mut AudioClient, index: usize, 
     audio_client::apply_eq(client, state);
 }
 
-/// Обработать ввод окна эквалайзера: тумблер, сброс и полосы.
-pub fn handle(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) {
+/// Обработать ввод окна эквалайзера: тумблер, сброс, полосы и клавиатуру.
+pub fn handle(ui: &egui::Ui, palette: &Palette, state: &mut AppState, client: &mut AudioClient) {
     let origin = content_origin(ui.max_rect());
     handle_toggle(ui, state, client, origin);
     handle_reset(ui, state, client, origin);
     if !state.eq.enabled {
+        state.eq_hover = None;
         return;
     }
     let scroll = ui.input(|input| input.raw_scroll_delta.y);
     for index in 0..eq::CONTROL_COUNT {
         handle_control(ui, state, client, origin, index, scroll);
     }
+    handle_keys(ui, state, client);
+    draw_tooltip(ui, palette, state);
 }
 
 fn handle_toggle(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient, origin: Pos2) {
@@ -99,15 +110,20 @@ fn handle_reset(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient, o
         )
         .clicked()
     {
-        let flat = EqBands {
-            enabled: state.eq.enabled,
-            preamp_db: 0.0,
-            bands: [0.0; BAND_COUNT],
-        };
-        if flat != state.eq {
-            state.eq = flat;
-            audio_client::apply_eq(client, state);
-        }
+        reset_all(state, client);
+    }
+}
+
+/// Вернуть preamp и все полосы в 0 дБ, сохранив включение.
+fn reset_all(state: &mut AppState, client: &mut AudioClient) {
+    let flat = EqBands {
+        enabled: state.eq.enabled,
+        preamp_db: 0.0,
+        bands: [0.0; BAND_COUNT],
+    };
+    if flat != state.eq {
+        state.eq = flat;
+        audio_client::apply_eq(client, state);
     }
 }
 
@@ -125,6 +141,16 @@ fn handle_control(
         ui.id().with(("eq.control", index)),
         egui::Sense::click_and_drag(),
     );
+    if response.clicked() || response.drag_started() {
+        state.eq_focus = Some(index);
+    }
+    if response.hovered() {
+        if !matches!(state.eq_hover, Some((old, _)) if old == index) {
+            state.eq_hover = Some((index, Instant::now()));
+        }
+    } else if matches!(state.eq_hover, Some((old, _)) if old == index) {
+        state.eq_hover = None;
+    }
     let current = control_norm(state, index);
     if let Some(pointer) = response.interact_pointer_pos {
         if response.double_clicked() && eq::knob_rect(origin, index, current).contains(pointer) {
@@ -145,8 +171,107 @@ fn handle_control(
     }
 }
 
+/// Клавиатура (`docs/02-ui-spec.md`, §3): `Tab` — между полосами,
+/// `↑/↓` — ±0.5 дБ, `0` — сброс полосы, `Shift+0` — всех полос.
+fn handle_keys(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) {
+    let (tab, shift, up, down, zero) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Tab),
+            input.modifiers.shift,
+            input.key_pressed(egui::Key::ArrowUp),
+            input.key_pressed(egui::Key::ArrowDown),
+            input.key_pressed(egui::Key::Num0),
+        )
+    });
+    if tab {
+        let step = if shift { eq::CONTROL_COUNT - 1 } else { 1 };
+        state.eq_focus = Some(match state.eq_focus {
+            Some(index) => (index + step) % eq::CONTROL_COUNT,
+            None if shift => eq::CONTROL_COUNT - 1,
+            None => 0,
+        });
+    }
+    if let Some(index) = state.eq_focus {
+        let delta = if up {
+            KEY_STEP_DB
+        } else if down {
+            -KEY_STEP_DB
+        } else {
+            0.0
+        };
+        if delta != 0.0 {
+            let next = control_db(state, index) + delta;
+            set_control_db(state, client, index, next);
+        }
+        if zero {
+            if shift {
+                reset_all(state, client);
+            } else {
+                set_control_db(state, client, index, 0.0);
+            }
+        }
+    }
+}
+
+/// Текст тултипа над полосой: частота и значение в дБ.
+fn tooltip_text(state: &AppState, index: usize) -> String {
+    let freq = if index == 0 {
+        i18n::t("window.eq.preamp")
+    } else {
+        let hz = BAND_FREQUENCIES[index - 1];
+        if hz >= 1000.0 {
+            i18n::t_with(
+                "window.eq.unit.khz",
+                &[("value", &format!("{:.0}", hz / 1000.0))],
+            )
+        } else {
+            i18n::t_with("window.eq.unit.hz", &[("value", &format!("{hz:.0}"))])
+        }
+    };
+    let db = control_db(state, index);
+    let text = if db == 0.0 {
+        "0.0".to_owned()
+    } else {
+        format!("{db:+.1}").replace('-', "−")
+    };
+    let gain = i18n::t_with("window.eq.unit.db", &[("value", &text)]);
+    i18n::t_with("window.eq.tooltip", &[("freq", &freq), ("gain", &gain)])
+}
+
+/// Показать тултип над полосой после 400 мс наведения.
+fn draw_tooltip(ui: &egui::Ui, palette: &Palette, state: &AppState) {
+    let Some((index, since)) = state.eq_hover else {
+        return;
+    };
+    let elapsed = since.elapsed();
+    if elapsed < TOOLTIP_DELAY {
+        ui.ctx().request_repaint_after(TOOLTIP_DELAY - elapsed);
+        return;
+    }
+    let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    let text = tooltip_text(state, index);
+    eq::draw_tooltip(ui, palette, ui.max_rect(), pointer, &text);
+}
+
 /// Переключить эквалайзер и отправить параметры движку.
 pub fn toggle_eq(state: &mut AppState, client: &mut AudioClient) {
     state.eq.enabled = !state.eq.enabled;
     audio_client::apply_eq(client, state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tooltip_text_has_frequency_and_signed_db() {
+        let mut state = AppState::default();
+        state.eq.bands[4] = 3.5;
+        assert_eq!(tooltip_text(&state, 5), "1 кГц · +3.5 дБ");
+        state.eq.bands[0] = -3.0;
+        assert_eq!(tooltip_text(&state, 1), "60 Гц · −3.0 дБ");
+        assert_eq!(tooltip_text(&state, 0), "PRE · 0.0 дБ");
+    }
 }

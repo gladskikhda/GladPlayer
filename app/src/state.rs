@@ -135,6 +135,10 @@ pub struct AppState {
     pub muted: bool,
     /// Эквалайзер: включение, preamp и десять полос.
     pub eq: EqBands,
+    /// Полоса эквалайзера в фокусе клавиатуры: 0 — preamp, 1..=10 — полосы.
+    pub eq_focus: Option<usize>,
+    /// Полоса под курсором и момент начала наведения — для тултипа.
+    pub eq_hover: Option<(usize, Instant)>,
     /// Счётчик прерываний (underrun) с начала воспроизведения.
     pub underruns: u64,
     /// Ошибка: уже переведённая строка для интерфейса.
@@ -246,6 +250,8 @@ impl Default for AppState {
             volume: DEFAULT_VOLUME,
             muted: false,
             eq: EqBands::default(),
+            eq_focus: None,
+            eq_hover: None,
             underruns: 0,
             error: None,
             codec: None,
