@@ -38,3 +38,11 @@ pub fn config_file() -> Option<PathBuf> {
 pub fn session_file() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("session.json"))
 }
+
+/// Путь к файлу пользовательских пресетов эквалайзера `eq_presets.json`.
+///
+/// Лежит рядом с настройками и сессией (`docs/06-persistence.md`, §1,
+/// §4.1).
+pub fn presets_file() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("eq_presets.json"))
+}
