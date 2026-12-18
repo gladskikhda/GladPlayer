@@ -112,7 +112,7 @@ impl AudioClient {
 
     /// Команды, отправленные клиенту, — для тестов крейта.
     #[cfg(test)]
-    fn sent_commands(&self) -> &[Command] {
+    pub(crate) fn sent_commands(&self) -> &[Command] {
         &self.sent
     }
 }
@@ -373,6 +373,16 @@ fn apply_volume(client: &mut AudioClient, state: &AppState) {
     }
 }
 
+/// Отправить движку состояние эквалайзера.
+///
+/// Команда уходит при каждом изменении: параметры колбэк читает сам
+/// (`docs/04-audio.md`, §7).
+pub fn apply_eq(client: &mut AudioClient, state: &AppState) {
+    if let Err(error) = client.send(Command::SetEq { bands: state.eq }) {
+        tracing::warn!("команда эквалайзера не доставлена: {error}");
+    }
+}
+
 /// Отправить `Prefetch` для следующего трека: он ляжет в pre-roll-кольцо и
 /// даст переход без паузы.
 fn prefetch_next(client: &mut AudioClient, state: &AppState) {
@@ -416,6 +426,7 @@ fn advance(client: &mut AudioClient, state: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gladplayer_audio::EqBands;
     use gladplayer_ui::i18n::Language;
     use std::path::Path;
 
@@ -456,6 +467,32 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Отправленные команды `SetEq` с их полосами.
+    fn sent_eq(client: &AudioClient) -> Vec<EqBands> {
+        client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::SetEq { bands } => Some(*bands),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// После `apply_eq` клиент содержит команду с теми же полосами.
+    #[test]
+    fn apply_eq_sends_the_bands_to_the_engine() {
+        let mut state = AppState::default();
+        state.eq.enabled = true;
+        state.eq.preamp_db = 3.0;
+        state.eq.bands[4] = 6.0;
+        let mut client = AudioClient::new_null();
+
+        apply_eq(&mut client, &state);
+
+        assert_eq!(sent_eq(&client), vec![state.eq]);
     }
 
     /// Позиция не откатывается назад без причины.

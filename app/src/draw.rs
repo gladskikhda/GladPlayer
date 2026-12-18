@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
-use gladplayer_audio::{Command, Transport};
+use gladplayer_audio::{BAND_RANGE_DB, Command, PREAMP_RANGE_DB, Transport};
 use gladplayer_library::{Track, TrackState};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
@@ -22,7 +22,6 @@ use gladplayer_ui::widgets::playlist::{
 use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
 use crate::audio_client::{self, AudioClient};
-use crate::demo;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog::DialogKind;
@@ -85,8 +84,7 @@ pub fn draw_window(
         });
 }
 
-/// Содержимое окна: плеер берёт данные из состояния, остальные окна пока
-/// фиктивные (`crate::demo`).
+/// Содержимое окна: плеер, эквалайзер и плейлист берут данные из состояния.
 ///
 /// Что показывать, решает вызывающий (INV-5): виджет содержимого только
 /// рисует переданные данные.
@@ -107,7 +105,13 @@ fn draw_content(
             draw_session_banner(ui, palette, state);
             handle_player_input(ui, state, &mut client);
         }
-        WindowKind::Equalizer => eq::draw(ui, palette, &demo::equalizer()),
+        WindowKind::Equalizer => {
+            let preset = eq_preset_name(state);
+            let view = eq_content(state, &preset);
+            eq::draw(ui, palette, &view);
+            let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+            handle_eq_input(ui, state, &mut client);
+        }
         WindowKind::Playlist => {
             // Фильтр применяется в кадре: задержка считается от последнего
             // изменения текста (спека вехи §6, `docs/05-playlist.md` §5).
@@ -131,6 +135,62 @@ fn draw_content(
             apply_playlist_action(ui.ctx(), state, action, &data, client, library);
         }
     }
+}
+
+/// Название пресета для окна эквалайзера.
+///
+/// Пресетов в M3-1 нет (M3-3): окно показывает — плоская кривая или своя.
+fn eq_preset_name(state: &AppState) -> String {
+    if state.eq.bands.iter().all(|gain| *gain == 0.0) && state.eq.preamp_db == 0.0 {
+        i18n::t("window.eq.preset.flat")
+    } else {
+        i18n::t("window.eq.preset.custom")
+    }
+}
+
+/// Данные окна эквалайзера из состояния (INV-5).
+///
+/// Значения полос — в долях: виджет ждёт −1..=1, а состояние хранит дБ.
+/// Нормализация — делением на диапазон из крейта `audio`, без литералов
+/// (INV-2).
+fn eq_content<'a>(state: &AppState, preset: &'a str) -> eq::EqView<'a> {
+    eq::EqView {
+        enabled: state.eq.enabled,
+        auto: false,
+        preset,
+        preamp: state.eq.preamp_db / PREAMP_RANGE_DB,
+        bands: std::array::from_fn(|index| state.eq.bands[index] / BAND_RANGE_DB),
+    }
+}
+
+/// Обработать клик по тумблеру `ON` окна эквалайзера.
+///
+/// Прямоугольник считается из констант виджета — так же, как кнопки
+/// проигрывателя считаются из `ui::widgets::player`.
+fn handle_eq_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) {
+    let origin = eq_origin(ui);
+    let on = Rect::from_min_max(
+        origin + Vec2::new(eq::ON_LEFT, eq::TOGGLE_TOP - theme::TITLE_BAR_H),
+        origin + Vec2::new(eq::ON_RIGHT, eq::TOGGLE_BOTTOM - theme::TITLE_BAR_H),
+    );
+    if ui
+        .interact(on, ui.id().with("eq.on"), egui::Sense::click())
+        .clicked()
+    {
+        toggle_eq(state, client);
+    }
+}
+
+/// Переключить эквалайзер и отправить параметры движку.
+fn toggle_eq(state: &mut AppState, client: &mut AudioClient) {
+    state.eq.enabled = !state.eq.enabled;
+    audio_client::apply_eq(client, state);
+}
+
+/// Начало координат содержимого окна эквалайзера.
+fn eq_origin(ui: &egui::Ui) -> Pos2 {
+    let window = ui.max_rect();
+    Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H)
 }
 
 /// Данные окна плейлиста, собранные из состояния (INV-5).
@@ -1497,5 +1557,39 @@ mod tests {
             woke_root(&seen),
             "открытие окна ОС горячей клавишей должно будить корневой вьюпорт"
         );
+    }
+
+    /// Окно эквалайзера берёт значения из состояния, а тумблер отправляет SetEq.
+    #[test]
+    fn the_eq_window_reads_state_and_toggle_sends_set_eq() {
+        let mut state = AppState::default();
+        assert_eq!(eq_preset_name(&state), i18n::t("window.eq.preset.flat"));
+        assert_ne!(i18n::t("window.eq.preset.flat"), "window.eq.preset.flat");
+        assert_ne!(
+            i18n::t("window.eq.preset.custom"),
+            "window.eq.preset.custom"
+        );
+        state.eq.enabled = true;
+        state.eq.preamp_db = PREAMP_RANGE_DB / 2.0;
+        state.eq.bands[4] = -BAND_RANGE_DB / 2.0;
+        let preset = eq_preset_name(&state);
+        assert_eq!(preset, i18n::t("window.eq.preset.custom"));
+        let view = eq_content(&state, &preset);
+        assert!(view.enabled);
+        assert_eq!(view.preamp, 0.5);
+        assert_eq!(view.bands[4], -0.5);
+
+        let mut client = AudioClient::new_null();
+        toggle_eq(&mut state, &mut client);
+        assert!(!state.eq.enabled);
+        let sent: Vec<_> = client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::SetEq { bands } => Some(*bands),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![state.eq]);
     }
 }

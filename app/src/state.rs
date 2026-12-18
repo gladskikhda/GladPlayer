@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Modifiers, Pos2, Vec2};
-use gladplayer_audio::Transport;
+use gladplayer_audio::{EqBands, Transport};
 use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
@@ -133,6 +133,8 @@ pub struct AppState {
     ///
     /// Флаг ставит клик по иконке динамика и клавиша `M`.
     pub muted: bool,
+    /// Эквалайзер: включение, preamp и десять полос.
+    pub eq: EqBands,
     /// Счётчик прерываний (underrun) с начала воспроизведения.
     pub underruns: u64,
     /// Ошибка: уже переведённая строка для интерфейса.
@@ -243,6 +245,7 @@ impl Default for AppState {
             duration: None,
             volume: DEFAULT_VOLUME,
             muted: false,
+            eq: EqBands::default(),
             underruns: 0,
             error: None,
             codec: None,
