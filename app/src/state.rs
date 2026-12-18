@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Modifiers, Pos2, Vec2};
+use gladplayer_audio::spectrum::SMOOTHING;
 use gladplayer_audio::{
     BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB, SPECTRUM_BINS, Transport,
 };
@@ -39,6 +40,30 @@ pub type SharedState = Arc<Mutex<AppState>>;
 
 /// Громкость по умолчанию — как в макете (`docs/02-ui-spec.md`, P-15).
 pub const DEFAULT_VOLUME: f32 = 0.68;
+
+/// Интервал кадра спектра, секунды (≈ 30 Гц).
+const SPECTRUM_FRAME_SECS: f32 = 0.033;
+
+/// Порог, ниже которого значение спектра считается нулём.
+const SPECTRUM_FLOOR: f32 = 0.01;
+
+/// Погасить спектр за время `dt` (пауза, остановка; P-4, D8).
+///
+/// За каждые 33 мс значение умножается на `SMOOTHING` (0.85) —
+/// экспоненциально по `dt`; за секунду спектр гаснет почти до нуля. Значения
+/// ниже 0.01 обнуляются, чтобы полоса не застывала в «почти нуле».
+pub fn decay_spectrum(spectrum: &mut [f32; SPECTRUM_BINS], dt: Duration) {
+    let steps = dt.as_secs_f32() / SPECTRUM_FRAME_SECS;
+    let factor = SMOOTHING.powf(steps);
+    for value in spectrum.iter_mut() {
+        let decayed = *value * factor;
+        *value = if decayed < SPECTRUM_FLOOR {
+            0.0
+        } else {
+            decayed
+        };
+    }
+}
 
 /// Задержка применения поиска, мс (`docs/05-playlist.md` §5).
 pub const SEARCH_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -233,6 +258,8 @@ pub struct AppState {
     pub spectrum: [f32; SPECTRUM_BINS],
     /// Момент последнего обновления спектра от движка.
     pub spectrum_updated: Instant,
+    /// Последнее отправленное движку включение анализатора спектра (M4-5).
+    pub spectrum_enabled: bool,
     /// Плейлист: треки, видимый срез, выделение, порядок воспроизведения.
     ///
     /// Активный трек — `Playlist::current` (идентификатор), а не индекс в
@@ -361,6 +388,7 @@ impl Default for AppState {
             codec: None,
             spectrum: [0.0; SPECTRUM_BINS],
             spectrum_updated: Instant::now(),
+            spectrum_enabled: false,
             playlist: Playlist::new(),
             policy: PlaybackPolicy::default(),
             play_requested: false,

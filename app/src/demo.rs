@@ -39,6 +39,7 @@ pub fn player() -> PlayerView<'static> {
         volume: 0.68,
         muted: false,
         spectrum: spectrum(),
+        energy_saving: false,
     }
 }
 

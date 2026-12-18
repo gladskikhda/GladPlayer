@@ -1161,6 +1161,10 @@ struct PlayerContent<'a> {
     volume: f32,
     /// Флаг mute.
     muted: bool,
+    /// Спектр текущего трека для полосы визуализатора (M4-5).
+    spectrum: [f32; player::SPECTRUM_BARS],
+    /// Режим энергосбережения: статичная полоса спектра.
+    energy_saving: bool,
     /// Ошибка как ключ и подробность: перевод при отрисовке (D5).
     error: Option<&'a AppError>,
 }
@@ -1178,8 +1182,8 @@ impl PlayerContent<'_> {
             loading: self.loading,
             volume: self.volume,
             muted: self.muted,
-            // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
-            spectrum: [0.0; player::SPECTRUM_BARS],
+            spectrum: self.spectrum,
+            energy_saving: self.energy_saving,
         }
     }
 }
@@ -1211,6 +1215,8 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
         loading: state.transport == Transport::Loading,
         volume: state.volume,
         muted: state.muted,
+        spectrum: state.spectrum,
+        energy_saving: state.energy_saving,
         error,
     }
 }
@@ -1840,6 +1846,25 @@ mod tests {
         );
         assert_eq!(content.view().subtitle, content.subtitle);
         assert!(content.error.is_none(), "ошибки быть не должно");
+    }
+
+    /// Спектр и энергосбережение доходят до `PlayerView` (M4-5).
+    #[test]
+    fn player_content_forwards_spectrum_and_energy_saving() {
+        let mut spectrum = [0.0_f32; gladplayer_audio::SPECTRUM_BINS];
+        spectrum[0] = 0.25;
+        spectrum[47] = 1.0;
+        let state = AppState {
+            spectrum,
+            energy_saving: true,
+            ..AppState::default()
+        };
+
+        let content = player_content(&state);
+        let view = content.view();
+
+        assert_eq!(view.spectrum, spectrum);
+        assert!(view.energy_saving);
     }
 
     /// Плейлист из двух треков: один найден поиском.
