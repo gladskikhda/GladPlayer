@@ -13,7 +13,7 @@
 //! События движка — отчёт о состоянии, а не источник истины: интерфейс
 //! читает состояние (`AppState`) и сам решает, что показывать.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::state::{AppError, AppState};
 use gladplayer_audio::engine::Engine;
@@ -173,6 +173,12 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             // языка: переведённая строка в состоянии устарела бы после смены
             // языка (D5).
             state.underruns = count;
+        }
+        Event::Spectrum { bins } => {
+            // Значения спектра — для визуализатора (M4-5); время обновления
+            // нужно затуханию при паузе (задача 11).
+            state.spectrum = bins;
+            state.spectrum_updated = Instant::now();
         }
         Event::DeviceLost => {
             state.error = Some(AppError::new("player.error.device"));
@@ -991,6 +997,24 @@ mod tests {
             sent_prefetches(&client).is_empty(),
             "третий — последний: pre-roll следующего не нужен"
         );
+    }
+
+    /// Событие спектра обновляет бины и время обновления (M4-5).
+    #[test]
+    fn spectrum_event_updates_the_state() {
+        let mut state = AppState {
+            spectrum_updated: Instant::now() - Duration::from_secs(10),
+            ..AppState::default()
+        };
+        let before = state.spectrum_updated;
+        let mut bins = [0.0_f32; gladplayer_audio::SPECTRUM_BINS];
+        bins[7] = 0.75;
+        let mut client = AudioClient::new_null();
+
+        apply_event(Event::Spectrum { bins }, &mut state, &mut client);
+
+        assert_eq!(state.spectrum, bins);
+        assert!(state.spectrum_updated > before);
     }
 
     /// Очередь не дублирует трек и не принимает текущий (D2).

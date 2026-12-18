@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::spectrum::SPECTRUM_BINS;
+
 /// Причина окончания трека.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndReason {
@@ -40,6 +42,11 @@ pub enum Event {
     Underrun {
         /// Суммарное число голодних кадров с начала воспроизведения.
         count: u64,
+    },
+    /// Спектр для визуализатора, 30 Гц (`docs/04-audio.md`, §8).
+    Spectrum {
+        /// Значения 48 лог-групп в диапазоне `0.0..=1.0`.
+        bins: [f32; SPECTRUM_BINS],
     },
     /// Устройство вывода потеряно.
     DeviceLost,

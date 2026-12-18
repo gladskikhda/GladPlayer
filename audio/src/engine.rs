@@ -20,6 +20,7 @@ use crate::output::{DEFAULT_SAMPLE_RATE, OutputBackend, OutputHandle, RenderFn, 
 use crate::ring::{
     PREFILL_FRAMES, RING_WRITE_FRAMES, RingConsumer, RingFull, RingProducer, UnderrunCounter,
 };
+use crate::spectrum::{RATE_HZ as SPECTRUM_RATE_HZ, SPECTRUM_BINS, SpectrumAnalyzer};
 use crate::track::TrackSource;
 
 /// Частота событий позиции.
@@ -595,6 +596,58 @@ impl Shared {
     }
 }
 
+/// Анализатор спектра в декодер-потоке и признак его включения.
+///
+/// Живёт вне `DecoderState`: команда `SetSpectrum` действует и до загрузки
+/// трека, а при выключении анализатор освобождается (D8).
+struct SpectrumFeed {
+    /// Включён ли спектр последней командой `SetSpectrum`.
+    enabled: bool,
+    /// Анализатор; `None` — выключен и освобождён.
+    analyzer: Option<SpectrumAnalyzer>,
+}
+
+impl SpectrumFeed {
+    /// Выключенный анализатор.
+    fn new() -> Self {
+        Self {
+            enabled: false,
+            analyzer: None,
+        }
+    }
+
+    /// Применить команду `SetSpectrum`: создать/сбросить или освободить.
+    fn set_enabled(&mut self, enabled: bool, sample_rate: u32) {
+        self.enabled = enabled;
+        if enabled {
+            match self.analyzer.as_mut() {
+                Some(analyzer) => analyzer.reset(),
+                None => self.analyzer = Some(SpectrumAnalyzer::new(sample_rate)),
+            }
+        } else {
+            self.analyzer = None;
+        }
+    }
+
+    /// Сбросить буфер и сглаживание при загрузке, перемотке и остановке.
+    fn reset(&mut self) {
+        if let Some(analyzer) = self.analyzer.as_mut() {
+            analyzer.reset();
+        }
+    }
+
+    /// Подать кадры текущего трека (не больше интервала за вызов).
+    ///
+    /// Темп событий задаёт сам анализатор — один расчёт на интервал
+    /// `rate / 30` сэмплов (`RATE_HZ`), то есть ≈ 30 Гц.
+    fn push(&mut self, frames: &[f32], channels: usize) -> Option<[f32; SPECTRUM_BINS]> {
+        if !self.enabled {
+            return None;
+        }
+        self.analyzer.as_mut()?.push(frames, channels)
+    }
+}
+
 /// Главный цикл декодер-потока.
 fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
     let DecoderContext {
@@ -668,6 +721,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
     };
 
     let mut state: Option<DecoderState> = None;
+    let mut spectrum = SpectrumFeed::new();
     let mut last_position = Instant::now();
     let mut last_underrun = Instant::now();
 
@@ -681,6 +735,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                 &mut state,
                 &mut write_ring,
                 &decoded,
+                &mut spectrum,
                 &shared,
                 &events,
                 &events_in,
@@ -722,7 +777,14 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                     &mut prefill_producer
                 };
                 decode_step(
-                    &mut state, current, &decoded, channels, &shared, &events, &events_in,
+                    &mut state,
+                    current,
+                    &decoded,
+                    channels,
+                    &mut spectrum,
+                    &shared,
+                    &events,
+                    &events_in,
                 );
             }
             // Источник текущего трека исчерпан: колбэк узнаёт об этом флагом
@@ -768,6 +830,9 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                             &prefill_producer,
                             &shared,
                         ) {
+                            // Новый трек: сглаживание и кольцо анализатора
+                            // начинаются заново (D8).
+                            spectrum.reset();
                             // Событие загрузки — на каждый трек: и при явной
                             // загрузке, и при авто-переходе. Без него
                             // длительность и кодек в интерфейсе остались бы
@@ -851,6 +916,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                 &mut state,
                 &mut write_ring,
                 &decoded,
+                &mut spectrum,
                 &shared,
                 &events,
                 &events_in,
@@ -868,6 +934,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
             &mut state,
             &mut write_ring,
             &decoded,
+            &mut spectrum,
             &shared,
             &events,
             &events_in,
@@ -1066,11 +1133,16 @@ fn frames_used(ring: usize, producer: &RingProducer, prefill_producer: &RingProd
 }
 
 /// Декодировать очередной блок и записать его в кольцо.
+// Восемь аргументов — части одного контекста декодер-потока (состояние,
+// кольцо, счётчик, спектр, общий контекст и канал событий); структура-обёртка
+// только раздувает сигнатуры вызовов.
+#[allow(clippy::too_many_arguments)]
 fn decode_step(
     state: &mut Option<DecoderState>,
     producer: &mut RingProducer,
     decoded: &AtomicU64,
     channels: usize,
+    spectrum: &mut SpectrumFeed,
     shared: &Shared,
     events: &Sender<Event>,
     events_in: &Receiver<Event>,
@@ -1107,6 +1179,16 @@ fn decode_step(
     match decode_block(current) {
         Ok(Some(block)) => {
             current.pending = block;
+            // Спектр — только для текущего трека (pre-roll в анализатор не
+            // попадает): его кадры идут в отдельный `fill_prefill` (D8).
+            // Порция не больше интервала `rate / 30`: иначе блок FLAC на
+            // 4096 кадров давал бы один расчёт вместо двух-трёх.
+            let chunk = (shared.output_rate as usize / SPECTRUM_RATE_HZ as usize).max(1) * channels;
+            for part in current.pending.chunks(chunk) {
+                if let Some(bins) = spectrum.push(part, channels) {
+                    send_event(events, events_in, Event::Spectrum { bins });
+                }
+            }
             let written = flush_pending(producer, &mut current.pending, channels);
             decoded.fetch_add(written as u64, Ordering::Relaxed);
         }
@@ -1378,11 +1460,16 @@ fn decode_next_of(decoder: &mut Box<dyn TrackDecoder>) -> Result<Option<Vec<f32>
 }
 
 /// Применить команду к состоянию декодера.
+// Восемь аргументов — части одного контекста декодер-потока (состояние,
+// кольцо, счётчик, спектр, общий контекст и канал событий); структура-обёртка
+// только раздувает сигнатуры вызовов.
+#[allow(clippy::too_many_arguments)]
 fn apply(
     command: Command,
     state: &mut Option<DecoderState>,
     write_ring: &mut usize,
     decoded: &AtomicU64,
+    spectrum: &mut SpectrumFeed,
     shared: &Shared,
     events: &Sender<Event>,
     events_in: &Receiver<Event>,
@@ -1412,6 +1499,7 @@ fn apply(
             // Состояние фильтров эквалайзера обнуляется: «хвост» прежнего
             // трека в новом не нужен (`docs/04-audio.md`, §7).
             shared.eq.request_reset();
+            spectrum.reset();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
@@ -1490,6 +1578,7 @@ fn apply(
             // Сигнал обрывается: состояние фильтров не переживает обрыв
             // (`docs/04-audio.md`, §7).
             shared.eq.request_reset();
+            spectrum.reset();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
@@ -1502,6 +1591,11 @@ fn apply(
             // Громкость живёт в микшере: колбэк читает её из атомиков, без
             // блокировки в RT-пути (INV-3).
             shared.mixer.set_volume(volume);
+        }
+        Command::SetSpectrum { enabled } => {
+            // Анализатор создаётся и освобождается здесь, в потоке декодера:
+            // RT-колбэк и INV-3 не затрагиваются (D8).
+            spectrum.set_enabled(enabled, shared.output_rate);
         }
         Command::Seek { position } => {
             let Some(current) = state.as_mut() else {
@@ -1550,6 +1644,7 @@ fn apply(
             shared.request_flush();
             // После перемотки прежний «хвост» фильтров не нужен.
             shared.eq.request_reset();
+            spectrum.reset();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
@@ -2125,8 +2220,8 @@ mod transition {
     use std::time::Duration;
 
     use super::{
-        DecoderState, RING_PLAY, Shared, Transport, apply, build_render, fill_prefill,
-        switch_to_prefill,
+        DecoderState, RING_PLAY, Shared, SpectrumFeed, Transport, apply, build_render,
+        fill_prefill, switch_to_prefill,
     };
     use crate::command::Command;
     use crate::decode::{SilenceDecoder, TrackDecoder};
@@ -2337,6 +2432,7 @@ mod transition {
         );
 
         // Приложение сменило выбор: пришёл другой трек.
+        let mut spectrum = SpectrumFeed::new();
         apply(
             Command::Prefetch {
                 source: TrackSource::Silent {
@@ -2346,6 +2442,7 @@ mod transition {
             &mut state,
             &mut write_ring,
             &decoded,
+            &mut spectrum,
             &shared,
             &events,
             &events_in,
@@ -2602,12 +2699,14 @@ mod transition {
             let mut state = state();
             let mut write_ring = 0usize;
             let decoded = AtomicU64::new(0);
+            let mut spectrum = SpectrumFeed::new();
             let (events, events_in) = crossbeam_channel::bounded(16);
             apply(
                 command,
                 &mut state,
                 &mut write_ring,
                 &decoded,
+                &mut spectrum,
                 &shared,
                 &events,
                 &events_in,

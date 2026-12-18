@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Modifiers, Pos2, Vec2};
-use gladplayer_audio::{BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB, Transport};
+use gladplayer_audio::{
+    BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB, SPECTRUM_BINS, Transport,
+};
 use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
@@ -227,6 +229,10 @@ pub struct AppState {
     pub error: Option<AppError>,
     /// Кодек текущего трека — для бейджа в интерфейсе.
     pub codec: Option<String>,
+    /// Текущие значения спектра для визуализатора (M4-5): 48 бинов 0..=1.
+    pub spectrum: [f32; SPECTRUM_BINS],
+    /// Момент последнего обновления спектра от движка.
+    pub spectrum_updated: Instant,
     /// Плейлист: треки, видимый срез, выделение, порядок воспроизведения.
     ///
     /// Активный трек — `Playlist::current` (идентификатор), а не индекс в
@@ -353,6 +359,8 @@ impl Default for AppState {
             underruns: 0,
             error: None,
             codec: None,
+            spectrum: [0.0; SPECTRUM_BINS],
+            spectrum_updated: Instant::now(),
             playlist: Playlist::new(),
             policy: PlaybackPolicy::default(),
             play_requested: false,
