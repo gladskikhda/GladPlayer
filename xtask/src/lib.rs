@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod fixtures;
+pub mod lint_i18n;
 pub mod lint_tokens;
 pub mod plan_check;
 

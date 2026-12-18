@@ -4,12 +4,13 @@
 //!
 //! ```text
 //! cargo run -p xtask -- lint-tokens
+//! cargo run -p xtask -- lint-i18n
 //! cargo run -p xtask -- fixtures
 //! ```
 
 use std::process::ExitCode;
 
-use xtask::{fixtures, lint_tokens, plan_check, workspace_root};
+use xtask::{fixtures, lint_i18n, lint_tokens, plan_check, workspace_root};
 
 /// Команда `lint-tokens`: цвет вне `ui::theme` — нарушение INV-1.
 fn lint_tokens() -> ExitCode {
@@ -32,6 +33,30 @@ fn lint_tokens() -> ExitCode {
         );
     }
     println!("lint-tokens: нарушений — {}", violations.len());
+    ExitCode::FAILURE
+}
+
+/// Команда `lint-i18n`: строки интерфейса только через i18n (INV-9).
+fn lint_i18n() -> ExitCode {
+    let root = workspace_root();
+    let violations = lint_i18n::check_tree(&root);
+
+    if violations.is_empty() {
+        println!("lint-i18n: нарушений не найдено");
+        return ExitCode::SUCCESS;
+    }
+
+    for violation in &violations {
+        println!(
+            "{}:{}:{}: [{}] {}",
+            violation.path.display(),
+            violation.line,
+            violation.column,
+            violation.rule,
+            violation.message
+        );
+    }
+    println!("lint-i18n: нарушений — {}", violations.len());
     ExitCode::FAILURE
 }
 
@@ -90,6 +115,7 @@ fn usage() {
     println!();
     println!("Команды:");
     println!("  lint-tokens   проверить, что цвет задан только через ui::theme (INV-1)");
+    println!("  lint-i18n     проверить, что строки интерфейса только через i18n (INV-9)");
     println!("  plan-check    сверить код в плане вехи с репозиторием");
     println!("  fixtures      собрать набор тестовых файлов в target/fixtures");
 }
@@ -98,6 +124,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("lint-tokens") => lint_tokens(),
+        Some("lint-i18n") => lint_i18n(),
         Some("plan-check") => plan_check(args.get(1).map(String::as_str)),
         Some("fixtures") => fixtures(),
         Some("help" | "--help" | "-h") => {
