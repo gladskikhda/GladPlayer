@@ -13,6 +13,7 @@ use gladplayer_audio::{BAND_RANGE_DB, Command, PREAMP_RANGE_DB, Transport};
 use gladplayer_library::{Track, TrackState};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
+use gladplayer_ui::widgets::about::{self, AboutAction, AboutView};
 use gladplayer_ui::widgets::eq::{self, EqAction, EqPresetItem, EqSaveDialog};
 use gladplayer_ui::widgets::frame::{self, FrameAction, FrameButton, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
@@ -23,13 +24,14 @@ use gladplayer_ui::widgets::playlist::{
 use gladplayer_ui::widgets::{player, playlist, playlist_rows, text};
 
 use crate::audio_client::{self, AudioClient};
+use crate::brand;
 use crate::eq_input;
 use crate::eq_presets::{PresetNameError, builtin_presets};
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog::DialogKind;
 use crate::reveal;
-use crate::state::{AppState, SharedState, WindowBox, lock};
+use crate::state::{AppError, AppState, SharedState, WindowBox, lock};
 use crate::tooltip::{self, FrameTip, Hover, PlayerTip, PlaylistTip, Target};
 use crate::windows::{self, WindowOutcome, WindowSpec};
 
@@ -97,6 +99,138 @@ pub fn draw_window(
         });
 }
 
+/// Нарисовать окно «О программе»: рамка, содержимое и действия (D3).
+///
+/// Окно — отдельный frameless-вьюпорт, позиция и размер не сохраняются.
+/// Виджет возвращает действие, политику применяет крейт `app` (INV-5).
+pub fn draw_about_window(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+) {
+    let theme = {
+        let guard = lock(state);
+        Theme::resolve(guard.theme, guard.system_dark)
+    };
+    handle_shortcuts(ctx, state, client);
+    if ctx.input(|input| input.viewport().close_requested()) {
+        apply_about_action(ctx, state, AboutAction::Close);
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ctx, |ui| {
+            let palette = theme.palette;
+            let outcome = WindowFrame::new(i18n::t(windows::ABOUT_TITLE_KEY)).show(ui, palette);
+            match outcome.action {
+                FrameAction::Close => apply_about_action(ctx, state, AboutAction::Close),
+                FrameAction::Minimize => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                FrameAction::Maximize | FrameAction::None => {}
+            }
+            let (language, energy_saving) = {
+                let guard = lock(state);
+                (guard.language, guard.energy_saving)
+            };
+            let view = AboutView {
+                name: brand::APP_NAME,
+                version: brand::APP_VERSION,
+                language,
+                energy_saving,
+            };
+            let action = about::draw(ui, palette, &view);
+            apply_about_action(ctx, state, action);
+            frame::draw_border(ui, palette);
+        });
+}
+
+/// Применить действие окна «О программе» (D3, D5).
+fn apply_about_action(ctx: &egui::Context, state: &SharedState, action: AboutAction) {
+    match action {
+        AboutAction::None => {}
+        AboutAction::Close => {
+            lock(state).show_about = false;
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        AboutAction::SetLanguage(language) => {
+            let changed = {
+                let mut guard = lock(state);
+                if guard.language == language {
+                    false
+                } else {
+                    guard.language = language;
+                    guard.dirty = true;
+                    true
+                }
+            };
+            if changed {
+                i18n::set_language(language);
+                let (show_eq, show_playlist, show_about) = {
+                    let guard = lock(state);
+                    (guard.show_eq, guard.show_playlist, guard.show_about)
+                };
+                retitle_visible_windows(ctx, show_eq, show_playlist, show_about);
+                repaint_visible_windows(ctx, show_eq, show_playlist, show_about);
+            }
+        }
+        AboutAction::ToggleEnergySaving => {
+            let (show_eq, show_playlist, show_about) = {
+                let mut guard = lock(state);
+                guard.energy_saving = !guard.energy_saving;
+                guard.dirty = true;
+                (guard.show_eq, guard.show_playlist, guard.show_about)
+            };
+            repaint_visible_windows(ctx, show_eq, show_playlist, show_about);
+        }
+    }
+}
+
+/// Обновить заголовки видимых окон после смены языка (D5).
+fn retitle_visible_windows(
+    ctx: &egui::Context,
+    show_eq: bool,
+    show_playlist: bool,
+    show_about: bool,
+) {
+    if show_eq {
+        ctx.send_viewport_cmd_to(
+            windows::EQUALIZER.viewport_id(),
+            egui::ViewportCommand::Title(i18n::t(windows::EQUALIZER.title_key)),
+        );
+    }
+    if show_playlist {
+        ctx.send_viewport_cmd_to(
+            windows::PLAYLIST.viewport_id(),
+            egui::ViewportCommand::Title(i18n::t(windows::PLAYLIST.title_key)),
+        );
+    }
+    if show_about {
+        ctx.send_viewport_cmd_to(
+            windows::about_viewport_id(),
+            egui::ViewportCommand::Title(i18n::t(windows::ABOUT_TITLE_KEY)),
+        );
+    }
+}
+
+/// Попросить перерисовку всех видимых окон после смены языка/флага (D5).
+fn repaint_visible_windows(
+    ctx: &egui::Context,
+    show_eq: bool,
+    show_playlist: bool,
+    show_about: bool,
+) {
+    ctx.request_repaint_of(ViewportId::ROOT);
+    if show_eq {
+        ctx.request_repaint_of(windows::EQUALIZER.viewport_id());
+    }
+    if show_playlist {
+        ctx.request_repaint_of(windows::PLAYLIST.viewport_id());
+    }
+    if show_about {
+        ctx.request_repaint_of(windows::about_viewport_id());
+    }
+}
+
 /// Содержимое окна: плеер, эквалайзер и плейлист берут данные из состояния.
 ///
 /// Что показывать, решает вызывающий (INV-5): виджет содержимого только
@@ -113,7 +247,7 @@ fn draw_content(
         WindowKind::Player => {
             let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
             let content = player_content(state);
-            player::draw(ui, palette, &content.view);
+            player::draw(ui, palette, &content.view());
             draw_error(ui, palette, &content);
             draw_session_banner(ui, palette, state);
             handle_player_input(ui, state, &mut client);
@@ -318,18 +452,18 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
         theme::TypeScale::subheading(),
         player::TRACK_TITLE_MAX_W,
     );
-    if !content.view.title.is_empty()
+    if !content.title.is_empty()
         && title_rect.contains(pointer)
         && text::is_truncated(
             ui,
-            content.view.title,
+            content.title,
             theme::bold_font(theme::TypeScale::subheading()),
             player::TRACK_TITLE_MAX_W,
         )
     {
         return Some((
             Target::Player(PlayerTip::Title),
-            content.view.title.to_owned(),
+            content.title.to_owned(),
             pointer,
         ));
     }
@@ -341,24 +475,24 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
         theme::TypeScale::footnote(),
         player::TRACK_TITLE_MAX_W,
     );
-    if !content.view.subtitle.is_empty()
+    if !content.subtitle.is_empty()
         && subtitle_rect.contains(pointer)
         && text::is_truncated(
             ui,
-            content.view.subtitle,
+            &content.subtitle,
             theme::body_font(theme::TypeScale::footnote()),
             player::TRACK_TITLE_MAX_W,
         )
     {
         return Some((
             Target::Player(PlayerTip::Subtitle),
-            content.view.subtitle.to_owned(),
+            content.subtitle.to_owned(),
             pointer,
         ));
     }
 
     if let Some(error) = content.error {
-        let message = format!("{}: {}", i18n::t("player.error.label"), error);
+        let message = format!("{}: {}", i18n::t("player.error.label"), error.message());
         if subtitle_rect.contains(pointer)
             && text::is_truncated(
                 ui,
@@ -1008,39 +1142,74 @@ fn format_time(duration: Duration) -> String {
 
 /// Данные окна проигрывателя из состояния (INV-5).
 struct PlayerContent<'a> {
-    /// Данные виджета.
-    view: PlayerView<'a>,
-    /// Сообщение об ошибке — если есть.
-    error: Option<&'a str>,
+    /// Название текущего трека (пусто — ничего не играет).
+    title: &'a str,
+    /// Подзаголовок: счётчик прерываний, собранный на текущем языке.
+    subtitle: String,
+    /// Кодек текущего трека.
+    codec: &'a str,
+    /// Позиция воспроизведения.
+    position: Duration,
+    /// Длительность текущего трека.
+    duration: Duration,
+    /// Идёт ли воспроизведение.
+    playing: bool,
+    /// Идёт ли открытие трека.
+    loading: bool,
+    /// Громкость 0.0..=1.0.
+    volume: f32,
+    /// Флаг mute.
+    muted: bool,
+    /// Ошибка как ключ и подробность: перевод при отрисовке (D5).
+    error: Option<&'a AppError>,
+}
+
+impl PlayerContent<'_> {
+    /// Данные виджета проигрывателя, собранные из состояния.
+    fn view(&self) -> PlayerView<'_> {
+        PlayerView {
+            title: self.title,
+            subtitle: &self.subtitle,
+            codec: self.codec,
+            position: self.position,
+            duration: self.duration,
+            playing: self.playing,
+            loading: self.loading,
+            volume: self.volume,
+            muted: self.muted,
+            // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
+            spectrum: [0.0; player::SPECTRUM_BARS],
+        }
+    }
 }
 
 /// Собрать данные окна проигрывателя из состояния (INV-5).
 ///
 /// Ошибка из состояния занимает место подзаголовка: счётчик прерываний при
-/// ошибке не показывается — ошибка важнее.
+/// ошибке не показывается — ошибка важнее. Подзаголовок собирается из
+/// `state.underruns` и текущего языка, а не хранится переведённым в
+/// состоянии (D5).
 fn player_content(state: &AppState) -> PlayerContent<'_> {
-    let error = state.error.as_deref();
+    let error = state.error.as_ref();
+    let subtitle = if error.is_none() && state.underruns > 0 {
+        format!("{}: {}", i18n::t("player.underruns"), state.underruns)
+    } else {
+        String::new()
+    };
     PlayerContent {
-        view: PlayerView {
-            title: state
-                .playlist
-                .current()
-                .map(|track| track.title.as_str())
-                .unwrap_or(""),
-            subtitle: match error {
-                Some(_) => "",
-                None => state.subtitle.as_deref().unwrap_or(""),
-            },
-            codec: state.codec.as_deref().unwrap_or(""),
-            position: state.position,
-            duration: state.duration.unwrap_or(Duration::ZERO),
-            playing: state.transport == Transport::Playing,
-            loading: state.transport == Transport::Loading,
-            volume: state.volume,
-            muted: state.muted,
-            // Спектр придёт вместе с анализатором (M3): пока полоса пуста.
-            spectrum: [0.0; player::SPECTRUM_BARS],
-        },
+        title: state
+            .playlist
+            .current()
+            .map(|track| track.title.as_str())
+            .unwrap_or(""),
+        subtitle,
+        codec: state.codec.as_deref().unwrap_or(""),
+        position: state.position,
+        duration: state.duration.unwrap_or(Duration::ZERO),
+        playing: state.transport == Transport::Playing,
+        loading: state.transport == Transport::Loading,
+        volume: state.volume,
+        muted: state.muted,
         error,
     }
 }
@@ -1048,8 +1217,8 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
 /// Сообщение об ошибке — подписью в окне проигрывателя.
 ///
 /// Место — подзаголовок окна: там же счётчик прерываний, но при ошибке он
-/// не нужен. Цвет — `palette.error` (INV-1), текст уже переведён (INV-9):
-/// приложение само собирает его из ключа и пути (`app/src/library_client.rs`).
+/// не нужен. Цвет — `palette.error` (INV-1), текст переводится в момент
+/// отрисовки из ключа и подробности (INV-9, D5).
 ///
 /// Баннера ошибок в макете нет (`docs/02-ui-spec.md`, §2): сообщение показано
 /// минимально — одной строкой на месте подзаголовка. Полноценный баннер
@@ -1059,7 +1228,7 @@ fn draw_error(ui: &egui::Ui, palette: &theme::Palette, content: &PlayerContent<'
         return;
     };
     let origin = player_origin(ui);
-    let message = format!("{}: {}", i18n::t("player.error.label"), error);
+    let message = format!("{}: {}", i18n::t("player.error.label"), error.message());
     text::draw_truncated(
         ui,
         origin + Vec2::new(player::SUBTITLE_X, player::SUBTITLE_Y - theme::TITLE_BAR_H),
@@ -1391,6 +1560,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
     let mut open = None;
     let mut mute = false;
     let mut dismiss = false;
+    let mut toggle_about = false;
     ctx.input(|input| {
         if input.key_pressed(egui::Key::E) {
             changed = Some(WindowKind::Equalizer);
@@ -1404,12 +1574,26 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
             // `M` — звук: то же, что клик по иконке динамика (P-15).
             mute = true;
         }
+        if input.key_pressed(egui::Key::F1) {
+            toggle_about = true;
+        }
         if input.key_pressed(egui::Key::Escape) {
             // `Esc` убирает тултип (D1): возвращается, только когда курсор
             // уйдёт с цели.
             dismiss = true;
         }
     });
+    if toggle_about {
+        let shown = {
+            let mut guard = lock(state);
+            guard.show_about = !guard.show_about;
+            guard.show_about
+        };
+        ctx.request_repaint_of(ViewportId::ROOT);
+        if shown {
+            ctx.request_repaint_of(windows::about_viewport_id());
+        }
+    }
     if let Some(kind) = changed {
         windows::toggle(state, kind);
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -1421,9 +1605,17 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
         ctx.request_repaint();
     }
     if dismiss {
-        let mut guard = lock(state);
-        tooltip::dismiss(&mut guard, Instant::now());
+        let was_about = {
+            let mut guard = lock(state);
+            let was_about = guard.show_about;
+            guard.show_about = false;
+            tooltip::dismiss(&mut guard, Instant::now());
+            was_about
+        };
         ctx.request_repaint();
+        if was_about {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
     }
     if let Some(kind) = open {
         // Диалог живёт в окне плейлиста: если окно скрыто, его надо показать
@@ -1614,19 +1806,19 @@ mod tests {
     #[test]
     fn an_error_reaches_the_drawing_data() {
         let state = AppState {
-            error: Some("Не удалось прочитать каталог".to_owned()),
+            error: Some(AppError::new("library.error.scan")),
             ..AppState::default()
         };
 
         let content = player_content(&state);
 
         assert_eq!(
-            content.error,
-            Some("Не удалось прочитать каталог"),
+            content.error.map(|error| error.key),
+            Some("library.error.scan"),
             "ошибка не попала в данные отрисовки"
         );
         assert!(
-            content.view.subtitle.is_empty(),
+            content.view().subtitle.is_empty(),
             "подзаголовок уступает место ошибке"
         );
     }
@@ -1635,13 +1827,17 @@ mod tests {
     #[test]
     fn a_subtitle_is_kept_without_an_error() {
         let state = AppState {
-            subtitle: Some("прерывания: 3".to_owned()),
+            underruns: 3,
             ..AppState::default()
         };
 
         let content = player_content(&state);
 
-        assert_eq!(content.view.subtitle, "прерывания: 3");
+        assert_eq!(
+            content.subtitle,
+            format!("{}: 3", i18n::t("player.underruns"))
+        );
+        assert_eq!(content.view().subtitle, content.subtitle);
         assert!(content.error.is_none(), "ошибки быть не должно");
     }
 

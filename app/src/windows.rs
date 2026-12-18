@@ -39,6 +39,17 @@ pub const EQUALIZER: WindowSpec = WindowSpec {
     minimum: None,
 };
 
+/// Ключ заголовка окна «О программе» (D3).
+pub const ABOUT_TITLE_KEY: &str = "about.title";
+
+/// Устойчивый идентификатор вьюпорта окна «О программе».
+///
+/// Окно не входит в `WindowKind` и в сохраняемую геометрию: оно живёт
+/// только пока открыто (D3).
+pub fn about_viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("gladplayer/about")
+}
+
 /// Плейлист — единственное ресайзное окно.
 pub const PLAYLIST: WindowSpec = WindowSpec {
     kind: WindowKind::Playlist,

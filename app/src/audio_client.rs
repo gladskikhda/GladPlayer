@@ -15,13 +15,11 @@
 
 use std::time::Duration;
 
+use crate::state::{AppError, AppState};
 use gladplayer_audio::engine::Engine;
 use gladplayer_audio::event::{AudioError, EndReason, Event, Transport};
 use gladplayer_audio::{Command, TrackSource};
 use gladplayer_library::TrackId;
-use gladplayer_ui::i18n;
-
-use crate::state::AppState;
 
 /// Допуск отчёта о позиции после перемотки.
 ///
@@ -168,24 +166,22 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             }
         },
         Event::Underrun { count } => {
+            // Подзаголовок собирается при отрисовке из счётчика и текущего
+            // языка: переведённая строка в состоянии устарела бы после смены
+            // языка (D5).
             state.underruns = count;
-            // Счётчик прерываний заменяет подзаголовок окна проигрывателя
-            // (`docs/02-ui-spec.md`, P-2). Число — не переводимая строка:
-            // подпись переводится, число подставляется (INV-9).
-            state.subtitle = if count > 0 {
-                Some(format!("{}: {}", i18n::t("player.underruns"), count))
-            } else {
-                None
-            };
         }
         Event::DeviceLost => {
-            state.error = Some(i18n::t("player.error.device"));
+            state.error = Some(AppError::new("player.error.device"));
         }
         Event::Error(error) => {
-            // Текст ошибки движка — в лог; в интерфейс — локализованный ключ
-            // (INV-9, спека M1, §6).
+            // Текст ошибки движка — в лог; в интерфейс — ключ и подробность
+            // (INV-9, спека M1, §6, D5).
             tracing::warn!("ошибка аудио-движка: {error}");
-            state.error = Some(i18n::t(error_key(&error)));
+            state.error = Some(match error_detail(&error) {
+                Some(detail) => AppError::with_detail(error_key(&error), detail),
+                None => AppError::new(error_key(&error)),
+            });
             // Ошибка означает, что отчёта о новой позиции не будет: ждать
             // бессмысленно.
             state.seek_target = None;
@@ -228,6 +224,18 @@ fn apply_position(position: Duration, state: &mut AppState) {
     }
     if position >= state.position {
         state.position = position;
+    }
+}
+
+/// Подробность ошибки движка: описание варианта, если оно есть.
+fn error_detail(error: &AudioError) -> Option<&str> {
+    match error {
+        AudioError::DeviceUnavailable => None,
+        AudioError::Open(detail)
+        | AudioError::UnsupportedFormat(detail)
+        | AudioError::Decode(detail)
+        | AudioError::Resample(detail)
+        | AudioError::Device(detail) => Some(detail),
     }
 }
 
@@ -434,7 +442,7 @@ fn advance(client: &mut AudioClient, state: &mut AppState) {
 mod tests {
     use super::*;
     use gladplayer_audio::EqBands;
-    use gladplayer_ui::i18n::Language;
+    use gladplayer_ui::i18n::{self, Language};
     use std::path::Path;
 
     /// Состояние с плейлистом из указанных треков.

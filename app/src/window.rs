@@ -17,7 +17,9 @@ use eframe::{App, CreationContext, NativeOptions};
 use gladplayer_audio::{Command, Transport};
 
 use gladplayer_store::{Config, WindowConfig};
+use gladplayer_ui::i18n;
 use gladplayer_ui::theme;
+use gladplayer_ui::widgets::about;
 
 use crate::audio_client::AudioClient;
 use crate::brand;
@@ -118,6 +120,8 @@ pub struct PlayerApp {
     preset_writer: PresetWriter,
     /// Когда пора записать состояние сессии.
     schedule: SaveSchedule,
+    /// Окно «О программе» уже поставлено по центру проигрывателя.
+    about_created: bool,
 }
 
 impl PlayerApp {
@@ -132,6 +136,8 @@ impl PlayerApp {
         // Пользовательские пресеты нужны до сверки выбранного имени из сессии.
         state.custom_presets = eq_presets::load_custom_presets();
         state.resolve_eq_preset();
+        // Язык из конфигурации применяется до первого кадра (D5).
+        apply_startup_language(&state);
 
         let theme = gladplayer_ui::theme::Theme::resolve(state.theme, state.system_dark);
         draw::apply_theme(&cc.egui_ctx, &theme);
@@ -172,6 +178,7 @@ impl PlayerApp {
             session: SessionWriter::new(gladplayer_store::paths::session_file()),
             preset_writer: PresetWriter::new(gladplayer_store::paths::presets_file()),
             schedule: SaveSchedule::new(Instant::now()),
+            about_created: false,
         }
     }
 
@@ -180,9 +187,14 @@ impl PlayerApp {
     /// Скрытое окно не объявляется — egui закрывает его в конце прохода.
     /// Объявлять нужно каждый проход, иначе egui сочтёт вьюпорт неиспользованным.
     fn declare_children(&mut self, ctx: &egui::Context) {
-        let (show_eq, show_playlist, geometry) = {
+        let (show_eq, show_playlist, show_about, geometry) = {
             let state = lock(&self.state);
-            (state.show_eq, state.show_playlist, state.geometry)
+            (
+                state.show_eq,
+                state.show_playlist,
+                state.show_about,
+                state.geometry,
+            )
         };
         let area = draw::monitor_area(ctx);
         let positions = layout::positions(&geometry, area);
@@ -217,6 +229,30 @@ impl PlayerApp {
                 draw_window(ctx, spec, &state, &client, &library);
                 track_geometry(ctx, spec.kind, &state);
             });
+        }
+        if show_about {
+            let mut builder = ViewportBuilder::default()
+                .with_title(i18n::t(windows::ABOUT_TITLE_KEY))
+                .with_inner_size(egui::Vec2::new(about::WIDTH, about::HEIGHT))
+                .with_decorations(false)
+                .with_resizable(false);
+            if !self.about_created {
+                if let Some(position) = about_position(ctx) {
+                    builder = builder.with_position(position);
+                }
+                self.about_created = true;
+            }
+            let state = Arc::clone(&self.state);
+            let client = Arc::clone(&self.client);
+            ctx.show_viewport_deferred(
+                windows::about_viewport_id(),
+                builder,
+                move |ctx, _class| {
+                    draw::draw_about_window(ctx, &state, &client);
+                },
+            );
+        } else {
+            self.about_created = false;
         }
     }
 
@@ -272,18 +308,11 @@ impl PlayerApp {
         let Some(path) = self.config_path.clone() else {
             return;
         };
-        let (geometry, show_eq, show_playlist, energy_saving) = {
+        let geometry = {
             let state = lock(&self.state);
-            (
-                state.geometry,
-                state.show_eq,
-                state.show_playlist,
-                state.energy_saving,
-            )
+            sync_ui_config(&mut self.config, &state);
+            state.geometry
         };
-        self.config.ui.show_eq = show_eq;
-        self.config.ui.show_playlist = show_playlist;
-        self.config.ui.energy_saving = energy_saving;
         self.config.windows.player = window_config(geometry.player, None, None);
         self.config.windows.equalizer = window_config(geometry.equalizer, None, None);
         self.config.windows.playlist = window_config(
@@ -476,6 +505,41 @@ impl Drop for PlayerApp {
         let session = lock(&self.state).to_session();
         self.session.flush(session);
     }
+}
+
+/// Применить язык из конфигурации до первого кадра (D5).
+pub fn apply_startup_language(state: &AppState) {
+    i18n::set_language(state.language);
+}
+
+/// Перенести настройки интерфейса из состояния в конфигурацию (D5).
+///
+/// Язык пишется кодом (`ru` / `en`), энергосбережение — флагом; остальные
+/// поля конфигурации (тема, плотность, устройства) не трогаются.
+pub fn sync_ui_config(config: &mut Config, state: &AppState) {
+    config.ui.show_eq = state.show_eq;
+    config.ui.show_playlist = state.show_playlist;
+    config.ui.energy_saving = state.energy_saving;
+    config.ui.language = state.language.code().to_owned();
+}
+
+/// Позиция окна «О программе»: по центру проигрывателя, в пределах экрана.
+fn about_position(ctx: &egui::Context) -> Option<Pos2> {
+    let player = ctx.input(|input| input.viewport().outer_rect)?;
+    let area = draw::monitor_area(ctx);
+    let size = egui::Vec2::new(about::WIDTH, about::HEIGHT);
+    let centered = Pos2::new(
+        player.center().x - size.x / 2.0,
+        player.center().y - size.y / 2.0,
+    );
+    Some(Pos2::new(
+        centered
+            .x
+            .clamp(area.left(), (area.right() - size.x).max(area.left())),
+        centered
+            .y
+            .clamp(area.top(), (area.bottom() - size.y).max(area.top())),
+    ))
 }
 
 /// Запомнить положение окна, если оно изменилось.

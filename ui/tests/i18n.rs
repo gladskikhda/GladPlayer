@@ -128,3 +128,28 @@ fn the_dialog_titles_are_translated() {
     assert_eq!(ru, "Выбор файлов");
     assert_eq!(en, "Choose files");
 }
+
+/// Ключи окна «О программе» есть в обеих таблицах и переведены (D3).
+#[test]
+fn the_about_keys_exist_in_both_languages() {
+    let keys = [
+        "about.title",
+        "about.version",
+        "about.hotkeys.title",
+        "about.language.label",
+        "about.language.ru",
+        "about.language.en",
+        "about.energy_saving",
+        "about.close",
+    ];
+
+    for key in keys {
+        let ru = i18n::t_for(Language::Ru, key);
+        let en = i18n::t_for(Language::En, key);
+
+        assert_ne!(ru, key, "ключа нет в таблице ru: {key}");
+        assert_ne!(en, key, "ключа нет в таблице en: {key}");
+        assert!(!ru.is_empty(), "пустая строка ru: {key}");
+        assert!(!en.is_empty(), "пустая строка en: {key}");
+    }
+}

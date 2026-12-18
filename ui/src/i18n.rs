@@ -26,6 +26,14 @@ impl Language {
             _ => Language::Ru,
         }
     }
+
+    /// Код языка для `config.toml` (`ru` / `en`).
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::Ru => "ru",
+            Language::En => "en",
+        }
+    }
 }
 
 static RU: OnceLock<HashMap<String, String>> = OnceLock::new();
