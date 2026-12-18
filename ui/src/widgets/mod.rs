@@ -1,5 +1,6 @@
 //! Виджеты интерфейса.
 
+pub mod about;
 pub mod eq;
 pub mod frame;
 pub mod icons;

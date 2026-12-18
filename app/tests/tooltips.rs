@@ -13,7 +13,7 @@ use gladplayer_app::draw::draw_window;
 use gladplayer_app::fonts;
 use gladplayer_app::layout::WindowKind;
 use gladplayer_app::library_client::LibraryClient;
-use gladplayer_app::state::{AppState, SharedState};
+use gladplayer_app::state::{AppError, AppState, SharedState};
 use gladplayer_app::tooltip::{self, FrameTip, PlayerTip, PlaylistTip, Target, TooltipState};
 use gladplayer_app::windows;
 use gladplayer_ui::i18n;
@@ -360,7 +360,8 @@ fn a_truncated_error_shows_the_full_message() {
     let ctx = context();
     let state = shared_state();
     let client = null_client();
-    state.lock().expect("замок не отравлен").error = Some(LONG_TITLE.to_owned());
+    state.lock().expect("замок не отравлен").error =
+        Some(AppError::with_detail("player.error.device", LONG_TITLE));
     let point = egui::pos2(player::SUBTITLE_X + 20.0, player::SUBTITLE_Y);
 
     draw_frame(
@@ -377,6 +378,10 @@ fn a_truncated_error_shows_the_full_message() {
     assert_eq!(tip.target, Target::Player(PlayerTip::Error));
     assert_eq!(
         tip.text,
-        format!("{}: {LONG_TITLE}", i18n::t("player.error.label"))
+        format!(
+            "{}: {}: {LONG_TITLE}",
+            i18n::t("player.error.label"),
+            i18n::t("player.error.device")
+        )
     );
 }

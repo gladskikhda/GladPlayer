@@ -18,13 +18,11 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::state::{AppError, AppState};
 use gladplayer_library::import::Scan;
 use gladplayer_library::m3u::ReadReport;
 use gladplayer_library::tags::{LoftyReader, TagBatch, TagReader};
 use gladplayer_library::{CancelToken, LibraryEvent, LibraryPool, PoolError, TrackId, TrackState};
-use gladplayer_ui::i18n;
-
-use crate::state::AppState;
 
 /// Запрос обхода: пути и место, куда встать найденные файлы.
 ///
@@ -278,7 +276,7 @@ impl LibraryClient {
                 if scan.truncated {
                     // Список обрезан по лимиту файлов — пользователь должен
                     // знать, что список неполный (`docs/05-playlist.md` §2).
-                    state.error = Some(i18n::t("library.error.truncated"));
+                    state.error = Some(AppError::new("library.error.truncated"));
                 }
                 self.finish_scan(state);
             }
@@ -286,15 +284,12 @@ impl LibraryClient {
                 // Технический текст — в лог; пользователю — что просили и
                 // что не вышло (INV-9).
                 tracing::warn!("обход каталога не удался: {error}");
-                state.error = Some(format!(
-                    "{}: {}",
-                    i18n::t("library.error.scan"),
-                    request
-                        .paths
-                        .first()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default()
-                ));
+                let detail = request
+                    .paths
+                    .first()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default();
+                state.error = Some(AppError::with_detail("library.error.scan", detail));
                 self.finish_scan(state);
             }
         }
@@ -336,10 +331,9 @@ impl LibraryClient {
             }
             Err(error) => {
                 tracing::warn!("чтение плейлиста не удалось: {error}");
-                state.error = Some(format!(
-                    "{}: {}",
-                    i18n::t("library.error.m3u"),
-                    path.display()
+                state.error = Some(AppError::with_detail(
+                    "library.error.m3u",
+                    path.display().to_string(),
                 ));
             }
         }
@@ -680,13 +674,10 @@ mod tests {
             "ошибка не сообщена"
         );
         let error = state.error.expect("ошибка есть");
-        assert!(
-            error.contains(&i18n::t("library.error.scan")),
-            "в ошибке нет слов о каталоге: {error}"
-        );
-        assert!(
-            error.contains(&dir.display().to_string()),
-            "в ошибке нет пути: {error}"
+        assert_eq!(error.key, "library.error.scan");
+        assert_eq!(
+            error.detail.as_deref(),
+            Some(dir.display().to_string().as_str())
         );
     }
 
@@ -704,13 +695,10 @@ mod tests {
             "ошибка не сообщена"
         );
         let error = state.error.expect("ошибка есть");
-        assert!(
-            error.contains(&i18n::t("library.error.m3u")),
-            "в ошибке нет слов о плейлисте: {error}"
-        );
-        assert!(
-            error.contains(&path.display().to_string()),
-            "в ошибке нет пути: {error}"
+        assert_eq!(error.key, "library.error.m3u");
+        assert_eq!(
+            error.detail.as_deref(),
+            Some(path.display().to_string().as_str())
         );
     }
 

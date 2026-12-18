@@ -20,6 +20,7 @@ use gladplayer_store::Config;
 use gladplayer_store::eq_presets::MAX_PRESETS;
 use gladplayer_store::session::{EqSession, PlaylistSession, Session, SessionItem};
 use gladplayer_ui::Density;
+use gladplayer_ui::i18n::{self, Language};
 use gladplayer_ui::theme::ThemeMode;
 use gladplayer_ui::widgets::playlist::PlaylistNav;
 
@@ -53,6 +54,43 @@ pub struct WindowBox {
     pub position: Pos2,
     /// Размер окна.
     pub size: Vec2,
+}
+
+/// Ошибка для интерфейса: ключ i18n и подробность (D5).
+///
+/// Перевод выполняется в момент отрисовки: после смены языка уже
+/// показанная ошибка сразу меняет текст (INV-9).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppError {
+    /// Ключ строки ошибки в таблицах i18n.
+    pub key: &'static str,
+    /// Подробность — путь или техническая причина, если есть.
+    pub detail: Option<String>,
+}
+
+impl AppError {
+    /// Ошибка по ключу без подробности.
+    pub fn new(key: &'static str) -> Self {
+        Self { key, detail: None }
+    }
+
+    /// Ошибка по ключу с подробностью (например, путь к файлу).
+    pub fn with_detail(key: &'static str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Self {
+            key,
+            detail: (!detail.is_empty()).then_some(detail),
+        }
+    }
+
+    /// Переведённый текст ошибки для текущего языка интерфейса.
+    pub fn message(&self) -> String {
+        let text = i18n::t(self.key);
+        match self.detail.as_deref() {
+            Some(detail) => format!("{text}: {detail}"),
+            None => text,
+        }
+    }
 }
 
 /// Файлы, переданные в командной строке (`docs/05-playlist.md`, §2).
@@ -140,6 +178,10 @@ pub struct AppState {
     pub show_eq: bool,
     /// Показывать ли окно плейлиста.
     pub show_playlist: bool,
+    /// Открыто ли окно «О программе» (D3, не сохраняется в конфиг).
+    pub show_about: bool,
+    /// Язык интерфейса (D5).
+    pub language: Language,
     /// Энергосбережение: отключает визуализацию спектра (M4-5, ADR-0026).
     pub energy_saving: bool,
     /// Геометрия окон: позиции и размер плейлиста.
@@ -181,12 +223,10 @@ pub struct AppState {
     pub preset_save_failed: bool,
     /// Счётчик прерываний (underrun) с начала воспроизведения.
     pub underruns: u64,
-    /// Ошибка: уже переведённая строка для интерфейса.
-    pub error: Option<String>,
+    /// Ошибка для интерфейса: ключ и подробность, перевод при отрисовке.
+    pub error: Option<AppError>,
     /// Кодек текущего трека — для бейджа в интерфейсе.
     pub codec: Option<String>,
-    /// Подзаголовок окна проигрывателя: счётчик прерываний.
-    pub subtitle: Option<String>,
     /// Плейлист: треки, видимый срез, выделение, порядок воспроизведения.
     ///
     /// Активный трек — `Playlist::current` (идентификатор), а не индекс в
@@ -290,6 +330,8 @@ impl Default for AppState {
             system_dark: true,
             show_eq: true,
             show_playlist: true,
+            show_about: false,
+            language: Language::Ru,
             energy_saving: false,
             geometry: WindowGeometry::default(),
             playlist_restore: None,
@@ -311,7 +353,6 @@ impl Default for AppState {
             underruns: 0,
             error: None,
             codec: None,
-            subtitle: None,
             playlist: Playlist::new(),
             policy: PlaybackPolicy::default(),
             play_requested: false,
@@ -363,6 +404,7 @@ impl AppState {
             density: Density::from_code(&config.ui.density).unwrap_or(Density::Cozy),
             show_eq: config.ui.show_eq,
             show_playlist: config.ui.show_playlist,
+            language: Language::from_code(&config.ui.language),
             energy_saving: config.ui.energy_saving,
             geometry: WindowGeometry::from_config(config),
             ..Self::default()
