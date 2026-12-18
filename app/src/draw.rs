@@ -257,6 +257,9 @@ fn apply_eq_action(
             false
         }
     };
+    // Действие меняет состояние после отрисовки кадра: без явного запроса
+    // следующего кадра меню/диалог обновились бы только по следующему вводу.
+    ctx.request_repaint();
     if changed {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
@@ -1689,6 +1692,24 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, vec![state.eq]);
+    }
+
+    /// Действия меню и диалога просят перерисовку текущего вьюпорта.
+    #[test]
+    fn eq_actions_request_a_repaint() {
+        let ctx = egui::Context::default();
+        let seen = record_repaints(&ctx);
+        let mut state = AppState::default();
+        let mut client = AudioClient::new_null();
+
+        apply_eq_action(&ctx, &mut state, &mut client, EqAction::TogglePresetMenu);
+
+        assert!(
+            seen.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .contains(&ctx.viewport_id()),
+            "действие меню должно запросить перерисовку"
+        );
     }
 
     /// Выбор пресета шлёт один `SetEq` с полным набором значений (D2, M3-3 AC).
