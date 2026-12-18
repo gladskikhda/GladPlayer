@@ -75,6 +75,8 @@ const GRID_DOT_R: f32 = 0.7;
 const DIVIDER_PAD: f32 = theme::space::SMALL;
 /// Полный размах шкалы дБ, дБ (сетка: от −20 до +20).
 const DB_RANGE: f32 = 20.0;
+/// Непрозрачность полос при выключенном эквалайзере (E-1 OFF, 45 %).
+const DISABLED_OPACITY: f32 = 0.45;
 /// Якорь подписи по центру.
 const CENTER: Align2 = Align2::CENTER_CENTER;
 /// Якорь подписи по правому краю.
@@ -398,6 +400,9 @@ fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
     let painter = ui.painter();
     let top = GRID_TOP - theme::TITLE_BAR_H;
     let bottom = GRID_BOTTOM - theme::TITLE_BAR_H;
+    // E-1 OFF гасит E-7/E-8 до 45 % непрозрачности; ввод блокирует
+    // `eq_input` (docs/02-ui-spec.md, §3).
+    let opacity = if view.enabled { 1.0 } else { DISABLED_OPACITY };
 
     let divider = Rect::from_min_max(
         origin + Vec2::new(DIVIDER_X, top - DIVIDER_PAD),
@@ -417,7 +422,7 @@ fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
         track: preamp,
         value: view.preamp,
     };
-    slider::draw_band(ui, palette, &preamp_band);
+    slider::draw_band_with_opacity(ui, palette, &preamp_band, opacity);
 
     for (index, value) in view.bands.iter().enumerate() {
         let center = origin.x + BAND_FIRST_X + index as f32 * BAND_STEP;
@@ -429,7 +434,7 @@ fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
             track,
             value: *value,
         };
-        slider::draw_band(ui, palette, &band);
+        slider::draw_band_with_opacity(ui, palette, &band, opacity);
     }
 }
 

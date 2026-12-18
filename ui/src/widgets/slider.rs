@@ -94,12 +94,29 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, slider: &Slider) {
 
 /// Нарисовать вертикальную полосу эквалайзера.
 pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
+    draw_band_with_opacity(ui, palette, band, 1.0);
+}
+
+/// Нарисовать вертикальную полосу с заданной непрозрачностью.
+///
+/// `opacity` — доля самого элемента: 1.0 — обычная полоса, 0.45 —
+/// приглушённая при выключенном эквалайзере (`docs/02-ui-spec.md`, §3).
+pub(crate) fn draw_band_with_opacity(ui: &egui::Ui, palette: &Palette, band: &Band, opacity: f32) {
     let painter = ui.painter();
     let radius = CornerRadius::same(BAND_WIDTH as u8 / 2);
-    painter.rect_filled(band.track, radius, theme::to_color32(palette.divider));
+    let opacity = opacity.clamp(0.0, 1.0);
+    painter.rect_filled(
+        band.track,
+        radius,
+        theme::to_color32_alpha(palette.divider, opacity),
+    );
 
     let fill = band_fill(band.track, band.value);
-    painter.rect_filled(fill, radius, theme::to_color32_alpha(palette.accent, 0.55));
+    painter.rect_filled(
+        fill,
+        radius,
+        theme::to_color32_alpha(palette.accent, 0.55 * opacity),
+    );
 
     // Ползунок стоит на позиции значения — без ограничения по центру,
     // иначе отрицательные значения EQ не видно: ползунок всегда был бы
@@ -112,6 +129,6 @@ pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
     painter.rect_filled(
         knob,
         CornerRadius::same(BAND_KNOB_CORNER_RADIUS),
-        theme::to_color32(palette.accent),
+        theme::to_color32_alpha(palette.accent, opacity),
     );
 }
