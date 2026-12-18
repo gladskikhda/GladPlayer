@@ -142,8 +142,16 @@ fn frame(
     events: Vec<egui::Event>,
 ) {
     let library = null_library();
+    let modifiers = events
+        .iter()
+        .find_map(|event| match event {
+            egui::Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        })
+        .unwrap_or_default();
     let input = egui::RawInput {
         screen_rect: Some(eq_screen()),
+        modifiers,
         events,
         ..Default::default()
     };
@@ -225,4 +233,43 @@ fn bands_respond_to_pointer_and_reset() {
         f(vec![egui::Event::PointerMoved(point), button(point, false)]);
     }
     assert_eq!(state.lock().expect("замок не отравлен").eq.bands[4], 0.0);
+}
+
+/// Нажатие клавиши с модификаторами.
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn keyboard_adjusts_focused_band_and_resets_all() {
+    let (ctx, state, client) = enabled();
+    let f = |events| frame(&ctx, &state, &client, events);
+    f(vec![key(egui::Key::Tab, egui::Modifiers::default())]);
+    assert_eq!(state.lock().expect("замок не отравлен").eq_focus, Some(0));
+    f(vec![key(egui::Key::ArrowUp, egui::Modifiers::default())]);
+    assert!((state.lock().expect("замок не отравлен").eq.preamp_db - 0.5).abs() < 1e-3);
+    f(vec![key(egui::Key::Tab, egui::Modifiers::default())]);
+    f(vec![key(egui::Key::ArrowUp, egui::Modifiers::default())]);
+    assert!((state.lock().expect("замок не отравлен").eq.bands[0] - 0.5).abs() < 1e-3);
+    f(vec![key(egui::Key::Num0, egui::Modifiers::default())]);
+    assert_eq!(state.lock().expect("замок не отравлен").eq.bands[0], 0.0);
+
+    state.lock().expect("замок не отравлен").eq.bands[3] = 2.0;
+    state.lock().expect("замок не отравлен").eq.preamp_db = 1.0;
+    f(vec![key(
+        egui::Key::Num0,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    )]);
+    let guard = state.lock().expect("замок не отравлен");
+    assert_eq!(guard.eq.preamp_db, 0.0);
+    assert_eq!(guard.eq.bands, [0.0; 10]);
 }
