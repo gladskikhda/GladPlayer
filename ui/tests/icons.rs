@@ -101,6 +101,55 @@ fn is_glyph_color(shape: &Shape, color: Color32) -> bool {
     }
 }
 
+/// Весь набор глифов (docs/01-design-system.md, §6).
+const ALL_ICONS: [Icon; 21] = [
+    Icon::Play,
+    Icon::Pause,
+    Icon::Stop,
+    Icon::Prev,
+    Icon::Next,
+    Icon::Shuffle,
+    Icon::Repeat,
+    Icon::Volume,
+    Icon::VolumeMuted,
+    Icon::Search,
+    Icon::Plus,
+    Icon::Minus,
+    Icon::Close,
+    Icon::Minimize,
+    Icon::Maximize,
+    Icon::Chevron,
+    Icon::Eq,
+    Icon::List,
+    Icon::Clock,
+    Icon::Warning,
+    Icon::Folder,
+];
+
+/// Каждый глиф рисуется во всех трёх размерах 12/16/18 px (M4-1)
+/// и помещается в квадрат `size × size` с центром в точке иконки.
+#[test]
+fn every_icon_draws_at_all_sizes() {
+    for kind in ALL_ICONS {
+        for size in [theme::icon::SMALL, theme::icon::MEDIUM, theme::icon::LARGE] {
+            let (bounds, shapes) = measure(kind, size);
+            assert!(shapes > 0, "{kind:?} @{size} не нарисовал ни одной фигуры");
+            let half = size / 2.0 + STROKE_SLACK;
+            assert!(
+                bounds.min.x >= CENTER.x - half
+                    && bounds.max.x <= CENTER.x + half
+                    && bounds.min.y >= CENTER.y - half
+                    && bounds.max.y <= CENTER.y + half,
+                "{kind:?} @{size}: габариты {bounds:?} вышли за квадрат {half}×{half}"
+            );
+            assert!(
+                bounds.width() > 0.0 && bounds.height() > 0.0,
+                "{kind:?} @{size}: пустой габарит {bounds:?}"
+            );
+        }
+    }
+}
+
 /// Каждый глиф рисуется в обеих размерных категориях и помещается
 /// в квадрат `size × size` с центром в точке иконки.
 #[test]

@@ -39,6 +39,28 @@ pub enum Icon {
     VolumeMuted,
     /// Лупа.
     Search,
+    /// Плюс.
+    Plus,
+    /// Минус.
+    Minus,
+    /// Крестик закрытия.
+    Close,
+    /// Свернуть окно: горизонтальная черта.
+    Minimize,
+    /// Развернуть окно: рамка.
+    Maximize,
+    /// Шеврон вниз.
+    Chevron,
+    /// Эквалайзер: три ползунка.
+    Eq,
+    /// Список: строки с маркерами.
+    List,
+    /// Часы.
+    Clock,
+    /// Предупреждение: треугольник с восклицательным знаком.
+    Warning,
+    /// Папка.
+    Folder,
 }
 
 /// Нарисовать глиф в точке `center`.
@@ -208,6 +230,159 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
                 &[
                     center + Vec2::new(0.22 * s, 0.22 * s),
                     center + Vec2::new(0.70 * s, 0.70 * s),
+                ],
+            );
+        }
+        Icon::Plus => {
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.60 * s, 0.0),
+                    center + Vec2::new(0.60 * s, 0.0),
+                ],
+            );
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.0, -0.60 * s),
+                    center + Vec2::new(0.0, 0.60 * s),
+                ],
+            );
+        }
+        Icon::Minus => {
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.60 * s, 0.0),
+                    center + Vec2::new(0.60 * s, 0.0),
+                ],
+            );
+        }
+        Icon::Close => {
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.50 * s, -0.50 * s),
+                    center + Vec2::new(0.50 * s, 0.50 * s),
+                ],
+            );
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.50 * s, -0.50 * s),
+                    center + Vec2::new(-0.50 * s, 0.50 * s),
+                ],
+            );
+        }
+        Icon::Minimize => {
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.60 * s, 0.0),
+                    center + Vec2::new(0.60 * s, 0.0),
+                ],
+            );
+        }
+        Icon::Maximize => {
+            let square = Rect::from_center_size(center, Vec2::splat(1.10 * s));
+            painter.rect_stroke(
+                square,
+                egui::CornerRadius::ZERO,
+                Stroke::new(theme::stroke::GLYPH, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        Icon::Chevron => {
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.50 * s, -0.25 * s),
+                    center + Vec2::new(0.0, 0.25 * s),
+                    center + Vec2::new(0.50 * s, -0.25 * s),
+                ],
+            );
+        }
+        Icon::Eq => {
+            for (x, knob_y) in [(-0.55, -0.20), (0.0, 0.25), (0.55, -0.35)] {
+                let x = x * s;
+                polyline(
+                    painter,
+                    color,
+                    &[
+                        center + Vec2::new(x, -0.60 * s),
+                        center + Vec2::new(x, 0.60 * s),
+                    ],
+                );
+                polyline(
+                    painter,
+                    color,
+                    &[
+                        center + Vec2::new(x - 0.18 * s, knob_y * s),
+                        center + Vec2::new(x + 0.18 * s, knob_y * s),
+                    ],
+                );
+            }
+        }
+        Icon::List => {
+            for y in [-0.45, 0.0, 0.45] {
+                let y = y * s;
+                painter.circle_filled(center + Vec2::new(-0.75 * s, y), 0.09 * s, color);
+                polyline(
+                    painter,
+                    color,
+                    &[
+                        center + Vec2::new(-0.45 * s, y),
+                        center + Vec2::new(0.75 * s, y),
+                    ],
+                );
+            }
+        }
+        Icon::Clock => {
+            painter.circle_stroke(center, 0.65 * s, Stroke::new(theme::stroke::GLYPH, color));
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.0, -0.38 * s),
+                    center + Vec2::new(0.0, 0.0),
+                    center + Vec2::new(0.28 * s, 0.22 * s),
+                ],
+            );
+        }
+        Icon::Warning => {
+            let top = center + Vec2::new(0.0, -0.72 * s);
+            let right = center + Vec2::new(0.78 * s, 0.62 * s);
+            let left = center + Vec2::new(-0.78 * s, 0.62 * s);
+            polyline(painter, color, &[top, right, left, top]);
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(0.0, -0.28 * s),
+                    center + Vec2::new(0.0, 0.20 * s),
+                ],
+            );
+            painter.circle_filled(center + Vec2::new(0.0, 0.42 * s), 0.10 * s, color);
+        }
+        Icon::Folder => {
+            polyline(
+                painter,
+                color,
+                &[
+                    center + Vec2::new(-0.78 * s, -0.50 * s),
+                    center + Vec2::new(-0.18 * s, -0.50 * s),
+                    center + Vec2::new(-0.02 * s, -0.30 * s),
+                    center + Vec2::new(0.78 * s, -0.30 * s),
+                    center + Vec2::new(0.78 * s, 0.52 * s),
+                    center + Vec2::new(-0.78 * s, 0.52 * s),
+                    center + Vec2::new(-0.78 * s, -0.50 * s),
                 ],
             );
         }
