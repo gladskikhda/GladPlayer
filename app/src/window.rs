@@ -22,6 +22,7 @@ use gladplayer_ui::theme;
 use crate::audio_client::AudioClient;
 use crate::brand;
 use crate::draw::{self, draw_window};
+use crate::eq_presets::{self, PresetWriter};
 use crate::fonts;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
@@ -113,6 +114,8 @@ pub struct PlayerApp {
     position_checked: bool,
     /// Поток записи состояния сессии: диск не трогают в UI-потоке (INV-4).
     session: SessionWriter,
+    /// Поток записи пользовательских пресетов эквалайзера (INV-4).
+    preset_writer: PresetWriter,
     /// Когда пора записать состояние сессии.
     schedule: SaveSchedule,
 }
@@ -126,6 +129,9 @@ impl PlayerApp {
         let mut state = AppState::from_config_with_session(&config, saved.as_ref());
         state.apply_environment();
         state.system_dark = draw::system_dark(&cc.egui_ctx);
+        // Пользовательские пресеты нужны до сверки выбранного имени из сессии.
+        state.custom_presets = eq_presets::load_custom_presets();
+        state.resolve_eq_preset();
 
         let theme = gladplayer_ui::theme::Theme::resolve(state.theme, state.system_dark);
         draw::apply_theme(&cc.egui_ctx, &theme);
@@ -164,6 +170,7 @@ impl PlayerApp {
             last_save: Instant::now(),
             position_checked: false,
             session: SessionWriter::new(gladplayer_store::paths::session_file()),
+            preset_writer: PresetWriter::new(gladplayer_store::paths::presets_file()),
             schedule: SaveSchedule::new(Instant::now()),
         }
     }
@@ -326,6 +333,45 @@ impl PlayerApp {
             None => {}
         }
     }
+
+    /// Записать изменившиеся пользовательские пресеты в фоне.
+    ///
+    /// Снимок уходит в отдельный поток: UI-поток диск не ждёт (INV-4).
+    /// Ошибка записи — лог и баннер, приложение продолжает работать.
+    fn save_presets_if_needed(&mut self, ctx: &egui::Context) {
+        self.report_preset_outcome();
+        let presets = {
+            let mut state = lock(&self.state);
+            if state.presets_dirty {
+                state.presets_dirty = false;
+                Some(state.custom_presets.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(presets) = presets {
+            self.preset_writer.submit(presets);
+            // Результат придёт из потока: без перерисовки баннер об ошибке
+            // появился бы только при следующем действии пользователя.
+            ctx.request_repaint();
+        }
+    }
+
+    /// Показать или убрать баннер неудачной записи пресетов.
+    fn report_preset_outcome(&mut self) {
+        let outcome = self.preset_writer.poll();
+        let mut state = lock(&self.state);
+        match outcome {
+            Some(SaveOutcome::Failed(message)) => {
+                tracing::warn!("не удалось сохранить пресеты: {message}");
+                state.preset_save_failed = true;
+            }
+            Some(SaveOutcome::Written) => {
+                state.preset_save_failed = false;
+            }
+            None => {}
+        }
+    }
 }
 
 impl App for PlayerApp {
@@ -396,6 +442,7 @@ impl App for PlayerApp {
         track_geometry(ctx, WindowKind::Player, &self.state);
         self.save_if_needed(ctx);
         self.save_session_if_needed(ctx);
+        self.save_presets_if_needed(ctx);
     }
 }
 
@@ -408,6 +455,18 @@ impl Drop for PlayerApp {
         // Последняя запись состояния: плейлист и позиция переживают перезапуск
         // (docs/06-persistence.md, §5). Здесь ожидание-disk допустимо: окно
         // уже закрывается.
+        let presets = {
+            let mut state = lock(&self.state);
+            if state.presets_dirty {
+                state.presets_dirty = false;
+                Some(state.custom_presets.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(presets) = presets {
+            self.preset_writer.submit(presets);
+        }
         let session = lock(&self.state).to_session();
         self.session.flush(session);
     }
