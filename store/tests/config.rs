@@ -28,6 +28,7 @@ fn missing_file_yields_defaults() {
     assert_eq!(config.ui.theme, "system");
     assert!(config.ui.show_eq);
     assert!(config.ui.show_playlist);
+    assert!(!config.ui.energy_saving);
     assert_eq!(config.windows.player.x, None);
 }
 
@@ -180,4 +181,48 @@ fn config_file_lives_in_config_dir() {
         file.file_name().and_then(|name| name.to_str()),
         Some("config.toml")
     );
+}
+
+#[test]
+fn energy_saving_defaults_to_false() {
+    let dir = temp_dir("energy_saving_defaults_to_false");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 2
+
+[ui]
+theme = \"dark\"
+",
+    )
+    .expect("файл записывается");
+
+    let config = Config::load(&path).expect("конфиг читается");
+
+    assert!(!config.ui.energy_saving, "старый конфиг без ключа — false");
+}
+
+#[test]
+fn energy_saving_round_trips() {
+    let dir = temp_dir("energy_saving_round_trips");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "# ручной комментарий
+[ui]
+theme = \"dark\"
+energy_saving = true
+",
+    )
+    .expect("файл записывается");
+
+    let config = Config::load(&path).expect("конфиг читается");
+    assert!(config.ui.energy_saving);
+    config.save(&path).expect("конфиг записывается");
+
+    let text = fs::read_to_string(&path).expect("файл читается");
+    assert!(text.contains("energy_saving = true"));
+    assert!(text.contains("# ручной комментарий"));
+    let loaded = Config::load(&path).expect("конфиг читается повторно");
+    assert!(loaded.ui.energy_saving);
 }

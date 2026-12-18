@@ -35,6 +35,7 @@ language = "ru"           # ru | en
 density = "cozy"          # dense | cozy | comfortable
 show_eq = true
 show_playlist = true
+energy_saving = false     # true — без визуализации спектра (ADR-0026)
 
 [playback]
 volume = 0.68
