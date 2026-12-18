@@ -46,3 +46,9 @@ harness = false
 [[bench]]
 name = "eq"
 harness = false
+
+# Бенчмарк бюджета анализатора спектра (docs/08-quality.md, §3). `harness = false`
+# обязателен по той же причине, что и у остальных бенчей.
+[[bench]]
+name = "spectrum"
+harness = false

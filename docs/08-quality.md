@@ -39,6 +39,7 @@
 | `tags_50k` | применение пачки из 50 000 тегов | ≤ 50 мс | `library/benches/tags.rs` |
 | `import_10k` | импорт 10 000 файлов без чтения тегов | ≤ 400 мс | `library/benches/import.rs` |
 | `eq_10band` | обработка 1 с стерео 44.1 кГц | ≤ 4 мс | `audio/benches/eq.rs` |
+| `spectrum_1s` | анализатор спектра, 1 с стерео 48 кГц | ≤ 20 мс | `audio/benches/spectrum.rs` |
 | `resample_44_48` | 1 с | ≤ 6 мс | `audio/benches/resample.rs` |
 | `audio_callback` | колбэк на 512 сэмплах | ≤ 5.6 мс | `audio/benches/callback.rs` |
 | `startup` | от `main` до первого кадра | ≤ 300 мс | `xtask/src/bench_start.rs` |
