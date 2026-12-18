@@ -996,6 +996,8 @@ fn build_render(
             render_underruns.add((frames - read) as u64);
         }
         // Параметры эквалайзера: чтение без блокировок (INV-3).
+        // Сброс состояния — по поколению: движок увеличивает счётчик вместе с
+        // запросом очистки кольца, и обнуление случается до первого кадра блока.
         let generation = render_eq.reset_gen();
         if generation != eq_reset {
             eq.reset();
@@ -1018,11 +1020,7 @@ fn build_render(
         // начало следующего. Состояние фильтров прежнего трека обнуляется
         // ровно на границе (`docs/04-audio.md`, §7; `docs/03-architecture.md`, §5).
         //
-        // Границу знает только колбэк: декодер узнаёт о смене трека позже, и
-        // счётчик поколений может дойти до колбэка уже после того, как первый
-        // блок нового трека обработан со старым состоянием фильтров. Сброс по
-        // счётчику поколений может прийти позже — это допустимо: после одного
-        // блока состояние фильтров мало, а лишний сброс не слышен.
+        // Границу знает только колбэк: сброс по поколению пришёл бы в середину трека.
         match boundary {
             Some(tail) => {
                 // Прежний трек — со своим состоянием фильтров; на границе
@@ -1314,9 +1312,7 @@ fn switch_to_prefill(
     let next = current.next.take()?;
     let old_ring = *write_ring;
     current.decoder = next;
-    // Смена трека состоялась: состояние фильтров эквалайзера обнуляется
-    // (`docs/04-audio.md`, §7; `docs/03-architecture.md`, §5).
-    shared.eq.request_reset();
+    // Состояние фильтров обнуляет колбэк на границе трека (`docs/04-audio.md`, §7).
     // Сведения о новом текущем треке: их отдаёт приложению вызывающий код
     // событием `Event::Loaded`. Длительность и кодек — от нового декодера,
     // а не от прежнего: в интерфейсе показывается играющий трек.
@@ -2217,6 +2213,17 @@ mod transition {
         })
     }
 
+    /// Эквалайзер включён: полоса 1000 Гц поднята на 20 дБ.
+    fn boosted_eq() -> EqBands {
+        let mut bands = [0.0_f32; BAND_COUNT];
+        bands[EQ_BAND_INDEX] = EQ_BAND_GAIN_DB;
+        EqBands {
+            enabled: true,
+            preamp_db: 0.0,
+            bands,
+        }
+    }
+
     /// Декодер-заглушка: сведения о треке заданы явно.
     ///
     /// Нужен, чтобы у текущего и следующего трека были разные сведения: по
@@ -2503,65 +2510,6 @@ mod transition {
         );
     }
 
-    /// Смена трека обнуляет состояние фильтров эквалайзера: счётчик поколений
-    /// растёт (`docs/03-architecture.md`, §5), и «хвост» прежнего трека не
-    /// попадает в следующий (`docs/04-audio.md`, §7).
-    #[test]
-    fn the_eq_generation_grows_on_the_track_switch() {
-        let channels = 2;
-        let (producer, _consumer) = RingProducer::new(channels);
-        let (prefill_producer, _prefill_consumer) = RingProducer::new(channels);
-        let shared = shared();
-        let decoded = AtomicU64::new(0);
-        let mut write_ring = 0usize;
-        let mut state = state();
-
-        let before = shared.eq.reset_gen();
-        switch_to_prefill(
-            &mut state,
-            &mut write_ring,
-            &decoded,
-            &producer,
-            &prefill_producer,
-            &shared,
-        );
-
-        assert!(
-            shared.eq.reset_gen() > before,
-            "смена трека не обнулила состояние фильтров эквалайзера"
-        );
-    }
-
-    /// Остановка обнуляет состояние фильтров эквалайзера: сигнал обрывается,
-    /// и состояние фильтров не должно пережить обрыв (`docs/04-audio.md`, §7).
-    #[test]
-    fn the_eq_generation_grows_on_the_stop() {
-        let channels = 2;
-        let (_producer, _consumer) = RingProducer::new(channels);
-        let (_prefill_producer, _prefill_consumer) = RingProducer::new(channels);
-        let shared = shared();
-        let decoded = AtomicU64::new(0);
-        let mut write_ring = 0usize;
-        let mut state = state();
-        let (events, events_in) = crossbeam_channel::bounded(16);
-
-        let before = shared.eq.reset_gen();
-        apply(
-            Command::Stop,
-            &mut state,
-            &mut write_ring,
-            &decoded,
-            &shared,
-            &events,
-            &events_in,
-        );
-
-        assert!(
-            shared.eq.reset_gen() > before,
-            "остановка не обнулила состояние фильтров эквалайзера"
-        );
-    }
-
     /// Смена трека обнуляет состояние фильтров эквалайзера в колбэке.
     ///
     /// «Хвост» фильтров (состояние `z1`, `z2`) не должен переходить на
@@ -2577,14 +2525,7 @@ mod transition {
         let shared = shared();
         let mut render = build_render(consumer, prefill_consumer, &shared, channels);
 
-        // Эквалайзер включён: полоса 1000 Гц поднята на 20 дБ.
-        let mut bands = [0.0_f32; BAND_COUNT];
-        bands[EQ_BAND_INDEX] = EQ_BAND_GAIN_DB;
-        shared.eq.set(&EqBands {
-            enabled: true,
-            preamp_db: 0.0,
-            bands,
-        });
+        shared.eq.set(&boosted_eq());
 
         // Прежний трек: громкий постоянный сигнал. В кольцо кладутся блоки
         // прогрева и хвост: хвост нужен, чтобы граница трека оказалась внутри
@@ -2622,5 +2563,85 @@ mod transition {
             peak < TAIL_TOLERANCE,
             "состояние фильтров перешло на следующий трек: «хвост» {peak}"
         );
+    }
+
+    /// Состояние фильтров не переживает обрыв звука: кольцо очищается, и
+    /// «хвост» прежнего сигнала не попадает в новое место (`docs/04-audio.md`, §7).
+    #[test]
+    fn the_eq_state_does_not_survive_the_interruption() {
+        for command in [
+            Command::Stop,
+            Command::Seek {
+                position: Duration::from_millis(100),
+            },
+            Command::Load {
+                source: TrackSource::Silent {
+                    duration: Duration::from_secs(1),
+                },
+                position: Duration::ZERO,
+            },
+        ] {
+            let channels = 2;
+            let (mut producer, consumer) = RingProducer::new(channels);
+            let (_prefill_producer, prefill_consumer) = RingProducer::new(channels);
+            let shared = shared();
+            let mut render = build_render(consumer, prefill_consumer, &shared, channels);
+            shared.eq.set(&boosted_eq());
+
+            let loud = vec![1.0_f32; WARMUP_BLOCKS * BLOCK_FRAMES * channels];
+            producer
+                .push_frames(&loud)
+                .expect("кольцо пусто: есть место");
+
+            // Прогрев: кроссфейд доходит до единицы, состояние фильтров набирается.
+            let mut out = vec![0.0_f32; BLOCK_FRAMES * channels];
+            for _ in 0..WARMUP_BLOCKS {
+                render(&mut out);
+            }
+
+            let mut state = state();
+            let mut write_ring = 0usize;
+            let decoded = AtomicU64::new(0);
+            let (events, events_in) = crossbeam_channel::bounded(16);
+            apply(
+                command,
+                &mut state,
+                &mut write_ring,
+                &decoded,
+                &shared,
+                &events,
+                &events_in,
+            );
+            render(&mut out);
+
+            // После обрыва в кольце нули: выход должен быть тихим.
+            let silence = vec![0.0_f32; BLOCK_FRAMES * channels];
+            producer
+                .push_frames(&silence)
+                .expect("кольцо пусто: есть место");
+            shared.mode.store(RING_PLAY, Ordering::Relaxed);
+            render(&mut out);
+
+            let peak = out.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+            assert!(
+                peak < TAIL_TOLERANCE,
+                "состояние фильтров пережило обрыв: «хвост» {peak}"
+            );
+        }
+    }
+
+    /// Смена трека не запрашивает сброс: запрос пришёл бы в середину нового трека.
+    #[test]
+    fn the_track_switch_does_not_request_the_eq_reset() {
+        let (producer, _) = RingProducer::new(2);
+        let (prefill, _) = RingProducer::new(2);
+        let shared = shared();
+        let mut state = state();
+        let mut ring = 0usize;
+        let decoded = AtomicU64::new(0);
+        switch_to_prefill(
+            &mut state, &mut ring, &decoded, &producer, &prefill, &shared,
+        );
+        assert_eq!(shared.eq.reset_gen(), 0, "смена трека запросила сброс");
     }
 }

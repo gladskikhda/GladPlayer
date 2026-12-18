@@ -155,7 +155,7 @@ impl EqShared {
         true
     }
 
-    /// Запросить сброс состояния фильтров (движок — на seek и смену трека).
+    /// Запросить сброс состояния фильтров (движок — при очистке кольца).
     pub fn request_reset(&self) {
         self.reset_gen.fetch_add(1, Ordering::Release);
     }
