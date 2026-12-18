@@ -208,13 +208,6 @@ pub const CONTROL_COUNT: usize = BAND_COUNT + 1;
 
 /// Ширина зоны клика «СБРОС», px.
 const RESET_HIT_WIDTH: f32 = 56.0;
-/// Горизонтальный отступ тултипа, px (`docs/02-ui-spec.md`, §8: 6×4).
-const TOOLTIP_PAD_X: f32 = 6.0;
-/// Вертикальный отступ тултипа, px.
-const TOOLTIP_PAD_Y: f32 = theme::space::SMALL;
-/// Смещение тултипа от курсора, px.
-const TOOLTIP_OFFSET: f32 = theme::space::BASE;
-
 /// Центр полосы по горизонтали: 0 — preamp, 1..=BAND_COUNT — полосы.
 pub fn control_x(index: usize) -> f32 {
     if index == 0 {
@@ -338,39 +331,6 @@ fn on_rect(origin: Pos2) -> Rect {
         origin + Vec2::new(ON_LEFT, top),
         origin + Vec2::new(ON_RIGHT, bottom),
     )
-}
-
-/// Тултип над полосой: `1 кГц · +3.5 дБ` (`docs/02-ui-spec.md`, §3 и §8).
-///
-/// Не выходит за пределы окна: смещается внутрь, если курсор у края.
-pub fn draw_tooltip(ui: &egui::Ui, palette: &Palette, window: Rect, anchor: Pos2, text: &str) {
-    let font = body_font(TypeScale::footnote());
-    let color = theme::to_color32(palette.text_primary);
-    let text_size = ui.ctx().fonts(|fonts| {
-        fonts
-            .layout_no_wrap(text.to_owned(), font.clone(), color)
-            .size()
-    });
-    let pad = Vec2::new(TOOLTIP_PAD_X, TOOLTIP_PAD_Y);
-    let size = text_size + pad * 2.0;
-    let mut pos = anchor + Vec2::new(TOOLTIP_OFFSET, -TOOLTIP_OFFSET - size.y);
-    pos.x = pos
-        .x
-        .clamp(window.left(), (window.right() - size.x).max(window.left()));
-    pos.y = pos
-        .y
-        .clamp(window.top(), (window.bottom() - size.y).max(window.top()));
-    let rect = Rect::from_min_size(pos, size);
-    let radius = CornerRadius::same(theme::radius::CONTROL as u8);
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, theme::to_color32(palette.surface_alt));
-    painter.rect_stroke(
-        rect,
-        radius,
-        egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(rect.center(), CENTER, text, font, color);
 }
 
 /// Нарисовать окно эквалайзера.

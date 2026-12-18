@@ -8,3 +8,4 @@ pub mod playlist;
 pub mod playlist_rows;
 pub mod slider;
 pub mod text;
+pub mod tooltip;

@@ -19,7 +19,7 @@ pub fn draw_truncated(
     font: FontId,
     color: Color32,
     max_width: f32,
-) {
+) -> bool {
     let ctx = ui.ctx();
     let width = ctx.fonts(|f| {
         f.layout_no_wrap(text.to_owned(), font.clone(), color)
@@ -28,7 +28,7 @@ pub fn draw_truncated(
     });
     if width <= max_width {
         ui.painter().text(pos, anchor, text.to_owned(), font, color);
-        return;
+        return false;
     }
 
     // Многоточие — типографский знак, а не переводимая строка: в обоих
@@ -56,6 +56,18 @@ pub fn draw_truncated(
     }
     fitted.push_str(ellipsis);
     ui.painter().text(pos, anchor, fitted, font, color);
+    true
+}
+
+/// Поместится ли текст в `max_width` без обрезки.
+pub fn is_truncated(ui: &egui::Ui, text: &str, font: FontId, max_width: f32) -> bool {
+    let width = ui.ctx().fonts(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+            .size()
+            .x
+    });
+    width > max_width
 }
 
 /// Нарисовать текст с межбуквенным интервалом.
