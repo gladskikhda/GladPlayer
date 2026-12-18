@@ -154,9 +154,11 @@ impl EqProcessor {
     /// Размеры буферов не проверяются паникой: ошибка вызывающего не должна
     /// ронять RT-поток — паника в колбэке невозможна по построению
     /// (`docs/03-architecture.md` §7). Если буфер короче заявленного числа
-    /// кадров, обрабатывается столько кадров, сколько реально помещается;
-    /// если каналов больше `MAX_CHANNELS`, лишние каналы остаются без
-    /// обработки.
+    /// кадров, обрабатывается ровно `samples.len() / channels` целых кадров,
+    /// а хвост буфера (сэмплы неполного кадра) остаётся нетронутым. Если
+    /// каналов больше `MAX_CHANNELS`, состояний фильтров на них не хватает:
+    /// кадры считаются с шагом `MAX_CHANNELS`, то есть буфер читается как
+    /// поток с двумя каналами.
     pub fn process(&mut self, samples: &mut [f32], frames: usize, channels: usize) {
         if channels == 0 || frames == 0 {
             return;
@@ -255,6 +257,10 @@ mod tests {
 
     /// Частота теста, Гц.
     const RATE: f32 = 48_000.0;
+
+    /// Метка хвоста буфера: значение вне диапазона сигнала, им помечается
+    /// сэмпл, который обработка трогать не должна.
+    const TAIL_MARK: f32 = -7.5;
 
     /// Набор полос: заданный preamp и усиления полос по списку.
     fn bands_with(preamp_db: f32, gains: &[(usize, f32)]) -> EqBands {
@@ -386,6 +392,61 @@ mod tests {
         processor.process(&mut wide, 4, 3);
         assert!(
             wide.iter().all(|value| value.is_finite()),
+            "лишние каналы: не-число"
+        );
+    }
+
+    /// Контракт усечения: обработано ровно `samples.len() / channels` кадров,
+    /// хвост буфера не тронут, паники нет.
+    ///
+    /// Число обработанных кадров видно по рампе: каждый кадр уменьшает её
+    /// остаток на один сэмпл.
+    #[test]
+    fn the_short_buffer_is_truncated_to_the_whole_frames() {
+        let mut processor = EqProcessor::new(RATE);
+        processor.set_bands(&bands_with(0.0, &[(4, 6.0)]));
+
+        // Буфер на 11 сэмплов при двух каналах: целых кадров — пять, а
+        // одиннадцатый сэмпл — хвост неполного кадра.
+        let mut samples = vec![0.5_f32; 11];
+        samples[10] = TAIL_MARK;
+        let ramp_before = processor.ramp_left;
+        processor.process(&mut samples, 100, 2);
+
+        assert_eq!(
+            processor.ramp_left,
+            ramp_before - 5,
+            "обработано не пять кадров: буфер короче заявленного"
+        );
+        assert_eq!(samples[10], TAIL_MARK, "хвост буфера тронут");
+        assert!(
+            samples[..10].iter().all(|value| value.is_finite()),
+            "короткий буфер: не-число"
+        );
+    }
+
+    /// Каналов больше, чем состояний фильтров: кадры считаются с шагом
+    /// `MAX_CHANNELS` — буфер читается как поток с двумя каналами.
+    #[test]
+    fn the_wide_buffer_is_read_with_the_two_channel_step() {
+        let mut processor = EqProcessor::new(RATE);
+        processor.set_bands(&bands_with(0.0, &[(4, 6.0)]));
+
+        // Буфер на 13 сэмплов при трёх каналах: кадры считаются с шагом 2,
+        // целых кадров — шесть, а тринадцатый сэмпл — хвост.
+        let mut samples = vec![0.5_f32; 13];
+        samples[12] = TAIL_MARK;
+        let ramp_before = processor.ramp_left;
+        processor.process(&mut samples, 100, 3);
+
+        assert_eq!(
+            processor.ramp_left,
+            ramp_before - 6,
+            "обработано не шесть кадров: шаг кадра — MAX_CHANNELS"
+        );
+        assert_eq!(samples[12], TAIL_MARK, "хвост буфера тронут");
+        assert!(
+            samples[..12].iter().all(|value| value.is_finite()),
             "лишние каналы: не-число"
         );
     }
