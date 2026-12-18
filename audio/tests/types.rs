@@ -26,7 +26,6 @@ fn command_covers_transport_and_device_selection() {
         },
         Command::SetVolume(0.5),
         Command::SetEq {
-            enabled: true,
             bands: EqBands::default(),
         },
         Command::Next,

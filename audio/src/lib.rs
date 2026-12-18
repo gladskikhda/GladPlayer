@@ -14,7 +14,7 @@ pub mod ring;
 pub mod track;
 
 pub use command::Command;
-pub use eq::EqBands;
+pub use eq::{BAND_COUNT, BAND_RANGE_DB, EqBands, EqShared, EqValues, PREAMP_RANGE_DB};
 pub use event::{AudioError, EndReason, Event, Transport};
 pub use output::DEFAULT_SAMPLE_RATE;
 pub use track::TrackSource;
