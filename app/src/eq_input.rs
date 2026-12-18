@@ -81,9 +81,21 @@ pub(crate) fn set_control_db(
 
 /// Обработать ввод окна эквалайзера: тумблер, сброс, полосы и клавиатуру.
 pub fn handle(ui: &egui::Ui, palette: &Palette, state: &mut AppState, client: &mut AudioClient) {
+    // Диалог «Сохранить как…» модальный: ввод внутри него обрабатывает
+    // виджет, полосы и клавиатура заблокированы (D5).
+    if state.eq_preset_dialog.is_some() {
+        state.eq_hover = None;
+        return;
+    }
     let origin = content_origin(ui.max_rect());
     handle_toggle(ui, state, client, origin);
     handle_reset(ui, state, client, origin);
+    // Открытое меню пресетов блокирует полосы, колесо, клавиши и тултип;
+    // ON и «СБРОС» уже обработаны выше и закрыли меню (D4).
+    if state.eq_preset_menu {
+        state.eq_hover = None;
+        return;
+    }
     if !state.eq.enabled {
         state.eq_hover = None;
         return;
@@ -105,6 +117,7 @@ fn handle_toggle(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient, 
         .interact(on, ui.id().with("eq.on"), egui::Sense::click())
         .clicked()
     {
+        state.eq_preset_menu = false;
         toggle_eq(state, client);
     }
 }
@@ -118,6 +131,7 @@ fn handle_reset(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient, o
         )
         .clicked()
     {
+        state.eq_preset_menu = false;
         reset_all(state, client);
     }
 }
