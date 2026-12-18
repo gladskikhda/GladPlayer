@@ -109,6 +109,10 @@ fn eq_view(enabled: bool) -> EqView<'static> {
         bands: [
             -0.05, 0.15, 0.275, 0.2, 0.05, -0.075, 0.075, 0.225, 0.3, 0.125,
         ],
+        presets: &[],
+        preset_menu: false,
+        delete_enabled: false,
+        save_dialog: None,
     }
 }
 
@@ -292,7 +296,7 @@ fn windows_match_golden_snapshots() {
             Vec2::new(420.0, 190.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.eq.title")).show(ui, palette);
-                eq::draw(ui, palette, &eq_view(true));
+                let _ = eq::draw(ui, palette, &eq_view(true));
             },
         );
         snapshot(
@@ -301,7 +305,7 @@ fn windows_match_golden_snapshots() {
             Vec2::new(420.0, 190.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.eq.title")).show(ui, palette);
-                eq::draw(ui, palette, &eq_view(false));
+                let _ = eq::draw(ui, palette, &eq_view(false));
             },
         );
         snapshot(

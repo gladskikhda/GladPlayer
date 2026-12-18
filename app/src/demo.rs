@@ -50,6 +50,10 @@ pub fn equalizer() -> EqView<'static> {
         preset: "Flat",
         preamp: 0.0,
         bands: BANDS,
+        presets: &[],
+        preset_menu: false,
+        delete_enabled: false,
+        save_dialog: None,
     }
 }
 
