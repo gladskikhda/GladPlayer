@@ -18,7 +18,7 @@ use gladplayer_ui::widgets::frame::{self, FrameAction, FrameButton, WindowFrame}
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{
     ContextAction, ContextMenuView, EmptyState, ImportChoice, PlaylistAction, PlaylistButton,
-    PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
+    PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView, PropertiesView,
 };
 use gladplayer_ui::widgets::{player, playlist, playlist_rows, text};
 
@@ -167,6 +167,7 @@ fn draw_content(
             update_search(ui, state);
             // Данные окна плейлиста — из состояния (INV-5).
             let data = playlist_data(state, ui);
+            let properties = properties_data(state);
             let context_menu = context_menu_view(state);
             let view = PlaylistView {
                 query: &data.query,
@@ -180,6 +181,15 @@ fn draw_content(
                 scanning: state.scan.is_running(),
                 import_menu: state.import_menu,
                 context_menu,
+                properties: properties.as_ref().map(|data| PropertiesView {
+                    title: &data.title,
+                    artist: &data.artist,
+                    album: &data.album,
+                    duration: &data.duration,
+                    path: &data.path,
+                    state: data.state,
+                }),
+                clear_confirm: state.clear_confirm,
             };
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
@@ -193,7 +203,12 @@ fn draw_content(
 fn tooltip_blocked(state: &AppState, kind: WindowKind) -> bool {
     match kind {
         WindowKind::Equalizer => state.eq_preset_menu || state.eq_preset_dialog.is_some(),
-        WindowKind::Playlist => state.import_menu || state.context_menu.is_some(),
+        WindowKind::Playlist => {
+            state.import_menu
+                || state.context_menu.is_some()
+                || state.properties.is_some()
+                || state.clear_confirm
+        }
         WindowKind::Player => false,
     }
 }
@@ -543,6 +558,47 @@ struct PlaylistData {
     list_height: f32,
 }
 
+/// Данные карточки «Свойства» трека (D4).
+struct PropertiesData {
+    /// Название.
+    title: String,
+    /// Исполнитель или прочерк.
+    artist: String,
+    /// Альбом или прочерк.
+    album: String,
+    /// Длительность или прочерк.
+    duration: String,
+    /// Путь к файлу.
+    path: String,
+    /// Состояние файла.
+    state: TrackState,
+}
+
+/// Собрать данные карточки «Свойства» из состояния (INV-5).
+fn properties_data(state: &AppState) -> Option<PropertiesData> {
+    let track = state.playlist.track(state.properties?)?;
+    let dash = i18n::t("window.player.placeholder_dash");
+    Some(PropertiesData {
+        title: track.title.clone(),
+        artist: track
+            .artist
+            .clone()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| dash.clone()),
+        album: track
+            .album
+            .clone()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| dash.clone()),
+        duration: track
+            .duration
+            .map(format_time)
+            .unwrap_or_else(|| dash.clone()),
+        path: track.path.display().to_string(),
+        state: track.state,
+    })
+}
+
 /// Данные контекстного меню строки для виджета (D2).
 fn context_menu_view(state: &AppState) -> Option<ContextMenuView> {
     let menu = state.context_menu?;
@@ -554,6 +610,7 @@ fn context_menu_view(state: &AppState) -> Option<ContextMenuView> {
         can_play: playable,
         can_play_next: playable && !current,
         can_remove: !state.playlist.selected_ids().is_empty(),
+        can_clear: !state.playlist.is_empty(),
     })
 }
 
@@ -757,6 +814,24 @@ fn apply_playlist_action(
             apply_context_action(ctx, state, action, client);
             changed = true;
         }
+        PlaylistAction::CloseProperties => {
+            state.close_properties();
+            changed = true;
+        }
+        PlaylistAction::ClearConfirmed => {
+            let had_current = state.playlist.current().is_some();
+            if state.clear_playlist() && had_current {
+                let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+                if let Err(error) = client.send(Command::Stop) {
+                    tracing::warn!("команда остановки не доставлена: {error}");
+                }
+            }
+            changed = true;
+        }
+        PlaylistAction::ClearCancelled => {
+            state.cancel_clear_confirm();
+            changed = true;
+        }
         PlaylistAction::RowMoved { from, to } => {
             state.move_row(from, to);
             changed = true;
@@ -817,6 +892,8 @@ fn apply_context_action(
             }
         }
         ContextAction::Remove => state.remove_selected(),
+        ContextAction::Properties => state.open_properties(menu.track),
+        ContextAction::ClearList => state.open_clear_confirm(),
     }
 }
 
@@ -1744,6 +1821,8 @@ mod tests {
         let mut state = AppState {
             import_menu: true,
             context_menu: None,
+            properties: None,
+            clear_confirm: false,
             ..AppState::default()
         };
         let (client, library) = clients();
@@ -1767,6 +1846,8 @@ mod tests {
         let mut state = AppState {
             import_menu: true,
             context_menu: None,
+            properties: None,
+            clear_confirm: false,
             ..AppState::default()
         };
         let (client, library) = clients();
@@ -1919,6 +2000,8 @@ mod tests {
         let mut state = AppState {
             import_menu: true,
             context_menu: None,
+            properties: None,
+            clear_confirm: false,
             ..AppState::default()
         };
         // Окно уже открыто подделкой: второе окно `NativeDialog` не открывает,

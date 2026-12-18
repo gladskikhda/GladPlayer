@@ -15,12 +15,12 @@
 use std::path::PathBuf;
 
 use egui::{Align2, CornerRadius, Modifiers, Pos2, Rect, Vec2};
-use gladplayer_library::TrackId;
+use gladplayer_library::{TrackId, TrackState};
 
 use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
 use crate::widgets::icons::Icon;
 use crate::widgets::playlist_rows;
-use crate::widgets::text::draw_tracked;
+use crate::widgets::text::{draw_tracked, draw_truncated};
 use crate::{Density, i18n};
 
 pub use crate::widgets::playlist_rows::{
@@ -96,7 +96,7 @@ pub const CONTEXT_MENU_SEPARATOR_H: f32 = 9.0;
 /// Контекстное меню строки: отступ текста пункта от края.
 pub const CONTEXT_MENU_PAD: f32 = 12.0;
 /// Контекстное меню строки: число пунктов-строк.
-const CONTEXT_MENU_ROWS: usize = 5;
+const CONTEXT_MENU_ROWS: usize = 7;
 /// Контекстное меню строки: число разделителей.
 const CONTEXT_MENU_SEPARATORS: usize = 2;
 /// Контекстное меню строки: высота содержимого карточки, px.
@@ -135,6 +135,30 @@ pub enum PlaylistButton {
     Undo,
 }
 
+/// Модальная карточка плейлиста: ширина (D4).
+pub const DIALOG_W: f32 = 360.0;
+/// Модальная карточка плейлиста: отступ содержимого от края (D4).
+pub const DIALOG_PAD: f32 = theme::space::MEDIUM;
+/// Модальная карточка плейлиста: высота кнопки (D4).
+pub const DIALOG_BUTTON_H: f32 = 26.0;
+/// Модальная карточка плейлиста: ширина кнопки (D4).
+pub const DIALOG_BUTTON_W: f32 = 84.0;
+/// «Свойства»: высота строки значения.
+pub const PROPERTIES_ROW_H: f32 = 24.0;
+/// «Свойства»: высота заголовка.
+const PROPERTIES_TITLE_H: f32 = theme::space::XLARGE;
+/// «Свойства»: высота карточки, px.
+const PROPERTIES_H: f32 = DIALOG_PAD
+    + PROPERTIES_TITLE_H
+    + 6.0 * PROPERTIES_ROW_H
+    + theme::space::MEDIUM
+    + DIALOG_BUTTON_H
+    + DIALOG_PAD;
+/// «Свойства»: x колонки значений от левого края карточки.
+const PROPERTIES_VALUE_X: f32 = 120.0;
+/// Подтверждение очистки: высота карточки, px.
+const CLEAR_DIALOG_H: f32 = 112.0;
+
 /// Пункт контекстного меню строки плейлиста (D2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ContextAction {
@@ -148,6 +172,10 @@ pub enum ContextAction {
     CopyPath,
     /// Убрать выделенные треки.
     Remove,
+    /// Открыть карточку «Свойства» трека.
+    Properties,
+    /// Открыть подтверждение очистки списка.
+    ClearList,
 }
 
 /// Данные контекстного меню строки для виджета (D2).
@@ -161,6 +189,25 @@ pub struct ContextMenuView {
     pub can_play_next: bool,
     /// Пункт «Убрать» доступен (есть выделение).
     pub can_remove: bool,
+    /// Пункт «Очистить список» доступен (список не пуст).
+    pub can_clear: bool,
+}
+
+/// Данные карточки «Свойства» трека (D4).
+#[derive(Clone, Debug)]
+pub struct PropertiesView<'a> {
+    /// Название трека.
+    pub title: &'a str,
+    /// Исполнитель; пусто — прочерк.
+    pub artist: &'a str,
+    /// Альбом; пусто — прочерк.
+    pub album: &'a str,
+    /// Длительность; пусто — прочерк.
+    pub duration: &'a str,
+    /// Путь к файлу.
+    pub path: &'a str,
+    /// Состояние файла.
+    pub state: TrackState,
 }
 
 /// Что выбрано в меню импорта (§7).
@@ -215,6 +262,12 @@ pub enum PlaylistAction {
     ContextAction(ContextAction),
     /// Контекстное меню закрыто (выбор пункта, `Esc`, клик вне, прокрутка).
     ContextMenuClosed,
+    /// Карточка «Свойства» закрыта (D4).
+    CloseProperties,
+    /// «Очистить список» подтверждён (D4).
+    ClearConfirmed,
+    /// Подтверждение очистки отменено (D4).
+    ClearCancelled,
     /// Клавиатурная навигация: переместить выделение.
     SelectionMoved {
         /// Новый выделенный трек; `None` — выделения нет.
@@ -305,6 +358,10 @@ pub struct PlaylistView<'a> {
     pub import_menu: bool,
     /// Открытое контекстное меню строки; `None` — закрыто (D2).
     pub context_menu: Option<ContextMenuView>,
+    /// Открытая карточка «Свойства» трека; `None` — закрыта (D4).
+    pub properties: Option<PropertiesView<'a>>,
+    /// Открыто подтверждение «Очистить список?» (D4).
+    pub clear_confirm: bool,
 }
 
 /// Прямоугольник карточки контекстного меню у точки `pos`, прижатый к окну.
@@ -317,6 +374,34 @@ pub fn context_menu_rect(window: Rect, pos: Pos2) -> Rect {
     let left = pos.x.clamp(window.left(), max_left);
     let top = pos.y.clamp(window.top(), max_top);
     Rect::from_min_size(Pos2::new(left, top), Vec2::new(CONTEXT_MENU_W, height))
+}
+
+/// Прямоугольник карточки «Свойства» по центру окна плейлиста (D4).
+pub fn properties_rect(window: Rect) -> Rect {
+    dialog_rect(window, PROPERTIES_H)
+}
+
+/// Прямоугольник подтверждения «Очистить список?» по центру окна (D4).
+pub fn clear_confirm_rect(window: Rect) -> Rect {
+    dialog_rect(window, CLEAR_DIALOG_H)
+}
+
+/// Прямоугольник модальной карточки: ширина 360 или уже, по центру окна.
+fn dialog_rect(window: Rect, height: f32) -> Rect {
+    let width = DIALOG_W.min((window.width() - 2.0 * theme::space::MEDIUM).max(0.0));
+    let height = height.min(window.height().max(0.0));
+    Rect::from_center_size(window.center(), Vec2::new(width, height))
+}
+
+/// Прямоугольник кнопки диалога: `slot` считается от правого нижнего угла.
+pub fn dialog_button_rect(card: Rect, slot: usize) -> Rect {
+    let top = card.bottom() - DIALOG_PAD - DIALOG_BUTTON_H;
+    let right = card.right() - DIALOG_PAD;
+    let offset = (DIALOG_BUTTON_W + theme::space::BASE) * slot as f32;
+    Rect::from_min_size(
+        Pos2::new(right - offset - DIALOG_BUTTON_W, top),
+        Vec2::new(DIALOG_BUTTON_W, DIALOG_BUTTON_H),
+    )
 }
 
 /// Нарисовать окно плейлиста.
@@ -334,13 +419,14 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     let width = window.width();
     let height = window.height();
 
+    let modal = view.properties.is_some() || view.clear_confirm;
     let search = draw_search(
         ui,
         palette,
         view,
         origin,
         width,
-        view.context_menu.is_none(),
+        view.context_menu.is_none() && !modal,
     );
     draw_header(ui, palette, origin, width);
     // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
@@ -369,6 +455,14 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         keyboard_action(ui, &view.nav)
     };
     let scroll = scroll_action(ui, view, origin, width, height);
+    // Модальные карточки «Свойства» и «Очистить список?» рисуются поверх
+    // содержимого и перекрывают ввод списка (D4).
+    if let Some(properties) = view.properties.as_ref() {
+        return draw_properties_dialog(ui, palette, window, properties);
+    }
+    if view.clear_confirm {
+        return draw_clear_confirm_dialog(ui, palette, window);
+    }
     // Открытое меню импорта закрывается по `Esc` (§7).
     let menu_closed = view.import_menu && ui.input(|input| input.key_pressed(egui::Key::Escape));
     // Контекстное меню рисуется поверх содержимого: его пункты регистрируются
@@ -889,6 +983,11 @@ fn context_items(view: &ContextMenuView) -> Vec<ContextItem> {
             enabled: true,
         },
         ContextItem::Action {
+            key: "window.playlist.context.properties",
+            action: ContextAction::Properties,
+            enabled: true,
+        },
+        ContextItem::Action {
             key: "window.playlist.context.copy_path",
             action: ContextAction::CopyPath,
             enabled: true,
@@ -899,7 +998,226 @@ fn context_items(view: &ContextMenuView) -> Vec<ContextItem> {
             action: ContextAction::Remove,
             enabled: view.can_remove,
         },
+        ContextItem::Action {
+            key: "window.playlist.context.clear_list",
+            action: ContextAction::ClearList,
+            enabled: view.can_clear,
+        },
     ]
+}
+
+/// Затемнить содержимое окна под модальной карточкой (D4).
+fn draw_modal_backdrop(ui: &egui::Ui, palette: &Palette, window: Rect) {
+    ui.painter().rect_filled(
+        window,
+        CornerRadius::ZERO,
+        theme::to_color32_alpha(palette.surface, 0.6),
+    );
+}
+
+/// Карточка модального диалога: фон, рамка и радиус 6 (D4).
+fn draw_dialog_card(ui: &egui::Ui, palette: &Palette, card: Rect) {
+    let radius = CornerRadius::same(theme::radius::DIALOG as u8);
+    let painter = ui.painter();
+    painter.rect_filled(card, radius, theme::to_color32(palette.card_surface));
+    painter.rect_stroke(
+        card,
+        radius,
+        egui::Stroke::new(
+            theme::stroke::HAIRLINE,
+            theme::to_color32(palette.card_border),
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Основная кнопка диалога: заливка `accent`, текст `on_accent`.
+fn dialog_primary_button(
+    ui: &egui::Ui,
+    palette: &Palette,
+    rect: Rect,
+    key: &str,
+    id: egui::Id,
+) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let radius = CornerRadius::same(theme::radius::CONTROL as u8);
+    ui.painter()
+        .rect_filled(rect, radius, theme::to_color32(palette.accent));
+    draw_tracked(
+        ui,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        &i18n::t(key),
+        bold_font(TypeScale::caption()),
+        theme::to_color32(palette.on_accent),
+        theme::CAPTION_TRACKING,
+    );
+    response.clicked()
+}
+
+/// Вторичная кнопка диалога: рамка `border`, текст `text_secondary`.
+fn dialog_secondary_button(
+    ui: &egui::Ui,
+    palette: &Palette,
+    rect: Rect,
+    key: &str,
+    id: egui::Id,
+) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let radius = CornerRadius::same(theme::radius::CONTROL as u8);
+    ui.painter().rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
+        egui::StrokeKind::Inside,
+    );
+    draw_tracked(
+        ui,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        &i18n::t(key),
+        bold_font(TypeScale::caption()),
+        theme::to_color32(palette.text_secondary),
+        theme::CAPTION_TRACKING,
+    );
+    response.clicked()
+}
+
+/// Ключ i18n подписи состояния файла (D4).
+fn track_state_key(state: TrackState) -> &'static str {
+    match state {
+        TrackState::Ok => "window.playlist.properties.state_ok",
+        TrackState::Missing => "window.playlist.properties.state_missing",
+        TrackState::Unsupported => "window.playlist.properties.state_unsupported",
+        TrackState::Unknown => "window.playlist.properties.state_unknown",
+    }
+}
+
+/// Модальная карточка «Свойства» трека (D4).
+fn draw_properties_dialog(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    window: Rect,
+    view: &PropertiesView<'_>,
+) -> PlaylistAction {
+    draw_modal_backdrop(ui, palette, window);
+    let card = properties_rect(window);
+    draw_dialog_card(ui, palette, card);
+
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(
+            card.left() + DIALOG_PAD,
+            card.top() + DIALOG_PAD + theme::space::BASE,
+        ),
+        Align2::LEFT_CENTER,
+        i18n::t("window.playlist.properties.title"),
+        bold_font(TypeScale::footnote()),
+        theme::to_color32(palette.text_primary),
+    );
+    let rows = [
+        ("window.playlist.properties.name", view.title.to_owned()),
+        ("window.playlist.properties.artist", view.artist.to_owned()),
+        ("window.playlist.properties.album", view.album.to_owned()),
+        (
+            "window.playlist.properties.duration",
+            view.duration.to_owned(),
+        ),
+        ("window.playlist.properties.path", view.path.to_owned()),
+        (
+            "window.playlist.properties.state",
+            i18n::t(track_state_key(view.state)),
+        ),
+    ];
+    let row_top = card.top() + DIALOG_PAD + PROPERTIES_TITLE_H;
+    for (index, (label_key, value)) in rows.iter().enumerate() {
+        let y = row_top + PROPERTIES_ROW_H * index as f32 + PROPERTIES_ROW_H / 2.0;
+        painter.text(
+            Pos2::new(card.left() + DIALOG_PAD, y),
+            Align2::LEFT_CENTER,
+            i18n::t(label_key),
+            body_font(TypeScale::caption()),
+            theme::to_color32(palette.text_muted),
+        );
+        let value_x = card.left() + PROPERTIES_VALUE_X;
+        let max_width = (card.right() - DIALOG_PAD - value_x).max(0.0);
+        draw_truncated(
+            ui,
+            Pos2::new(value_x, y),
+            Align2::LEFT_CENTER,
+            value,
+            body_font(TypeScale::body_small()),
+            theme::to_color32(palette.text_primary),
+            max_width,
+        );
+    }
+
+    let close = dialog_button_rect(card, 0);
+    let closed = dialog_primary_button(
+        ui,
+        palette,
+        close,
+        "window.playlist.properties.close",
+        ui.id().with("playlist.properties.close"),
+    );
+    if closed || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        PlaylistAction::CloseProperties
+    } else {
+        PlaylistAction::None
+    }
+}
+
+/// Модальное подтверждение «Очистить список?» (D4).
+fn draw_clear_confirm_dialog(ui: &mut egui::Ui, palette: &Palette, window: Rect) -> PlaylistAction {
+    draw_modal_backdrop(ui, palette, window);
+    let card = clear_confirm_rect(window);
+    draw_dialog_card(ui, palette, card);
+
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(
+            card.left() + DIALOG_PAD,
+            card.top() + DIALOG_PAD + theme::space::BASE,
+        ),
+        Align2::LEFT_CENTER,
+        i18n::t("window.playlist.clear.title"),
+        bold_font(TypeScale::footnote()),
+        theme::to_color32(palette.text_primary),
+    );
+    painter.text(
+        Pos2::new(
+            card.left() + DIALOG_PAD,
+            card.top() + DIALOG_PAD + theme::space::XLARGE + theme::space::BASE,
+        ),
+        Align2::LEFT_CENTER,
+        i18n::t("window.playlist.clear.prompt"),
+        body_font(TypeScale::footnote()),
+        theme::to_color32(palette.text_secondary),
+    );
+
+    let confirm = dialog_button_rect(card, 0);
+    let cancel = dialog_button_rect(card, 1);
+    let confirmed = dialog_primary_button(
+        ui,
+        palette,
+        confirm,
+        "window.playlist.clear.confirm",
+        ui.id().with("playlist.clear.confirm"),
+    );
+    let cancelled = dialog_secondary_button(
+        ui,
+        palette,
+        cancel,
+        "window.playlist.clear.cancel",
+        ui.id().with("playlist.clear.cancel"),
+    );
+    if confirmed {
+        PlaylistAction::ClearConfirmed
+    } else if cancelled || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        PlaylistAction::ClearCancelled
+    } else {
+        PlaylistAction::None
+    }
 }
 
 /// Контекстное меню строки: карточка у курсора (D2).

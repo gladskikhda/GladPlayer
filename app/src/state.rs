@@ -259,6 +259,10 @@ pub struct AppState {
     pub scan: ScanState,
     /// Открытое контекстное меню строки плейлиста (D2, INV-5).
     pub context_menu: Option<ContextMenu>,
+    /// Открытая карточка «Свойства» трека (D4, INV-5).
+    pub properties: Option<TrackId>,
+    /// Открыто подтверждение «Очистить список?» (D4, INV-5).
+    pub clear_confirm: bool,
     /// Очередь «играть следующим»: треки, которые играют раньше порядка
     /// списка (D2). Расходуется при переходе к следующему треку.
     pub play_next: VecDeque<TrackId>,
@@ -325,6 +329,8 @@ impl Default for AppState {
             scan: ScanState::Idle,
             import_menu: false,
             context_menu: None,
+            properties: None,
+            clear_confirm: false,
             play_next: VecDeque::new(),
         }
     }
@@ -964,6 +970,57 @@ impl AppState {
     /// Закрыть контекстное меню строки.
     pub fn close_context_menu(&mut self) {
         self.context_menu = None;
+    }
+
+    /// Открыть карточку «Свойства» трека (D4).
+    pub fn open_properties(&mut self, id: TrackId) {
+        if self.playlist.track(id).is_some() {
+            self.properties = Some(id);
+        }
+        self.context_menu = None;
+    }
+
+    /// Закрыть карточку «Свойства».
+    pub fn close_properties(&mut self) {
+        self.properties = None;
+    }
+
+    /// Открыть подтверждение очистки списка (D4).
+    pub fn open_clear_confirm(&mut self) {
+        if !self.playlist.is_empty() {
+            self.clear_confirm = true;
+        }
+        self.context_menu = None;
+    }
+
+    /// Отменить подтверждение очистки списка.
+    pub fn cancel_clear_confirm(&mut self) {
+        self.clear_confirm = false;
+    }
+
+    /// Очистить список с записью в стек отмены (D4).
+    ///
+    /// Очередь, позиция и состояние перехода сбрасываются; `true` — список
+    /// был непуст и очищен. Отмена — `Ctrl+Z` через `undo_last`.
+    pub fn clear_playlist(&mut self) -> bool {
+        let cleared = !self.playlist.is_empty();
+        if cleared {
+            let _ = self.undo.clear_playlist(&mut self.playlist);
+            self.play_next.clear();
+            self.selection_anchor = None;
+            self.position = Duration::ZERO;
+            self.duration = None;
+            self.pending_load_position = None;
+            self.seek_target = None;
+            self.track_switched = false;
+            self.ended = false;
+            self.resume_position = None;
+            self.playlist_scroll = 0.0;
+            self.transport = Transport::Stopped;
+        }
+        self.clear_confirm = false;
+        self.context_menu = None;
+        cleared
     }
 
     /// Поставить трек следующим в очередь (D2).

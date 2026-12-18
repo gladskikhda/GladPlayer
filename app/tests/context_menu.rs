@@ -221,7 +221,7 @@ fn remove_deletes_the_selection_and_ctrl_z_restores_it() {
     let menu_pos = row_point(0);
     let remove_point = menu_item_point(
         menu_pos,
-        4.0 * playlist::CONTEXT_MENU_ITEM_H
+        5.0 * playlist::CONTEXT_MENU_ITEM_H
             + 2.0 * playlist::CONTEXT_MENU_SEPARATOR_H
             + playlist::CONTEXT_MENU_ITEM_H / 2.0,
     );
