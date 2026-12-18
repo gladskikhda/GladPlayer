@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Modifiers, Pos2, Vec2};
-use gladplayer_audio::{EqBands, Transport};
+use gladplayer_audio::{BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB, Transport};
 use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
 use gladplayer_store::Config;
-use gladplayer_store::session::{PlaylistSession, Session, SessionItem};
+use gladplayer_store::session::{EqSession, PlaylistSession, Session, SessionItem};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
 use gladplayer_ui::widgets::playlist::PlaylistNav;
@@ -339,6 +339,12 @@ impl AppState {
                 order: self.playlist.order().to_vec(),
                 items,
             },
+            eq: EqSession {
+                enabled: self.eq.enabled,
+                preamp: self.eq.preamp_db,
+                bands: self.eq.bands.to_vec(),
+                preset: None,
+            },
         }
     }
 
@@ -349,6 +355,7 @@ impl AppState {
     /// запоминается и в состоянии, и в `resume_position` — с неё
     /// воспроизведение продолжится.
     pub fn apply_session(&mut self, session: &Session) {
+        self.apply_eq_session(&session.eq);
         let items = &session.playlist.items;
         if items.is_empty() {
             return;
@@ -386,6 +393,29 @@ impl AppState {
             .filter(|item| item.duration_ms > 0)
             .map(|item| Duration::from_millis(item.duration_ms));
         self.resume_position = Some((id, position));
+    }
+
+    /// Применить сохранённый эквалайзер: значения в допустимом диапазоне.
+    ///
+    /// Файл мог быть правлен руками: не-конечное значение и выход за
+    /// диапазон не должны попасть в DSP (`docs/06-persistence.md`, §4).
+    fn apply_eq_session(&mut self, eq: &EqSession) {
+        let db = |value: f32, range_db: f32| {
+            if value.is_finite() {
+                value.clamp(-range_db, range_db)
+            } else {
+                0.0
+            }
+        };
+        let mut bands = [0.0; BAND_COUNT];
+        for (index, band) in bands.iter_mut().enumerate() {
+            *band = db(eq.bands.get(index).copied().unwrap_or(0.0), BAND_RANGE_DB);
+        }
+        self.eq = EqBands {
+            enabled: eq.enabled,
+            preamp_db: db(eq.preamp, PREAMP_RANGE_DB),
+            bands,
+        };
     }
 
     /// Переменные окружения важнее конфига.
@@ -1523,5 +1553,51 @@ mod tests {
         assert!(state.playlist.is_empty());
         assert_eq!(state.position, Duration::ZERO);
         assert_eq!(state.resume_position, None);
+    }
+
+    /// Эквалайзер переживает перезапуск: включение, preamp и полосы
+    /// возвращаются из сессии, даже если плейлиста в ней нет
+    /// (`docs/06-persistence.md`, §4).
+    #[test]
+    fn the_session_restores_the_equalizer_without_a_playlist() {
+        let state = AppState {
+            eq: EqBands {
+                enabled: true,
+                preamp_db: -2.5,
+                bands: [-1.0, 3.0, 5.5, 4.0, 1.0, -1.5, 1.5, 4.5, 6.0, 2.5],
+            },
+            ..AppState::default()
+        };
+
+        let session = state.to_session();
+        let mut restored = AppState::default();
+        restored.apply_session(&session);
+
+        assert_eq!(restored.eq, state.eq);
+    }
+
+    /// Файл сессии мог быть правлен руками: значения вне диапазона и
+    /// не-конечные обрезаются, короткий список добивается нулями.
+    #[test]
+    fn a_saved_equalizer_is_clamped_to_the_allowed_range() {
+        let session = Session {
+            eq: EqSession {
+                enabled: true,
+                preamp: 100.0,
+                bands: vec![-100.0, f32::NAN, 5.0],
+                preset: None,
+            },
+            ..Session::default()
+        };
+        let mut state = AppState::default();
+
+        state.apply_session(&session);
+
+        assert_eq!(state.eq.preamp_db, PREAMP_RANGE_DB);
+        assert_eq!(state.eq.bands[0], -BAND_RANGE_DB);
+        assert_eq!(state.eq.bands[1], 0.0);
+        assert_eq!(state.eq.bands[2], 5.0);
+        assert_eq!(state.eq.bands[3], 0.0);
+        assert_eq!(state.eq.bands.len(), BAND_COUNT);
     }
 }

@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use gladplayer_store::config::StoreError;
 use gladplayer_store::paths;
 use gladplayer_store::session::{
-    MAX_FILE_BYTES, MAX_ITEMS, PlaylistSession, Session, SessionItem, load_session, save_session,
+    EqSession, MAX_FILE_BYTES, MAX_ITEMS, PlaylistSession, Session, SessionItem, load_session,
+    save_session,
 };
 
 /// Временный каталог для фикстуры.
@@ -36,7 +37,18 @@ fn session_with(count: usize) -> Session {
                 })
                 .collect(),
         },
+        eq: EqSession {
+            enabled: true,
+            preamp: -2.5,
+            bands: eq_bands(),
+            preset: Some("Rock".to_owned()),
+        },
     }
+}
+
+/// Десять полос из примера схемы (`docs/06-persistence.md`, §4).
+fn eq_bands() -> Vec<f32> {
+    vec![-1.0, 3.0, 5.5, 4.0, 1.0, -1.5, 1.5, 4.5, 6.0, 2.5]
 }
 
 #[test]
@@ -59,6 +71,7 @@ fn round_trip_preserves_the_session() {
     );
     assert_eq!(loaded.playlist.items[1].title, "Трек 1");
     assert_eq!(loaded.playlist.items[1].duration_ms, 406_000);
+    assert_eq!(loaded.eq, session.eq);
 }
 
 #[test]
@@ -78,6 +91,42 @@ fn the_file_has_the_schema_of_the_spec() {
     assert!(text.contains("\"path\""), "схема:\n{text}");
     assert!(text.contains("\"title\""), "схема:\n{text}");
     assert!(text.contains("\"duration_ms\":406000"), "схема:\n{text}");
+    assert!(text.contains("\"eq\""), "схема:\n{text}");
+    assert!(text.contains("\"enabled\":true"), "схема:\n{text}");
+    assert!(text.contains("\"preamp\":-2.5"), "схема:\n{text}");
+    assert!(text.contains("\"bands\":[-1.0,3.0,5.5"), "схема:\n{text}");
+    assert!(text.contains("\"preset\":\"Rock\""), "схема:\n{text}");
+}
+
+#[test]
+fn a_session_without_eq_gets_a_flat_equalizer() {
+    let dir = temp_dir("a_session_without_eq_gets_a_flat_equalizer");
+    let path = dir.join("session.json");
+    fs::write(
+        &path,
+        r#"{"schema_version":2,"playlist":{"current":null,"position_ms":0,"order":[],"items":[]}}"#,
+    )
+    .expect("файл записывается");
+
+    let loaded = load_session(&path).expect("старая сессия читается");
+
+    assert_eq!(loaded.eq, EqSession::default());
+    assert_eq!(loaded.eq.bands.len(), 10);
+}
+
+#[test]
+fn eq_bands_are_normalized_to_ten() {
+    let dir = temp_dir("eq_bands_are_normalized_to_ten");
+    let path = dir.join("session.json");
+    let mut session = session_with(0);
+    session.eq.bands = vec![1.0, 2.0];
+
+    save_session(&path, &session).expect("сессия записывается");
+    let loaded = load_session(&path).expect("сессия читается");
+
+    assert_eq!(loaded.eq.bands.len(), 10);
+    assert_eq!(&loaded.eq.bands[..2], &[1.0, 2.0]);
+    assert!(loaded.eq.bands[2..].iter().all(|band| *band == 0.0));
 }
 
 #[test]
