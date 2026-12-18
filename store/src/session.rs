@@ -24,13 +24,50 @@ pub const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// Максимальное число элементов плейлиста в файле.
 pub const MAX_ITEMS: usize = 100_000;
 
-/// Состояние между запусками: плейлист, порядок и позиция.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Число полос эквалайзера в файле (`docs/06-persistence.md`, §4).
+const EQ_BAND_COUNT: usize = 10;
+
+/// Десять полос по умолчанию: плоская кривая.
+fn flat_bands() -> Vec<f32> {
+    vec![0.0; EQ_BAND_COUNT]
+}
+
+/// Состояние эквалайзера в файле сессии (`docs/06-persistence.md`, §4).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EqSession {
+    /// Включён ли эквалайзер.
+    pub enabled: bool,
+    /// Preamp, дБ.
+    pub preamp: f32,
+    /// Усиление полос, дБ.
+    #[serde(default = "flat_bands")]
+    pub bands: Vec<f32>,
+    /// Название пресета, если выбран; пусто — пресетов ещё нет (M3-3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+}
+
+impl Default for EqSession {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preamp: 0.0,
+            bands: flat_bands(),
+            preset: None,
+        }
+    }
+}
+
+/// Состояние между запусками: плейлист, порядок, позиция и эквалайзер.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// Версия схемы файла.
     pub schema_version: u32,
     /// Плейлист: треки, порядок воспроизведения, текущий трек и позиция.
     pub playlist: PlaylistSession,
+    /// Эквалайзер: включение, preamp и полосы.
+    #[serde(default)]
+    pub eq: EqSession,
 }
 
 impl Default for Session {
@@ -38,6 +75,7 @@ impl Default for Session {
         Self {
             schema_version: SESSION_SCHEMA_VERSION,
             playlist: PlaylistSession::default(),
+            eq: EqSession::default(),
         }
     }
 }
@@ -111,6 +149,7 @@ pub fn load_session(path: &Path) -> Result<Session, StoreError> {
     Ok(Session {
         schema_version: session.schema_version,
         playlist: limited(session.playlist),
+        eq: limited_eq(&session.eq),
     })
 }
 
@@ -127,6 +166,7 @@ pub fn save_session(path: &Path, session: &Session) -> Result<(), StoreError> {
         .playlist
         .current
         .filter(|index| (*index as usize) < count);
+    let eq = limited_eq(&session.eq);
     let file = SessionFile {
         schema_version: SESSION_SCHEMA_VERSION,
         playlist: PlaylistFile {
@@ -135,6 +175,7 @@ pub fn save_session(path: &Path, session: &Session) -> Result<(), StoreError> {
             order: &order,
             items: &session.playlist.items[..count],
         },
+        eq: &eq,
     };
     let bytes = serde_json::to_vec(&file).map_err(|error| StoreError::Write {
         path: path.to_path_buf(),
@@ -192,6 +233,21 @@ fn limited(playlist: PlaylistSession) -> PlaylistSession {
     }
 }
 
+/// Эквалайзер ровно с десятью полосами: лишние отбрасываются,
+/// недостающие дополняются нулём.
+fn limited_eq(eq: &EqSession) -> EqSession {
+    let mut bands = Vec::with_capacity(EQ_BAND_COUNT);
+    for index in 0..EQ_BAND_COUNT {
+        bands.push(eq.bands.get(index).copied().unwrap_or(0.0));
+    }
+    EqSession {
+        enabled: eq.enabled,
+        preamp: eq.preamp,
+        bands,
+        preset: eq.preset.clone(),
+    }
+}
+
 /// Порядок без индексов вне списка и без повторов.
 ///
 /// Индексы вне списка ведут в никуда: такой порядок модель не примет. Треки,
@@ -220,6 +276,8 @@ struct SessionFile<'a> {
     schema_version: u32,
     /// Плейлист: треки, порядок, текущий трек и позиция.
     playlist: PlaylistFile<'a>,
+    /// Эквалайзер: включение, preamp и полосы.
+    eq: &'a EqSession,
 }
 
 /// Плейлист файла сессии для записи.

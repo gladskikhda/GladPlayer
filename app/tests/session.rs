@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gladplayer_app::session::{SaveOutcome, SessionWriter};
-use gladplayer_store::session::{PlaylistSession, Session, SessionItem, load_session};
+use gladplayer_app::state::AppState;
+use gladplayer_audio::EqBands;
+use gladplayer_store::Config;
+use gladplayer_store::session::{EqSession, PlaylistSession, Session, SessionItem, load_session};
 
 /// Сколько ждать ответа потока записи: с запасом на медленный CI.
 const WAIT_BUDGET: Duration = Duration::from_secs(5);
@@ -45,6 +48,12 @@ fn session() -> Session {
                 },
             ],
         },
+        eq: EqSession {
+            enabled: true,
+            preamp: -2.5,
+            bands: vec![-1.0, 3.0, 5.5, 4.0, 1.0, -1.5, 1.5, 4.5, 6.0, 2.5],
+            preset: None,
+        },
     }
 }
 
@@ -74,6 +83,7 @@ fn the_state_is_written_in_the_background() {
     assert_eq!(loaded.playlist.items.len(), 2);
     assert_eq!(loaded.playlist.current, Some(1));
     assert_eq!(loaded.playlist.position_ms, 42_000);
+    assert_eq!(loaded.eq, session().eq);
 }
 
 #[test]
@@ -107,6 +117,30 @@ fn the_state_is_written_before_the_app_closes() {
     assert!(path.exists(), "состояние записано до выхода");
     let loaded = load_session(&path).expect("сессия читается");
     assert_eq!(loaded.playlist.items.len(), 2);
+    assert_eq!(loaded.eq, session().eq);
+}
+
+/// Настройки эквалайзера переживают выход и новый запуск: снимок при выходе
+/// пишется целиком, а при старте применяется из сессии.
+#[test]
+fn the_equalizer_survives_a_restart() {
+    let dir = temp_dir("the_equalizer_survives_a_restart");
+    let path = dir.join("session.json");
+    let state = AppState {
+        eq: EqBands {
+            enabled: true,
+            preamp_db: 1.5,
+            bands: [0.0, 0.0, 0.0, 0.0, 6.0, 0.0, -4.0, 0.0, 0.0, 0.0],
+        },
+        ..AppState::default()
+    };
+
+    let writer = SessionWriter::new(Some(path.clone()));
+    writer.flush(state.to_session());
+
+    let loaded = load_session(&path).expect("сессия читается");
+    let restored = AppState::from_config_with_session(&Config::default(), Some(&loaded));
+    assert_eq!(restored.eq, state.eq);
 }
 
 #[test]
