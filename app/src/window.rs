@@ -140,8 +140,7 @@ impl PlayerApp {
                 AudioClient::new_null()
             }
         };
-        // Громкость движка и интерфейса должна совпадать сразу (INV-5).
-        let _ = client.send(Command::SetVolume(state.volume));
+        send_initial_state(&mut client, &state);
 
         // io-пул библиотеки может не собраться: приложение всё равно
         // запускается, теги просто не читаются (`docs/08-quality.md`, §5).
@@ -479,6 +478,14 @@ fn is_dirty(state: &SharedState) -> bool {
     lock(state).dirty
 }
 
+/// Отправить движку начальное состояние: громкость и параметры эквалайзера.
+fn send_initial_state(client: &mut AudioClient, state: &AppState) {
+    // Громкость движка и интерфейса должна совпадать сразу (INV-5).
+    let _ = client.send(Command::SetVolume(state.volume));
+    // Эквалайзер: движок должен знать параметры до первого изменения.
+    let _ = client.send(Command::SetEq { bands: state.eq });
+}
+
 /// Конфигурация окна из сохранённой геометрии.
 fn window_config(position: Option<Pos2>, width: Option<f32>, height: Option<f32>) -> WindowConfig {
     WindowConfig {
@@ -504,5 +511,33 @@ pub fn native_options(player: WindowConfig) -> NativeOptions {
     NativeOptions {
         viewport,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gladplayer_audio::EqBands;
+
+    /// Старт приложения отправляет движку текущие параметры эквалайзера.
+    #[test]
+    fn startup_sends_the_eq_parameters() {
+        let mut state = AppState::default();
+        state.eq.enabled = true;
+        state.eq.preamp_db = 3.0;
+        state.eq.bands[4] = 6.0;
+        let mut client = AudioClient::new_null();
+
+        send_initial_state(&mut client, &state);
+
+        let sent: Vec<EqBands> = client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::SetEq { bands } => Some(*bands),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, vec![state.eq]);
     }
 }
