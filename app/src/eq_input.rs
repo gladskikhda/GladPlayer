@@ -14,6 +14,7 @@ use gladplayer_ui::theme::{self, Palette};
 use gladplayer_ui::widgets::eq;
 
 use crate::audio_client::{self, AudioClient};
+use crate::eq_presets::FLAT_PRESET;
 use crate::state::AppState;
 
 /// Шаг изменения значения при перетаскивании, дБ (`docs/02-ui-spec.md`, §3).
@@ -58,7 +59,12 @@ fn snap_db(value: f32, range: f32) -> f32 {
     if clamped == 0.0 { 0.0 } else { clamped }
 }
 
-fn set_control_db(state: &mut AppState, client: &mut AudioClient, index: usize, db: f32) {
+pub(crate) fn set_control_db(
+    state: &mut AppState,
+    client: &mut AudioClient,
+    index: usize,
+    db: f32,
+) {
     let snapped = snap_db(db, range(index));
     if snapped == control_db(state, index) {
         return;
@@ -68,6 +74,8 @@ fn set_control_db(state: &mut AppState, client: &mut AudioClient, index: usize, 
     } else {
         state.eq.bands[index - 1] = snapped;
     }
+    // Ручная правка полосы или preamp — это уже «Свой» (D2).
+    state.eq_preset = None;
     audio_client::apply_eq(client, state);
 }
 
@@ -115,7 +123,10 @@ fn handle_reset(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient, o
 }
 
 /// Вернуть preamp и все полосы в 0 дБ, сохранив включение.
-fn reset_all(state: &mut AppState, client: &mut AudioClient) {
+///
+/// «СБРОС» выбирает `Flat` даже при уже плоских значениях (D2).
+pub(crate) fn reset_all(state: &mut AppState, client: &mut AudioClient) {
+    state.eq_preset = Some(FLAT_PRESET.to_owned());
     let flat = EqBands {
         enabled: state.eq.enabled,
         preamp_db: 0.0,

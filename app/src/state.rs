@@ -17,11 +17,16 @@ use gladplayer_library::tags::{TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
 use gladplayer_store::Config;
+use gladplayer_store::eq_presets::MAX_PRESETS;
 use gladplayer_store::session::{EqSession, PlaylistSession, Session, SessionItem};
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
 use gladplayer_ui::widgets::playlist::PlaylistNav;
 
+use crate::eq_presets::{
+    CustomPreset, FLAT_PRESET, PresetNameError, builtin_presets, find_builtin, preset_values,
+    remove_custom_preset, upsert_custom_preset, validate_preset_name, values_match,
+};
 use crate::layout::WindowGeometry;
 use crate::native_dialog::NativeDialog;
 
@@ -101,6 +106,15 @@ impl ScanState {
     }
 }
 
+/// Состояние диалога «Сохранить как…» (D5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EqPresetDialog {
+    /// Введённое имя пресета.
+    pub name: String,
+    /// Ошибка валидации имени: `None` — имя можно сохранить.
+    pub error: Option<PresetNameError>,
+}
+
 /// Состояние приложения.
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -139,6 +153,18 @@ pub struct AppState {
     pub eq_focus: Option<usize>,
     /// Полоса под курсором и момент начала наведения — для тултипа.
     pub eq_hover: Option<(usize, Instant)>,
+    /// Выбранный пресет: `None` — «Свой» (значения изменены вручную).
+    pub eq_preset: Option<String>,
+    /// Пользовательские пресеты в порядке файла.
+    pub custom_presets: Vec<CustomPreset>,
+    /// Открыто ли меню пресетов E-3.
+    pub eq_preset_menu: bool,
+    /// Открытый диалог «Сохранить как…».
+    pub eq_preset_dialog: Option<EqPresetDialog>,
+    /// Список пользовательских пресетов изменился и ждёт записи.
+    pub presets_dirty: bool,
+    /// Не удалось сохранить пользовательские пресеты.
+    pub preset_save_failed: bool,
     /// Счётчик прерываний (underrun) с начала воспроизведения.
     pub underruns: u64,
     /// Ошибка: уже переведённая строка для интерфейса.
@@ -252,6 +278,12 @@ impl Default for AppState {
             eq: EqBands::default(),
             eq_focus: None,
             eq_hover: None,
+            eq_preset: Some(FLAT_PRESET.to_owned()),
+            custom_presets: Vec::new(),
+            eq_preset_menu: false,
+            eq_preset_dialog: None,
+            presets_dirty: false,
+            preset_save_failed: false,
             underruns: 0,
             error: None,
             codec: None,
@@ -343,7 +375,7 @@ impl AppState {
                 enabled: self.eq.enabled,
                 preamp: self.eq.preamp_db,
                 bands: self.eq.bands.to_vec(),
-                preset: None,
+                preset: self.eq_preset.clone(),
             },
         }
     }
@@ -416,6 +448,180 @@ impl AppState {
             preamp_db: db(eq.preamp, PREAMP_RANGE_DB),
             bands,
         };
+        let flat = self.eq.preamp_db == 0.0 && self.eq.bands.iter().all(|band| *band == 0.0);
+        self.eq_preset = match &eq.preset {
+            Some(name) => Some(name.clone()),
+            None if flat => Some(FLAT_PRESET.to_owned()),
+            None => None,
+        };
+    }
+
+    /// Имена пресетов для меню: встроенные, затем пользовательские.
+    pub fn preset_names(&self) -> Vec<String> {
+        builtin_presets()
+            .iter()
+            .map(|preset| preset.name.to_owned())
+            .chain(self.custom_presets.iter().map(|preset| preset.name.clone()))
+            .collect()
+    }
+
+    /// Выбрать пресет по имени: применить preamp и полосы целиком.
+    ///
+    /// Флаг `enabled` не меняется (D2). Неизвестное имя — `false`.
+    pub fn select_preset(&mut self, name: &str) -> bool {
+        let Some((preamp_db, bands)) = preset_values(name, &self.custom_presets) else {
+            return false;
+        };
+        let canonical = if find_builtin(name).is_some() {
+            name.to_owned()
+        } else {
+            self.custom_presets
+                .iter()
+                .find(|preset| preset.name == name)
+                .map_or_else(|| name.to_owned(), |preset| preset.name.clone())
+        };
+        self.eq.preamp_db = preamp_db;
+        self.eq.bands = bands;
+        self.eq_preset = Some(canonical);
+        self.eq_preset_menu = false;
+        true
+    }
+
+    /// Выбрать пресет по номеру в `preset_names`.
+    pub fn select_preset_index(&mut self, index: usize) -> bool {
+        let Some(name) = self.preset_names().get(index).cloned() else {
+            return false;
+        };
+        self.select_preset(&name)
+    }
+
+    /// Сверить выбранное имя с текущими значениями (D7).
+    ///
+    /// Если имени нет среди пресетов или значения разошлись с его
+    /// определением, выбор становится «Свой» (`None`), а значения остаются.
+    pub fn resolve_eq_preset(&mut self) {
+        let Some(name) = self.eq_preset.clone() else {
+            return;
+        };
+        if !values_match(
+            &name,
+            self.eq.preamp_db,
+            &self.eq.bands,
+            &self.custom_presets,
+        ) {
+            self.eq_preset = None;
+        }
+    }
+
+    /// Открыть диалог «Сохранить как…» с предложенным именем.
+    pub fn open_save_dialog(&mut self, default_name: String) {
+        self.eq_preset_dialog = Some(EqPresetDialog {
+            name: default_name,
+            error: None,
+        });
+        let error = self.save_dialog_error();
+        if let Some(dialog) = &mut self.eq_preset_dialog {
+            dialog.error = error;
+        }
+    }
+
+    /// Изменить имя в диалоге и пересчитать ошибку.
+    pub fn set_save_dialog_name(&mut self, name: String) {
+        if let Some(dialog) = &mut self.eq_preset_dialog {
+            dialog.name = name;
+        }
+        let error = self.save_dialog_error();
+        if let Some(dialog) = &mut self.eq_preset_dialog {
+            dialog.error = error;
+        }
+    }
+
+    /// Ошибка имени в открытом диалоге: `None` — можно сохранять.
+    pub fn save_dialog_error(&self) -> Option<PresetNameError> {
+        let dialog = self.eq_preset_dialog.as_ref()?;
+        match validate_preset_name(&dialog.name) {
+            Err(error) => Some(error),
+            Ok(name) => {
+                let lowered = name.to_lowercase();
+                let exists = self
+                    .custom_presets
+                    .iter()
+                    .any(|preset| preset.name.to_lowercase() == lowered);
+                if !exists && self.custom_presets.len() >= MAX_PRESETS {
+                    Some(PresetNameError::Limit)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Сохранить текущие значения как пользовательский пресет.
+    ///
+    /// При ошибке диалог остаётся открытым с текстом ошибки. При успехе
+    /// сохранённый пресет выбирается, меню и диалог закрываются, список
+    /// помечается к фоновой записи.
+    pub fn confirm_save_dialog(&mut self) -> bool {
+        let Some(dialog) = self.eq_preset_dialog.as_ref() else {
+            return false;
+        };
+        let raw_name = dialog.name.clone();
+        if let Some(error) = self.save_dialog_error() {
+            if let Some(dialog) = &mut self.eq_preset_dialog {
+                dialog.error = Some(error);
+            }
+            return false;
+        }
+        let preamp_db = self.eq.preamp_db;
+        let bands = self.eq.bands;
+        match upsert_custom_preset(&mut self.custom_presets, &raw_name, preamp_db, bands) {
+            Ok(name) => {
+                self.eq_preset = Some(name);
+                self.eq_preset_dialog = None;
+                self.eq_preset_menu = false;
+                self.presets_dirty = true;
+                true
+            }
+            Err(error) => {
+                if let Some(dialog) = &mut self.eq_preset_dialog {
+                    dialog.error = Some(error);
+                }
+                false
+            }
+        }
+    }
+
+    /// Закрыть диалог без сохранения: меню остаётся.
+    pub fn cancel_save_dialog(&mut self) {
+        self.eq_preset_dialog = None;
+    }
+
+    /// Удалить выбранный пользовательский пресет (D6).
+    ///
+    /// Значения и `enabled` не меняются, выбор становится «Свой».
+    pub fn delete_selected_preset(&mut self) -> bool {
+        let Some(name) = self.eq_preset.clone() else {
+            return false;
+        };
+        if !self.selected_preset_is_custom() {
+            return false;
+        }
+        if !remove_custom_preset(&mut self.custom_presets, &name) {
+            return false;
+        }
+        self.eq_preset = None;
+        self.presets_dirty = true;
+        true
+    }
+
+    /// Выбран ли пользовательский пресет.
+    pub fn selected_preset_is_custom(&self) -> bool {
+        let Some(name) = &self.eq_preset else {
+            return false;
+        };
+        self.custom_presets
+            .iter()
+            .any(|preset| &preset.name == name)
     }
 
     /// Переменные окружения важнее конфига.
@@ -1599,5 +1805,236 @@ mod tests {
         assert_eq!(state.eq.bands[2], 5.0);
         assert_eq!(state.eq.bands[3], 0.0);
         assert_eq!(state.eq.bands.len(), BAND_COUNT);
+    }
+
+    /// Выбор встроенного пресета применяет preamp и все полосы целиком,
+    /// не меняя флаг включения.
+    #[test]
+    fn selecting_a_builtin_applies_preamp_and_all_bands_without_touching_enabled() {
+        let mut state = AppState::default();
+        state.eq.enabled = true;
+
+        assert!(state.select_preset("Rock"));
+
+        assert!(state.eq.enabled, "выбор пресета не меняет ON");
+        assert_eq!(state.eq_preset.as_deref(), Some("Rock"));
+        assert_eq!(state.eq.preamp_db, 0.0);
+        assert_eq!(
+            state.eq.bands,
+            [4.0, 3.0, 2.0, 0.5, -1.0, -1.5, -0.5, 1.0, 1.5, 2.0]
+        );
+
+        state.eq.enabled = false;
+        assert!(state.select_preset("Bass Boost"));
+        assert!(!state.eq.enabled);
+        assert_eq!(state.eq.preamp_db, -2.0);
+        assert_eq!(
+            state.eq.bands,
+            [6.0, 5.0, 4.0, 2.5, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        );
+        assert!(!state.select_preset("Нет такого"));
+    }
+
+    /// Ручная правка переводит подпись в «Свой», «СБРОС» возвращает `Flat`.
+    #[test]
+    fn manual_band_change_switches_to_custom_and_reset_returns_to_flat() {
+        let mut state = AppState::default();
+        let mut client = crate::audio_client::AudioClient::new_null();
+        assert_eq!(state.eq_preset.as_deref(), Some(FLAT_PRESET));
+
+        crate::eq_input::set_control_db(&mut state, &mut client, 1, 3.0);
+
+        assert_eq!(state.eq.bands[0], 3.0);
+        assert_eq!(state.eq_preset, None, "ручная правка — «Свой»");
+
+        crate::eq_input::reset_all(&mut state, &mut client);
+
+        assert_eq!(state.eq.bands, [0.0; BAND_COUNT]);
+        assert_eq!(state.eq_preset.as_deref(), Some(FLAT_PRESET));
+
+        // «СБРОС» при уже плоских значениях тоже выбирает Flat.
+        state.eq_preset = None;
+        crate::eq_input::reset_all(&mut state, &mut client);
+        assert_eq!(state.eq_preset.as_deref(), Some(FLAT_PRESET));
+    }
+
+    /// Выбор пользовательского пресета применяет его значения.
+    #[test]
+    fn selecting_a_custom_preset_uses_its_values() {
+        let mut state = AppState::default();
+        let bands = [4.0, 3.0, 2.0, 0.5, 0.0, 0.0, 0.0, 1.0, 1.5, 2.0];
+        state.custom_presets.push(CustomPreset {
+            name: "My Bass".to_owned(),
+            preamp_db: -1.5,
+            bands,
+        });
+        state.eq_preset_menu = true;
+
+        assert!(state.select_preset("My Bass"));
+
+        assert_eq!(state.eq_preset.as_deref(), Some("My Bass"));
+        assert_eq!(state.eq.preamp_db, -1.5);
+        assert_eq!(state.eq.bands, bands);
+        assert!(state.selected_preset_is_custom());
+        assert!(!state.eq_preset_menu, "выбор закрывает меню");
+
+        let index = builtin_presets().len();
+        assert!(state.select_preset_index(index));
+        assert_eq!(state.eq_preset.as_deref(), Some("My Bass"));
+        assert!(state.select_preset("Rock"));
+        assert!(!state.selected_preset_is_custom());
+    }
+
+    /// Диалог сохранения: пустое/занятое/длинное имя — ошибка, перезапись
+    /// без учёта регистра и лимит 100 пресетов.
+    #[test]
+    fn saving_a_dialog_validates_and_overwrites() {
+        let mut state = AppState::default();
+        state.eq.preamp_db = -1.5;
+        state.eq.bands = [4.0, 3.0, 2.0, 0.5, 0.0, 0.0, 0.0, 1.0, 1.5, 2.0];
+        state.eq_preset = None;
+        state.eq_preset_menu = true;
+
+        state.open_save_dialog("   ".to_owned());
+        assert_eq!(state.save_dialog_error(), Some(PresetNameError::Empty));
+        assert!(!state.confirm_save_dialog());
+        assert!(state.eq_preset_dialog.is_some());
+        assert_eq!(
+            state
+                .eq_preset_dialog
+                .as_ref()
+                .and_then(|dialog| dialog.error),
+            Some(PresetNameError::Empty)
+        );
+
+        state.set_save_dialog_name("rock".to_owned());
+        assert_eq!(state.save_dialog_error(), Some(PresetNameError::Builtin));
+        state.set_save_dialog_name("я".repeat(gladplayer_store::eq_presets::MAX_NAME_CHARS + 1));
+        assert_eq!(state.save_dialog_error(), Some(PresetNameError::TooLong));
+
+        state.set_save_dialog_name("  My Bass  ".to_owned());
+        assert_eq!(state.save_dialog_error(), None);
+        assert!(state.confirm_save_dialog());
+        assert_eq!(state.custom_presets.len(), 1);
+        assert_eq!(state.custom_presets[0].name, "My Bass");
+        assert_eq!(state.custom_presets[0].preamp_db, -1.5);
+        assert_eq!(state.eq_preset.as_deref(), Some("My Bass"));
+        assert!(state.eq_preset_dialog.is_none());
+        assert!(!state.eq_preset_menu);
+        assert!(state.presets_dirty);
+
+        // Перезапись существующего имени без учёта регистра.
+        state.eq.preamp_db = 2.0;
+        state.eq.bands = [1.0; BAND_COUNT];
+        state.open_save_dialog(" MY BASS ".to_owned());
+        assert_eq!(state.save_dialog_error(), None);
+        assert!(state.confirm_save_dialog());
+        assert_eq!(state.custom_presets.len(), 1);
+        assert_eq!(state.custom_presets[0].name, "MY BASS");
+        assert_eq!(state.custom_presets[0].preamp_db, 2.0);
+        assert_eq!(state.eq_preset.as_deref(), Some("MY BASS"));
+
+        // Лимит: новое имя не создаётся, перезапись разрешена.
+        state.custom_presets = (0..MAX_PRESETS)
+            .map(|index| CustomPreset {
+                name: format!("Пресет {index}"),
+                preamp_db: 0.0,
+                bands: [0.0; BAND_COUNT],
+            })
+            .collect();
+        state.open_save_dialog("Новый".to_owned());
+        assert_eq!(state.save_dialog_error(), Some(PresetNameError::Limit));
+        assert!(!state.confirm_save_dialog());
+        assert!(state.eq_preset_dialog.is_some());
+        state.set_save_dialog_name("Пресет 0".to_owned());
+        assert_eq!(state.save_dialog_error(), None);
+        assert!(state.confirm_save_dialog());
+        assert_eq!(state.custom_presets.len(), MAX_PRESETS);
+    }
+
+    /// Удаление пользовательского пресета не меняет звук и сбрасывает выбор
+    /// в «Свой»; встроенный не удаляется.
+    #[test]
+    fn deleting_a_custom_preset_keeps_values_and_clears_selection() {
+        let mut state = AppState::default();
+        let bands = [4.0, 3.0, 2.0, 0.5, 0.0, 0.0, 0.0, 1.0, 1.5, 2.0];
+        state.custom_presets.push(CustomPreset {
+            name: "My Bass".to_owned(),
+            preamp_db: -1.5,
+            bands,
+        });
+        assert!(state.select_preset("My Bass"));
+        let eq_before = state.eq;
+        assert!(state.selected_preset_is_custom());
+
+        assert!(state.delete_selected_preset());
+
+        assert!(state.custom_presets.is_empty());
+        assert_eq!(state.eq_preset, None);
+        assert_eq!(state.eq, eq_before, "значения и ON не меняются");
+        assert!(state.presets_dirty);
+        assert!(!state.delete_selected_preset());
+
+        assert!(state.select_preset("Rock"));
+        let rock_eq = state.eq;
+        assert!(!state.delete_selected_preset(), "встроенный не удаляется");
+        assert_eq!(state.eq, rock_eq);
+    }
+
+    /// Восстановление выбранного пресета из сессии: имя принимается,
+    /// только если значения совпадают с определением пресета.
+    #[test]
+    fn session_restores_preset_only_when_values_match() {
+        let rock = *find_builtin("Rock").expect("Rock есть");
+        let session_with = |preamp: f32, bands: [f32; BAND_COUNT], preset: Option<&str>| Session {
+            eq: EqSession {
+                enabled: true,
+                preamp,
+                bands: bands.to_vec(),
+                preset: preset.map(str::to_owned),
+            },
+            ..Session::default()
+        };
+
+        let mut state = AppState::default();
+        state.apply_session(&session_with(rock.preamp_db, rock.bands, Some("Rock")));
+        state.resolve_eq_preset();
+        assert_eq!(state.eq_preset.as_deref(), Some("Rock"));
+
+        let mut bands = rock.bands;
+        bands[0] += 1.0;
+        let mut state = AppState::default();
+        state.apply_session(&session_with(rock.preamp_db, bands, Some("Rock")));
+        state.resolve_eq_preset();
+        assert_eq!(state.eq_preset, None, "значения разошлись — «Свой»");
+        assert_eq!(state.eq.bands[0], bands[0], "значения сохранены");
+
+        let mut state = AppState::default();
+        state.apply_session(&session_with(
+            rock.preamp_db,
+            rock.bands,
+            Some("Нет такого"),
+        ));
+        state.resolve_eq_preset();
+        assert_eq!(state.eq_preset, None);
+
+        let mut state = AppState::default();
+        state.apply_session(&session_with(0.0, [0.0; BAND_COUNT], None));
+        assert_eq!(state.eq_preset.as_deref(), Some(FLAT_PRESET));
+
+        let mut state = AppState::default();
+        state.apply_session(&session_with(0.0, rock.bands, None));
+        assert_eq!(state.eq_preset, None);
+
+        let custom = CustomPreset {
+            name: "Мой".to_owned(),
+            preamp_db: -1.0,
+            bands: [1.0; BAND_COUNT],
+        };
+        let mut state = AppState::default();
+        state.custom_presets.push(custom.clone());
+        state.apply_session(&session_with(custom.preamp_db, custom.bands, Some("Мой")));
+        state.resolve_eq_preset();
+        assert_eq!(state.eq_preset.as_deref(), Some("Мой"));
     }
 }

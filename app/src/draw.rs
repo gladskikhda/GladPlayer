@@ -576,7 +576,7 @@ fn draw_error(ui: &egui::Ui, palette: &theme::Palette, content: &PlayerContent<'
 /// аудио, а полоса свободна. Цвет — `accentAttention` (INV-1), текст
 /// переведён (INV-9): баннер рисует приложение, а не виджет.
 fn draw_session_banner(ui: &egui::Ui, palette: &theme::Palette, state: &AppState) {
-    if !state.session_save_failed {
+    if !state.session_save_failed && !state.preset_save_failed {
         return;
     }
     let window = ui.max_rect();
