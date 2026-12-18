@@ -89,9 +89,9 @@ fn labels_match_spec() {
 }
 
 /// Данные окна эквалайзера для отрисовки.
-fn view() -> eq::EqView<'static> {
+fn view(enabled: bool) -> eq::EqView<'static> {
     eq::EqView {
-        enabled: true,
+        enabled,
         auto: false,
         preset: "Rock",
         preamp: 0.0,
@@ -105,7 +105,12 @@ fn view() -> eq::EqView<'static> {
 /// `ui.max_rect()` — это и есть окно, а координаты фигур считаются от его
 /// верхнего левого угла.
 fn draw_eq() -> (egui::Rect, Vec<egui::Shape>) {
-    let view = view();
+    draw_eq_view(true)
+}
+
+/// Отрисовать окно эквалайзера в заданном состоянии.
+fn draw_eq_view(enabled: bool) -> (egui::Rect, Vec<egui::Shape>) {
+    let view = view(enabled);
     let window: Arc<Mutex<Option<egui::Rect>>> = Arc::new(Mutex::new(None));
     let sink = Arc::clone(&window);
     let mut frame = 0_u32;
@@ -195,6 +200,37 @@ fn center_anchor(pos: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
 /// Якорь подписи по левому краю (`Align2::LEFT_CENTER`).
 fn left_anchor(pos: egui::Pos2, size: egui::Vec2) -> egui::Pos2 {
     egui::Pos2::new(pos.x, pos.y + size.y / 2.0)
+}
+
+/// E-1 OFF: preamp и полосы гаснут до 45 % непрозрачности
+/// (`docs/02-ui-spec.md`, §3).
+#[test]
+fn disabled_eq_dims_the_bands_to_45_percent() {
+    let (_, shapes) = draw_eq_view(false);
+
+    let track = theme::to_color32_alpha(theme::DARK.divider, 0.45);
+    let tracks = rects_filled(&shapes, track)
+        .into_iter()
+        .filter(|rect| (rect.width() - slider::BAND_WIDTH).abs() < EPS)
+        .count();
+    assert_eq!(tracks, eq::CONTROL_COUNT, "число приглушённых дорожек");
+
+    let knob = theme::to_color32_alpha(theme::DARK.accent, 0.45);
+    let knobs = rects_filled(&shapes, knob)
+        .into_iter()
+        .filter(|rect| {
+            (rect.width() - slider::BAND_KNOB_W).abs() < EPS
+                && (rect.height() - slider::BAND_KNOB_H).abs() < EPS
+        })
+        .count();
+    assert_eq!(knobs, eq::CONTROL_COUNT, "число приглушённых ползунков");
+
+    let fill = theme::to_color32_alpha(theme::DARK.accent, 0.55 * 0.45);
+    let fills = rects_filled(&shapes, fill)
+        .into_iter()
+        .filter(|rect| (rect.width() - slider::BAND_WIDTH).abs() < EPS)
+        .count();
+    assert_eq!(fills, eq::CONTROL_COUNT, "число приглушённых заливок");
 }
 
 /// C22: тумблер ON должен лежать в координатах окна (`x 12…52`, `y 31…51`).
