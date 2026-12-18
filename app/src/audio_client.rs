@@ -148,6 +148,9 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             state.position = state.pending_load_position.take().unwrap_or(Duration::ZERO);
             state.seek_target = None;
             state.track_switched = false;
+            // Успешная загрузка снимает ошибку предыдущего трека/устройства
+            // (D7): она не должна висеть на новом треке.
+            state.error = None;
         }
         Event::TrackEnded { reason } => match reason {
             EndReason::Eof => {
@@ -750,6 +753,27 @@ mod tests {
 
         assert_eq!(state.duration, Some(Duration::from_secs(180)));
         assert_eq!(state.codec.as_deref(), Some("flac"));
+    }
+
+    /// Успешная загрузка сбрасывает ошибку предыдущего трека (D7).
+    #[test]
+    fn the_loaded_event_clears_a_previous_error() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        state.error = Some(AppError::new("player.error.device"));
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::Loaded {
+                duration: Some(Duration::from_secs(180)),
+                sample_rate: 44_100,
+                channels: 2,
+                codec: "flac",
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert!(state.error.is_none(), "ошибка должна сброситься загрузкой");
     }
 
     /// Длительность из движка попадает в трек плейлиста.

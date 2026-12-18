@@ -145,6 +145,11 @@ static ROWS: LazyLock<Vec<PlaylistRow>> = LazyLock::new(|| {
         number,
         title: title.to_owned(),
         duration: duration.map(str::to_owned),
+        state: if duration.is_some() {
+            gladplayer_library::TrackState::Ok
+        } else {
+            gladplayer_library::TrackState::Missing
+        },
         playing: index == 1,
         selected: index == 1,
     })

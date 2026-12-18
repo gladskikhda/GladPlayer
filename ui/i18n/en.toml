@@ -76,6 +76,7 @@ window.playlist.import.files = "Files…"
 window.playlist.import.folder = "Folder…"
 
 window.playlist.missing = "no file"
+window.playlist.unsupported = "unsupported"
 window.playlist.empty = "playlist is empty"
 window.playlist.empty_hint = "Drop files or press + FILE/FOLDER"
 window.playlist.no_results = "Nothing found"

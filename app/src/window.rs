@@ -30,7 +30,7 @@ use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog;
 use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
-use crate::state::{AppState, SharedState, lock};
+use crate::state::{AppError, AppState, SharedState, lock};
 use crate::windows;
 
 /// Как часто сохраняется геометрия.
@@ -149,6 +149,7 @@ impl PlayerApp {
             Ok(client) => client,
             Err(error) => {
                 tracing::warn!("аудио недоступно: {error}");
+                state.error = startup_error(false);
                 AudioClient::new_null()
             }
         };
@@ -505,6 +506,14 @@ impl Drop for PlayerApp {
         let session = lock(&self.state).to_session();
         self.session.flush(session);
     }
+}
+
+/// Ошибка старта при недоступном устройстве вывода (D7).
+///
+/// Приложение продолжает работать с пустым клиентом: команды безопасно
+/// отбрасываются, а пользователь видит причину на месте подзаголовка.
+pub fn startup_error(audio_available: bool) -> Option<AppError> {
+    (!audio_available).then(|| AppError::new("player.error.device"))
 }
 
 /// Применить язык из конфигурации до первого кадра (D5).

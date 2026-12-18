@@ -76,6 +76,7 @@ window.playlist.import.files = "Файлы…"
 window.playlist.import.folder = "Папка…"
 
 window.playlist.missing = "нет файла"
+window.playlist.unsupported = "не поддерживается"
 window.playlist.empty = "плейлист пуст"
 window.playlist.empty_hint = "Перетащите файлы или нажмите + ФАЙЛ/ПАПКА"
 window.playlist.no_results = "Ничего не найдено"
