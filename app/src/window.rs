@@ -272,12 +272,18 @@ impl PlayerApp {
         let Some(path) = self.config_path.clone() else {
             return;
         };
-        let (geometry, show_eq, show_playlist) = {
+        let (geometry, show_eq, show_playlist, energy_saving) = {
             let state = lock(&self.state);
-            (state.geometry, state.show_eq, state.show_playlist)
+            (
+                state.geometry,
+                state.show_eq,
+                state.show_playlist,
+                state.energy_saving,
+            )
         };
         self.config.ui.show_eq = show_eq;
         self.config.ui.show_playlist = show_playlist;
+        self.config.ui.energy_saving = energy_saving;
         self.config.windows.player = window_config(geometry.player, None, None);
         self.config.windows.equalizer = window_config(geometry.equalizer, None, None);
         self.config.windows.playlist = window_config(

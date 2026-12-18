@@ -140,6 +140,8 @@ pub struct AppState {
     pub show_eq: bool,
     /// Показывать ли окно плейлиста.
     pub show_playlist: bool,
+    /// Энергосбережение: отключает визуализацию спектра (M4-5, ADR-0026).
+    pub energy_saving: bool,
     /// Геометрия окон: позиции и размер плейлиста.
     pub geometry: WindowGeometry,
     /// Геометрия плейлиста до разворачивания — нужна, чтобы восстановить.
@@ -288,6 +290,7 @@ impl Default for AppState {
             system_dark: true,
             show_eq: true,
             show_playlist: true,
+            energy_saving: false,
             geometry: WindowGeometry::default(),
             playlist_restore: None,
             dirty: false,
@@ -360,6 +363,7 @@ impl AppState {
             density: Density::from_code(&config.ui.density).unwrap_or(Density::Cozy),
             show_eq: config.ui.show_eq,
             show_playlist: config.ui.show_playlist,
+            energy_saving: config.ui.energy_saving,
             geometry: WindowGeometry::from_config(config),
             ..Self::default()
         };
@@ -1197,6 +1201,18 @@ mod tests {
         TagBatch {
             items: vec![(id, Ok(info))],
         }
+    }
+
+    /// Конфигурация переносит энергосбережение в состояние (ADR-0026).
+    #[test]
+    fn from_config_carries_energy_saving() {
+        let mut config = gladplayer_store::Config::default();
+        config.ui.energy_saving = true;
+
+        let state = AppState::from_config(&config);
+
+        assert!(state.energy_saving);
+        assert!(!AppState::default().energy_saving);
     }
 
     /// Теги прочитаны: трек наполняется и становится `Ok`.

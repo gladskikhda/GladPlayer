@@ -83,6 +83,8 @@ pub struct UiConfig {
     pub show_eq: bool,
     /// Показывать ли окно плейлиста.
     pub show_playlist: bool,
+    /// Энергосбережение: отключает визуализацию спектра (M4-5, ADR-0026).
+    pub energy_saving: bool,
 }
 
 impl Default for UiConfig {
@@ -93,6 +95,7 @@ impl Default for UiConfig {
             density: "cozy".to_owned(),
             show_eq: true,
             show_playlist: true,
+            energy_saving: false,
         }
     }
 }
@@ -221,6 +224,7 @@ impl Config {
         ui["density"] = value(self.ui.density.clone());
         ui["show_eq"] = value(self.ui.show_eq);
         ui["show_playlist"] = value(self.ui.show_playlist);
+        ui["energy_saving"] = value(self.ui.energy_saving);
         patch_window(document, "player", self.windows.player);
         patch_window(document, "equalizer", self.windows.equalizer);
         patch_window(document, "playlist", self.windows.playlist);
@@ -247,6 +251,9 @@ impl Config {
             }
             if let Some(show_playlist) = ui.get("show_playlist").and_then(Item::as_bool) {
                 config.ui.show_playlist = show_playlist;
+            }
+            if let Some(energy_saving) = ui.get("energy_saving").and_then(Item::as_bool) {
+                config.ui.energy_saving = energy_saving;
             }
         }
         config.windows = WindowsConfig {
