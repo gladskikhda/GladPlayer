@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -48,21 +48,30 @@ pub const VALUE_EPS: f32 = 1e-3;
 /// Кадров в одном блоке колбэка null-бэкенда.
 pub const BLOCK_FRAMES: usize = 512;
 
+/// Сэмплов, которые запоминает бэкенд-захватчик: хвост выхода.
+pub const CAPTURE_SAMPLES: usize = 1 << 16;
+
 /// Окно ожидания: щедрое, тест не зависит от темпа раннера.
 pub const DEADLINE: Duration = Duration::from_secs(30);
 
 /// Шаг опроса событий и счётчиков.
 pub const POLL: Duration = Duration::from_millis(5);
 
-/// Бэкенд, который считает кадры каждого трека в выходе.
+/// Бэкенд, который считает кадры каждого трека в выходе и запоминает сэмплы.
 ///
 /// Кадры различаются постоянной величиной сэмпла: у каждого трека своя.
 /// Счётчики атомарные — в потоке вывода нет ни блокировок, ни аллокаций.
+/// Запомненные сэмплы выхода (левый канал) нужны тестам, которые проверяют
+/// величину сигнала: буфер выделен заранее, запись идёт по атомарному индексу.
 pub struct CaptureBackend {
     /// Величины, по которым опознаются треки.
     values: Vec<f32>,
     /// Счётчик кадров каждого трека.
     counters: Arc<Vec<AtomicU64>>,
+    /// Запомненные сэмплы выхода: биты f32 в атомиках.
+    samples: Arc<Vec<AtomicU32>>,
+    /// Сколько сэмплов записано.
+    written: Arc<AtomicUsize>,
 }
 
 impl CaptureBackend {
@@ -72,12 +81,22 @@ impl CaptureBackend {
         Self {
             values,
             counters: Arc::new(counters),
+            samples: Arc::new((0..CAPTURE_SAMPLES).map(|_| AtomicU32::new(0)).collect()),
+            written: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     /// Сколько кадров насчитано у трека по индексу.
     pub fn frames(&self, index: usize) -> u64 {
         self.counters[index].load(Ordering::Relaxed)
+    }
+
+    /// Хвост выхода: последние записанные сэмплы (левый канал).
+    pub fn tail(&self, count: usize) -> Vec<f32> {
+        let written = self.written.load(Ordering::Relaxed);
+        (written.saturating_sub(count)..written)
+            .map(|index| f32::from_bits(self.samples[index].load(Ordering::Relaxed)))
+            .collect()
     }
 }
 
@@ -89,8 +108,8 @@ impl OutputBackend for CaptureBackend {
         }]
     }
 
-    /// Открыть поток: колбэк вызывается с темпом реального времени, а его
-    /// выход считается по величине сэмпла.
+    /// Открыть поток: колбэк вызывается с темпом реального времени, его выход
+    /// считается по величине сэмпла и запоминается по одному сэмплу на кадр.
     fn open(&mut self, spec: StreamSpec, mut render: RenderFn) -> Result<OutputHandle, AudioError> {
         let channels = usize::from(spec.channels.max(1));
         let period = NullBackend::block_period(spec.sample_rate);
@@ -98,11 +117,18 @@ impl OutputBackend for CaptureBackend {
         let thread_stop = Arc::clone(&stop);
         let values = self.values.clone();
         let counters = Arc::clone(&self.counters);
+        let samples = Arc::clone(&self.samples);
+        let written = Arc::clone(&self.written);
         let handle: JoinHandle<()> = std::thread::spawn(move || {
             let mut buffer = vec![0.0_f32; BLOCK_FRAMES * channels];
+            let mut index = 0usize;
             while !thread_stop.load(Ordering::Relaxed) {
                 render(&mut buffer);
                 for frame in buffer.chunks_exact(channels) {
+                    if index < samples.len() {
+                        samples[index].store(frame[0].to_bits(), Ordering::Relaxed);
+                        index += 1;
+                    }
                     for (index, value) in values.iter().enumerate() {
                         if (frame[0] - value).abs() < VALUE_EPS {
                             counters[index].fetch_add(1, Ordering::Relaxed);
@@ -110,6 +136,7 @@ impl OutputBackend for CaptureBackend {
                         }
                     }
                 }
+                written.store(index, Ordering::Relaxed);
                 std::thread::sleep(period);
             }
         });
@@ -226,6 +253,8 @@ pub fn capture_engine(values: Vec<f32>) -> (Engine, CaptureBackend) {
     let engine = Engine::start(Box::new(CaptureBackend {
         values: backend.values.clone(),
         counters: Arc::clone(&backend.counters),
+        samples: Arc::clone(&backend.samples),
+        written: Arc::clone(&backend.written),
     }))
     .expect("движок запустился");
     (engine, backend)

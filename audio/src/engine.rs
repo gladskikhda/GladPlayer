@@ -2645,3 +2645,51 @@ mod transition {
         assert_eq!(shared.eq.reset_gen(), 0, "смена трека запросила сброс");
     }
 }
+
+#[cfg(test)]
+mod eq_handle {
+    //! Ручка параметров эквалайзера — одна на движок.
+
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use super::{Engine, decoder_context};
+    use crate::eq::{BAND_COUNT, EqBands, EqValues};
+    use crate::output::null::{NullBackend, NullMode};
+
+    /// Параметры эквалайзера переживают перезапуск декодер-потока: ручка одна
+    /// на движок, и при смене устройства вывода новый поток читает те же
+    /// значения (`docs/04-audio.md`, §7).
+    #[test]
+    fn the_eq_parameters_survive_the_decoder_restart() {
+        // Каналы берём у настоящего движка: так проверяется вся цепочка
+        // «`Engine::start` → каналы → контекст декодер-потока → колбэк».
+        let engine =
+            Engine::start(Box::new(NullBackend::new(NullMode::Fast))).expect("движок запустился");
+        let channels = engine.channels.clone();
+        let first = decoder_context(&channels, Arc::new(AtomicBool::new(false)));
+        // Ручка одна на движок: контекст декодер-потока берёт её у каналов, а не
+        // создаёт свою — иначе параметры потеряны.
+        assert!(
+            Arc::ptr_eq(&channels.eq, &first.eq),
+            "декодер-поток получил другую ручку эквалайзера"
+        );
+        // Движок публикует параметры.
+        first.eq.set(&EqBands {
+            enabled: true,
+            preamp_db: 6.0,
+            bands: [0.0; BAND_COUNT],
+        });
+        // Смена устройства вывода: новый декодер-поток из тех же каналов.
+        let second = decoder_context(&channels, Arc::new(AtomicBool::new(false)));
+        assert!(
+            Arc::ptr_eq(&first.eq, &second.eq),
+            "ручка эквалайзера пересоздана"
+        );
+        // Новый читатель видит опубликованные значения.
+        let mut values = EqValues::default();
+        assert!(second.eq.read(&mut values), "параметры не прочитаны");
+        assert!(values.enabled, "эквалайзер выключен");
+        assert_eq!(values.preamp_db, 6.0);
+    }
+}

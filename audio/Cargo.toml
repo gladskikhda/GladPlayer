@@ -39,3 +39,9 @@ harness = false
 [[bench]]
 name = "callback"
 harness = false
+
+# Бенчмарк бюджета DSP эквалайзера (docs/08-quality.md, §3). `harness = false`
+# обязателен по той же причине, что и у остальных бенчей.
+[[bench]]
+name = "eq"
+harness = false
