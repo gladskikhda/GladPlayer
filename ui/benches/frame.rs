@@ -81,6 +81,7 @@ fn visible_rows(playlist: &Playlist, offset: f32) -> (Vec<PlaylistRow>, Playlist
                 number: range.start as u32 + row as u32 + 1,
                 title: track.title.clone(),
                 duration: Some("3:21".to_owned()),
+                state: gladplayer_library::TrackState::Ok,
                 playing: row == 0,
                 selected: row == 0,
             })

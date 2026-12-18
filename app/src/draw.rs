@@ -870,6 +870,7 @@ fn build_rows(state: &AppState, range: &Range<usize>) -> Vec<PlaylistRow> {
                 number: first as u32 + row as u32 + 1,
                 title: track.title.clone(),
                 duration: row_duration(track),
+                state: track.state,
                 playing: Some(track.id) == current,
                 selected: state.playlist.is_selected(track.id),
             })
@@ -1111,10 +1112,10 @@ fn update_search(ui: &egui::Ui, state: &mut AppState) {
 }
 
 /// Длительность строки: пока тег не прочитан — прочерк, недоступный файл —
-/// пусто, и виджет покажет «нет файла» (`docs/05-playlist.md` §3).
+/// пусто, и виджет выберет подпись по состоянию (`docs/05-playlist.md` §3).
 ///
-/// Формат не поддерживается — тоже «нет файла»: в обоих случаях виджет
-/// рисует подпись цветом `accentAttention` (спека вехи §5.2).
+/// `Missing` и `Unsupported` дают `None`: виджет рисует «нет файла» или
+/// «не поддерживается» цветом `accentAttention` (D7).
 fn row_duration(track: &Track) -> Option<String> {
     if matches!(track.state, TrackState::Missing | TrackState::Unsupported) {
         return None;
@@ -1217,8 +1218,8 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
 /// Сообщение об ошибке — подписью в окне проигрывателя.
 ///
 /// Место — подзаголовок окна: там же счётчик прерываний, но при ошибке он
-/// не нужен. Цвет — `palette.error` (INV-1), текст переводится в момент
-/// отрисовки из ключа и подробности (INV-9, D5).
+/// не нужен. Цвет — `accentAttention` (INV-1, D7), текст переводится в
+/// момент отрисовки из ключа и подробности (INV-9, D5).
 ///
 /// Баннера ошибок в макете нет (`docs/02-ui-spec.md`, §2): сообщение показано
 /// минимально — одной строкой на месте подзаголовка. Полноценный баннер
@@ -1235,7 +1236,7 @@ fn draw_error(ui: &egui::Ui, palette: &theme::Palette, content: &PlayerContent<'
         egui::Align2::LEFT_CENTER,
         &message,
         theme::body_font(theme::TypeScale::footnote()),
-        theme::to_color32(palette.error),
+        theme::to_color32(palette.accent_attention),
         player::TRACK_TITLE_MAX_W,
     );
 }

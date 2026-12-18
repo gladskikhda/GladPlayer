@@ -52,6 +52,7 @@ fn rows(ids: &[TrackId]) -> Vec<PlaylistRow> {
             number,
             title: format!("Трек {number}"),
             duration: Some("3:00".to_owned()),
+            state: gladplayer_library::TrackState::Ok,
             playing: false,
             selected: false,
         })

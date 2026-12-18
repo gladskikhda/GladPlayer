@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use egui::{Align2, CornerRadius, Modifiers, Pos2, Rect, Vec2};
-use gladplayer_library::TrackId;
+use gladplayer_library::{TrackId, TrackState};
 
 use crate::theme::{self, Palette, TypeScale, body_font, mono_font};
 use crate::widgets::text::draw_truncated_in;
@@ -232,6 +232,9 @@ pub struct PlaylistRow {
     pub title: String,
     /// Длительность; `None` — файл недоступен.
     pub duration: Option<String>,
+    /// Состояние файла: по нему виджет выбирает подпись (`Missing` —
+    /// «нет файла», `Unsupported` — «не поддерживается»).
+    pub state: TrackState,
     /// Играет ли трек.
     pub playing: bool,
     /// Выделена ли строка.
@@ -433,10 +436,11 @@ pub fn draw_rows(
             number_color,
         );
 
-        // §4.1: у недоступного файла название приглушено.
+        // §4.1: у недоступного файла название приглушено (D7).
+        let unavailable = matches!(row.state, TrackState::Missing | TrackState::Unsupported);
         let title_color = if row.playing {
             theme::to_color32(palette.text_primary)
-        } else if row.duration.is_none() {
+        } else if unavailable || row.duration.is_none() {
             theme::to_color32(palette.text_muted)
         } else {
             theme::to_color32(palette.text_secondary)
@@ -451,18 +455,31 @@ pub fn draw_rows(
             title_max_width(width),
         );
 
-        // Недоступный файл: вместо длительности — подпись `accentAttention`.
-        let (duration_text, duration_font, duration_color) = match &row.duration {
-            Some(duration) => (
-                duration.clone(),
-                mono_font(TypeScale::mono_caption()),
-                theme::to_color32(palette.text_muted),
-            ),
-            None => (
+        // Недоступный файл: вместо длительности — подпись `accentAttention`
+        // по состоянию файла (D7).
+        let (duration_text, duration_font, duration_color) = match row.state {
+            TrackState::Missing => (
                 i18n::t("window.playlist.missing"),
                 body_font(TypeScale::caption()),
                 theme::to_color32(palette.accent_attention),
             ),
+            TrackState::Unsupported => (
+                i18n::t("window.playlist.unsupported"),
+                body_font(TypeScale::caption()),
+                theme::to_color32(palette.accent_attention),
+            ),
+            TrackState::Ok | TrackState::Unknown => match &row.duration {
+                Some(duration) => (
+                    duration.clone(),
+                    mono_font(TypeScale::mono_caption()),
+                    theme::to_color32(palette.text_muted),
+                ),
+                None => (
+                    i18n::t("window.player.placeholder_dash"),
+                    mono_font(TypeScale::mono_caption()),
+                    theme::to_color32(palette.text_muted),
+                ),
+            },
         };
         painter.text(
             Pos2::new(duration_x, center.y),

@@ -59,6 +59,7 @@ fn rows_with_ids(count: usize) -> (Vec<PlaylistRow>, Vec<TrackId>) {
             number,
             title: format!("Трек {number}"),
             duration: Some(format!("{}:{:02}", number % 4 + 1, number % 60)),
+            state: gladplayer_library::TrackState::Ok,
             playing: false,
             selected: false,
         })
@@ -618,4 +619,84 @@ fn a_double_click_reports_the_track() {
         Some(ids[0]),
         "двойной клик — играть трек"
     );
+}
+
+/// Строка с заданным состоянием файла (D7).
+fn row_with_state(state: gladplayer_library::TrackState, duration: Option<String>) -> PlaylistRow {
+    let mut playlist = Playlist::new();
+    let id = playlist.push(Path::new("/music/one.mp3"));
+    PlaylistRow {
+        id,
+        number: 1,
+        title: "Трек".to_owned(),
+        duration,
+        state,
+        playing: false,
+        selected: false,
+    }
+}
+
+/// Найти цвет текста с заданным содержимым.
+fn text_color(shapes: &[egui::epaint::ClippedShape], wanted: &str) -> Option<egui::Color32> {
+    shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if text.galley.text() == wanted => Some(text.fallback_color),
+        _ => None,
+    })
+}
+
+/// Нет файла и неподдерживаемый формат — разные подписи, оба цвета
+/// `accentAttention`; название приглушено `textMuted` (D7).
+#[test]
+fn missing_and_unsupported_rows_show_distinct_notices() {
+    let missing = row_with_state(gladplayer_library::TrackState::Missing, None);
+    let shapes = draw_list(vec![missing], EmptyState::None, scroll(0.0, 1, 0));
+    let notice = i18n::t("window.playlist.missing");
+    assert_eq!(
+        text_color(&shapes, &notice),
+        Some(theme::to_color32(theme::DARK.accent_attention)),
+        "подпись «нет файла» цветом accentAttention"
+    );
+    assert_eq!(
+        text_color(&shapes, "Трек"),
+        Some(theme::to_color32(theme::DARK.text_muted)),
+        "название недоступного трека приглушено"
+    );
+    assert!(
+        text_color(&shapes, &i18n::t("window.playlist.unsupported")).is_none(),
+        "у Missing не должно быть подписи Unsupported"
+    );
+
+    let unsupported = row_with_state(gladplayer_library::TrackState::Unsupported, None);
+    let shapes = draw_list(vec![unsupported], EmptyState::None, scroll(0.0, 1, 0));
+    let notice = i18n::t("window.playlist.unsupported");
+    assert_eq!(
+        text_color(&shapes, &notice),
+        Some(theme::to_color32(theme::DARK.accent_attention)),
+        "подпись «не поддерживается» цветом accentAttention"
+    );
+    assert_eq!(
+        text_color(&shapes, "Трек"),
+        Some(theme::to_color32(theme::DARK.text_muted)),
+        "название неподдерживаемого трека приглушено"
+    );
+    assert!(
+        text_color(&shapes, &i18n::t("window.playlist.missing")).is_none(),
+        "у Unsupported не должно быть подписи Missing"
+    );
+}
+
+/// Непрочитанный тег: вместо времени — прочерк, а не подпись ошибки (D7).
+#[test]
+fn unknown_row_shows_a_dash() {
+    let dash = i18n::t("window.player.placeholder_dash");
+    let row = row_with_state(gladplayer_library::TrackState::Unknown, Some(dash.clone()));
+    let shapes = draw_list(vec![row], EmptyState::None, scroll(0.0, 1, 0));
+
+    assert_eq!(
+        text_color(&shapes, &dash),
+        Some(theme::to_color32(theme::DARK.text_muted)),
+        "прочерк у непрочитанного трека"
+    );
+    assert!(text_color(&shapes, &i18n::t("window.playlist.missing")).is_none());
+    assert!(text_color(&shapes, &i18n::t("window.playlist.unsupported")).is_none());
 }

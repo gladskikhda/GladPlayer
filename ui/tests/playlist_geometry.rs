@@ -139,6 +139,7 @@ fn rows() -> &'static [PlaylistRow] {
             number,
             title: title.to_owned(),
             duration: duration.map(str::to_owned),
+            state: gladplayer_library::TrackState::Ok,
             playing: index == 1,
             selected: index == 1,
         })
