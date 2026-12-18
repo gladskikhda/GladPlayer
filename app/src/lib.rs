@@ -9,6 +9,7 @@ pub mod brand;
 pub mod demo;
 pub mod draw;
 pub mod eq_input;
+pub mod eq_presets;
 pub mod fonts;
 pub mod layout;
 pub mod library_client;
