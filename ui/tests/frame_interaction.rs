@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::frame::{FrameAction, TITLE_HEIGHT, WindowFrame};
+use gladplayer_ui::widgets::frame::{
+    FrameAction, FrameButton, TITLE_HEIGHT, WindowFrame, button_rect,
+};
 
 /// Команды viewport, отправленные виджетом в последнем кадре.
 fn commands(harness: &Harness<'_>) -> Vec<egui::ViewportCommand> {
@@ -134,4 +136,19 @@ fn title_bar_click_does_not_close_window() {
         FrameAction::None,
         "клик по заголовку не должен ничего закрывать"
     );
+}
+
+#[test]
+fn button_hit_rects_are_centred_on_the_glyphs() {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 170.0));
+    let y = window.top() + TITLE_HEIGHT / 2.0;
+    for (button, x) in [
+        (FrameButton::Minimize, window.right() - 51.0),
+        (FrameButton::Maximize, window.right() - 31.5),
+        (FrameButton::Close, window.right() - 14.5),
+    ] {
+        let rect = button_rect(window, button);
+        assert_eq!(rect.center(), egui::pos2(x, y));
+        assert_eq!(rect.size(), egui::vec2(22.0, 22.0));
+    }
 }

@@ -82,6 +82,7 @@ window.playlist.no_results = "Nothing found"
 # While scanning, the "ALL" button turns into "Cancel"
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Cancel"
+window.playlist.play = "Play"
 
 # Native OS dialog: titles and the extension filter (ADR-0021).
 dialog.file.title = "Choose files"
@@ -96,6 +97,15 @@ player.error.format = "Unsupported format"
 player.error.decode = "Decoding failed"
 player.error.resample = "Resampling failed"
 player.error.output = "Output device failed"
+player.tooltip.shuffle = "Shuffle"
+player.tooltip.repeat = "Repeat"
+player.tooltip.prev = "Previous track"
+player.tooltip.play = "Play"
+player.tooltip.pause = "Pause"
+player.tooltip.stop = "Stop"
+player.tooltip.next = "Next track"
+player.tooltip.volume = "Mute"
+player.tooltip.mute = "Unmute"
 
 library.error.scan = "Could not read the folder"
 library.error.m3u = "Could not read the playlist file"
