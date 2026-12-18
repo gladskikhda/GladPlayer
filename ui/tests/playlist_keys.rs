@@ -104,6 +104,7 @@ fn action_on_key_with(key: egui::Key, focused: bool, modifiers: egui::Modifiers)
                     nav,
                     scanning: false,
                     import_menu: false,
+                    context_menu: None,
                 };
                 *reported.borrow_mut() = playlist::draw(ui, &theme::DARK, &view);
             });

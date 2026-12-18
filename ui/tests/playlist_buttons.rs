@@ -126,6 +126,7 @@ fn playlist_harness(
                     nav: PlaylistNav::default(),
                     scanning,
                     import_menu,
+                    context_menu: None,
                 };
                 let result = playlist::draw(ui, &theme::DARK, &view);
                 if result != PlaylistAction::None {

@@ -17,8 +17,8 @@ use gladplayer_ui::widgets::eq::{self, EqAction, EqPresetItem, EqSaveDialog};
 use gladplayer_ui::widgets::frame::{self, FrameAction, FrameButton, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{
-    EmptyState, ImportChoice, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow,
-    PlaylistScroll, PlaylistView,
+    ContextAction, ContextMenuView, EmptyState, ImportChoice, PlaylistAction, PlaylistButton,
+    PlaylistNav, PlaylistRow, PlaylistScroll, PlaylistView,
 };
 use gladplayer_ui::widgets::{player, playlist, playlist_rows, text};
 
@@ -28,6 +28,7 @@ use crate::eq_presets::{PresetNameError, builtin_presets};
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog::DialogKind;
+use crate::reveal;
 use crate::state::{AppState, SharedState, WindowBox, lock};
 use crate::tooltip::{self, FrameTip, Hover, PlayerTip, PlaylistTip, Target};
 use crate::windows::{self, WindowOutcome, WindowSpec};
@@ -166,6 +167,7 @@ fn draw_content(
             update_search(ui, state);
             // Данные окна плейлиста — из состояния (INV-5).
             let data = playlist_data(state, ui);
+            let context_menu = context_menu_view(state);
             let view = PlaylistView {
                 query: &data.query,
                 counter: &data.counter,
@@ -177,6 +179,7 @@ fn draw_content(
                 nav: data.nav,
                 scanning: state.scan.is_running(),
                 import_menu: state.import_menu,
+                context_menu,
             };
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
@@ -190,7 +193,7 @@ fn draw_content(
 fn tooltip_blocked(state: &AppState, kind: WindowKind) -> bool {
     match kind {
         WindowKind::Equalizer => state.eq_preset_menu || state.eq_preset_dialog.is_some(),
-        WindowKind::Playlist => state.import_menu,
+        WindowKind::Playlist => state.import_menu || state.context_menu.is_some(),
         WindowKind::Player => false,
     }
 }
@@ -540,6 +543,20 @@ struct PlaylistData {
     list_height: f32,
 }
 
+/// Данные контекстного меню строки для виджета (D2).
+fn context_menu_view(state: &AppState) -> Option<ContextMenuView> {
+    let menu = state.context_menu?;
+    let track = state.playlist.track(menu.track)?;
+    let playable = !matches!(track.state, TrackState::Missing | TrackState::Unsupported);
+    let current = state.playlist.current().map(|track| track.id) == Some(menu.track);
+    Some(ContextMenuView {
+        pos: menu.pos,
+        can_play: playable,
+        can_play_next: playable && !current,
+        can_remove: !state.playlist.selected_ids().is_empty(),
+    })
+}
+
 /// Собрать данные окна плейлиста из состояния.
 fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
     let footer_time = format!(
@@ -728,6 +745,18 @@ fn apply_playlist_action(
             state.close_import_menu();
             changed = true;
         }
+        PlaylistAction::ContextMenuOpened { id, index, pos } => {
+            state.open_context_menu(id, index, pos);
+            changed = true;
+        }
+        PlaylistAction::ContextMenuClosed => {
+            state.close_context_menu();
+            changed = true;
+        }
+        PlaylistAction::ContextAction(action) => {
+            apply_context_action(ctx, state, action, client);
+            changed = true;
+        }
         PlaylistAction::RowMoved { from, to } => {
             state.move_row(from, to);
             changed = true;
@@ -749,6 +778,45 @@ fn apply_playlist_action(
         // Состояние изменилось: без перерисовки список остался бы прежним.
         // Перерисовка нужна и для автоскролла: он идёт, пока строку тянут.
         ctx.request_repaint();
+    }
+}
+
+/// Применить пункт контекстного меню строки (D2).
+///
+/// Меню закрывается при выборе любого пункта; политику действий решает
+/// приложение (INV-5).
+fn apply_context_action(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    action: ContextAction,
+    client: &Arc<Mutex<AudioClient>>,
+) {
+    let Some(menu) = state.context_menu.take() else {
+        return;
+    };
+    match action {
+        ContextAction::Play => {
+            state.play_track(menu.track);
+            play_current(client, state);
+        }
+        ContextAction::PlayNext => {
+            state.enqueue_play_next(menu.track);
+            if state.playlist.current().is_some() {
+                let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+                audio_client::prefetch_next(&mut client, state);
+            }
+        }
+        ContextAction::Reveal => {
+            if let Some(track) = state.playlist.track(menu.track) {
+                reveal::spawn_reveal(&track.path);
+            }
+        }
+        ContextAction::CopyPath => {
+            if let Some(track) = state.playlist.track(menu.track) {
+                ctx.copy_text(track.path.display().to_string());
+            }
+        }
+        ContextAction::Remove => state.remove_selected(),
     }
 }
 
@@ -1675,6 +1743,7 @@ mod tests {
     fn the_folder_item_opens_the_folder_dialog() {
         let mut state = AppState {
             import_menu: true,
+            context_menu: None,
             ..AppState::default()
         };
         let (client, library) = clients();
@@ -1697,6 +1766,7 @@ mod tests {
     fn the_escape_closes_the_import_menu() {
         let mut state = AppState {
             import_menu: true,
+            context_menu: None,
             ..AppState::default()
         };
         let (client, library) = clients();
@@ -1848,6 +1918,7 @@ mod tests {
         let seen = record_repaints(&ctx);
         let mut state = AppState {
             import_menu: true,
+            context_menu: None,
             ..AppState::default()
         };
         // Окно уже открыто подделкой: второе окно `NativeDialog` не открывает,

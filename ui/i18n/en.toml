@@ -82,6 +82,11 @@ window.playlist.no_results = "Nothing found"
 # While scanning, the "ALL" button turns into "Cancel"
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Cancel"
+window.playlist.context.play = "Play"
+window.playlist.context.play_next = "Play next"
+window.playlist.context.reveal = "Show in folder"
+window.playlist.context.copy_path = "Copy path"
+window.playlist.context.remove = "Remove"
 window.playlist.play = "Play"
 
 # Native OS dialog: titles and the extension filter (ADR-0021).

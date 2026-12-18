@@ -206,6 +206,7 @@ fn scroll_50k(c: &mut Criterion) {
         nav: PlaylistNav::default(),
         scanning: false,
         import_menu: false,
+        context_menu: None,
     };
     let palette = theme().palette;
     let mut ctx = context();

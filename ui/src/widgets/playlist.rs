@@ -87,6 +87,22 @@ pub const IMPORT_MENU_ITEM_H: f32 = 26.0;
 pub const IMPORT_MENU_GAP: f32 = 4.0;
 /// Меню импорта: отступ текста пункта от края (§7).
 pub const IMPORT_MENU_PAD: f32 = 12.0;
+/// Контекстное меню строки: ширина карточки (D2, §7).
+pub const CONTEXT_MENU_W: f32 = 200.0;
+/// Контекстное меню строки: высота пункта (D2, §7).
+pub const CONTEXT_MENU_ITEM_H: f32 = 26.0;
+/// Контекстное меню строки: высота разделителя.
+pub const CONTEXT_MENU_SEPARATOR_H: f32 = 9.0;
+/// Контекстное меню строки: отступ текста пункта от края.
+pub const CONTEXT_MENU_PAD: f32 = 12.0;
+/// Контекстное меню строки: число пунктов-строк.
+const CONTEXT_MENU_ROWS: usize = 5;
+/// Контекстное меню строки: число разделителей.
+const CONTEXT_MENU_SEPARATORS: usize = 2;
+/// Контекстное меню строки: высота содержимого карточки, px.
+const CONTEXT_MENU_CONTENT_H: f32 = CONTEXT_MENU_ROWS as f32 * CONTEXT_MENU_ITEM_H
+    + CONTEXT_MENU_SEPARATORS as f32 * CONTEXT_MENU_SEPARATOR_H;
+
 /// Таймкод подвала: отступ от правого края окна (L-8).
 pub const TIME_RIGHT_OFFSET: f32 = 40.0;
 /// Кнопка play: отступ от правого края окна (L-9).
@@ -117,6 +133,34 @@ pub enum PlaylistButton {
     Play,
     /// `Ctrl+Z`: отменить последнее действие.
     Undo,
+}
+
+/// Пункт контекстного меню строки плейлиста (D2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContextAction {
+    /// Играть трек.
+    Play,
+    /// Поставить трек следующим в очередь.
+    PlayNext,
+    /// Показать файл в папке.
+    Reveal,
+    /// Скопировать путь в буфер обмена.
+    CopyPath,
+    /// Убрать выделенные треки.
+    Remove,
+}
+
+/// Данные контекстного меню строки для виджета (D2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextMenuView {
+    /// Точка курсора в координатах окна — у неё открывается карточка.
+    pub pos: Pos2,
+    /// Пункты «Играть»/«Играть следующим» доступны (файл не отсутствует).
+    pub can_play: bool,
+    /// Пункт «Играть следующим» доступен (трек не текущий).
+    pub can_play_next: bool,
+    /// Пункт «Убрать» доступен (есть выделение).
+    pub can_remove: bool,
 }
 
 /// Что выбрано в меню импорта (§7).
@@ -158,6 +202,19 @@ pub enum PlaylistAction {
         /// Трек, который нужно включить.
         id: TrackId,
     },
+    /// Правый клик по строке: открыть контекстное меню (D2).
+    ContextMenuOpened {
+        /// Трек, на котором открыли меню.
+        id: TrackId,
+        /// Индекс строки в видимом списке.
+        index: u32,
+        /// Точка курсора в координатах окна.
+        pos: Pos2,
+    },
+    /// Выбран пункт контекстного меню строки (D2).
+    ContextAction(ContextAction),
+    /// Контекстное меню закрыто (выбор пункта, `Esc`, клик вне, прокрутка).
+    ContextMenuClosed,
     /// Клавиатурная навигация: переместить выделение.
     SelectionMoved {
         /// Новый выделенный трек; `None` — выделения нет.
@@ -246,6 +303,20 @@ pub struct PlaylistView<'a> {
     pub scanning: bool,
     /// Открыто ли меню импорта: его показывает кнопка «+ ФАЙЛ/ПАПКА» (§7).
     pub import_menu: bool,
+    /// Открытое контекстное меню строки; `None` — закрыто (D2).
+    pub context_menu: Option<ContextMenuView>,
+}
+
+/// Прямоугольник карточки контекстного меню у точки `pos`, прижатый к окну.
+///
+/// Высота ограничена содержимым и высотой окна: остальное прокручивается.
+pub fn context_menu_rect(window: Rect, pos: Pos2) -> Rect {
+    let height = CONTEXT_MENU_CONTENT_H.min(window.height().max(0.0));
+    let max_left = (window.right() - CONTEXT_MENU_W).max(window.left());
+    let max_top = (window.bottom() - height).max(window.top());
+    let left = pos.x.clamp(window.left(), max_left);
+    let top = pos.y.clamp(window.top(), max_top);
+    Rect::from_min_size(Pos2::new(left, top), Vec2::new(CONTEXT_MENU_W, height))
 }
 
 /// Нарисовать окно плейлиста.
@@ -263,7 +334,14 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     let width = window.width();
     let height = window.height();
 
-    let search = draw_search(ui, palette, view, origin, width);
+    let search = draw_search(
+        ui,
+        palette,
+        view,
+        origin,
+        width,
+        view.context_menu.is_none(),
+    );
     draw_header(ui, palette, origin, width);
     // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
     // скроллбара (L-10) и пустое состояние (§4.2) — здесь они не дублируются.
@@ -293,7 +371,19 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     let scroll = scroll_action(ui, view, origin, width, height);
     // Открытое меню импорта закрывается по `Esc` (§7).
     let menu_closed = view.import_menu && ui.input(|input| input.key_pressed(egui::Key::Escape));
+    // Контекстное меню рисуется поверх содержимого: его пункты регистрируются
+    // последними и перехватывают клик раньше строк и подвала (D2).
+    let context = view
+        .context_menu
+        .map(|menu| draw_context_menu(ui, palette, window, menu));
 
+    if let Some(outcome) = context {
+        return match outcome {
+            ContextOutcome::Action(action) => PlaylistAction::ContextAction(action),
+            ContextOutcome::Closed => PlaylistAction::ContextMenuClosed,
+            ContextOutcome::Open => PlaylistAction::None,
+        };
+    }
     if menu_closed {
         PlaylistAction::MenuClosed
     } else if let Some(action) = dropped {
@@ -302,6 +392,12 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         search.action
     } else if let Some(id) = rows.activated {
         PlaylistAction::RowActivated { id }
+    } else if let Some(context) = rows.context_opened {
+        PlaylistAction::ContextMenuOpened {
+            id: context.id,
+            index: context.index,
+            pos: context.pos,
+        }
     } else if let Some(click) = rows.clicked {
         PlaylistAction::RowClicked {
             id: click.id,
@@ -449,6 +545,7 @@ fn draw_search(
     view: &PlaylistView,
     origin: Pos2,
     width: f32,
+    interactive: bool,
 ) -> SearchOutcome {
     let painter = ui.painter();
     let field = Rect::from_min_max(
@@ -479,7 +576,7 @@ fn draw_search(
         mono_font(TypeScale::mono_caption()),
         theme::to_color32(palette.text_muted),
     );
-    search_field(ui, palette, view, field)
+    search_field(ui, palette, view, field, interactive)
 }
 
 /// Поле поиска: действие и признак фокуса.
@@ -519,6 +616,7 @@ fn search_field(
     palette: &Palette,
     view: &PlaylistView,
     field: Rect,
+    interactive: bool,
 ) -> SearchOutcome {
     let id = ui.id().with(SEARCH_BUFFER_ID);
     let mut buffer = ui
@@ -557,10 +655,18 @@ fn search_field(
                 .vertical_align(egui::Align::Center)
                 .desired_width(text_rect.width())
                 .min_size(text_rect.size())
+                .interactive(interactive)
                 .show(ui)
         })
         .inner;
 
+    if !interactive {
+        ui.data_mut(|data| data.insert_temp(id, buffer));
+        return SearchOutcome {
+            action: PlaylistAction::None,
+            focused: false,
+        };
+    }
     let mut action = PlaylistAction::None;
     // Фокус в поле: пока он есть, клавиши списка не перехватываются.
     let mut focused = output.response.has_focus();
@@ -736,6 +842,189 @@ fn draw_footer(
         }
     }
     pressed.map(PlaylistAction::Button)
+}
+
+/// Исход кадра с открытым контекстным меню.
+enum ContextOutcome {
+    /// Выбран пункт меню.
+    Action(ContextAction),
+    /// Меню закрыто: `Esc`, клик вне, прокрутка или перетаскивание.
+    Closed,
+    /// Меню остаётся открытым.
+    Open,
+}
+
+/// Пункт контекстного меню: действие или разделитель.
+enum ContextItem {
+    /// Кликабельный пункт.
+    Action {
+        /// Ключ i18n подписи.
+        key: &'static str,
+        /// Действие, которое сообщает виджет.
+        action: ContextAction,
+        /// Доступен ли пункт.
+        enabled: bool,
+    },
+    /// Разделитель групп.
+    Separator,
+}
+
+/// Пункты контекстного меню строки в порядке D2/§7.
+fn context_items(view: &ContextMenuView) -> Vec<ContextItem> {
+    vec![
+        ContextItem::Action {
+            key: "window.playlist.context.play",
+            action: ContextAction::Play,
+            enabled: view.can_play,
+        },
+        ContextItem::Action {
+            key: "window.playlist.context.play_next",
+            action: ContextAction::PlayNext,
+            enabled: view.can_play && view.can_play_next,
+        },
+        ContextItem::Separator,
+        ContextItem::Action {
+            key: "window.playlist.context.reveal",
+            action: ContextAction::Reveal,
+            enabled: true,
+        },
+        ContextItem::Action {
+            key: "window.playlist.context.copy_path",
+            action: ContextAction::CopyPath,
+            enabled: true,
+        },
+        ContextItem::Separator,
+        ContextItem::Action {
+            key: "window.playlist.context.remove",
+            action: ContextAction::Remove,
+            enabled: view.can_remove,
+        },
+    ]
+}
+
+/// Контекстное меню строки: карточка у курсора (D2).
+fn draw_context_menu(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    window: Rect,
+    view: ContextMenuView,
+) -> ContextOutcome {
+    let card = context_menu_rect(window, view.pos);
+    let radius = CornerRadius::same(theme::radius::DIALOG as u8);
+    ui.painter()
+        .rect_filled(card, radius, theme::to_color32(palette.card_surface));
+
+    let items = context_items(&view);
+    let inner = card.shrink(theme::stroke::HAIRLINE);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.set_clip_rect(inner);
+    child.spacing_mut().item_spacing = Vec2::ZERO;
+
+    let mut chosen = None;
+    egui::ScrollArea::vertical()
+        .id_salt("playlist.context.menu")
+        .max_height(inner.height())
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let width = ui.available_width();
+            for item in &items {
+                match item {
+                    ContextItem::Separator => {
+                        let (separator, _) = ui.allocate_exact_size(
+                            Vec2::new(width, CONTEXT_MENU_SEPARATOR_H),
+                            egui::Sense::hover(),
+                        );
+                        let line = Rect::from_min_max(
+                            Pos2::new(
+                                separator.left() + CONTEXT_MENU_PAD,
+                                separator.center().y - theme::stroke::HAIRLINE / 2.0,
+                            ),
+                            Pos2::new(
+                                separator.right() - CONTEXT_MENU_PAD,
+                                separator.center().y + theme::stroke::HAIRLINE / 2.0,
+                            ),
+                        );
+                        ui.painter().rect_filled(
+                            line,
+                            CornerRadius::ZERO,
+                            theme::to_color32(palette.divider),
+                        );
+                    }
+                    ContextItem::Action {
+                        key,
+                        action,
+                        enabled,
+                    } => {
+                        let sense = if *enabled {
+                            egui::Sense::click()
+                        } else {
+                            egui::Sense::hover()
+                        };
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::new(width, CONTEXT_MENU_ITEM_H), sense);
+                        if *enabled && response.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::ZERO,
+                                theme::to_color32(palette.card_surface_muted),
+                            );
+                        }
+                        let color = if *enabled {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        };
+                        ui.painter().text(
+                            rect.left_center() + Vec2::new(CONTEXT_MENU_PAD, 0.0),
+                            Align2::LEFT_CENTER,
+                            i18n::t(key),
+                            body_font(TypeScale::body_small()),
+                            theme::to_color32(color),
+                        );
+                        if *enabled && response.clicked() {
+                            chosen = Some(*action);
+                        }
+                    }
+                }
+            }
+        });
+
+    ui.painter().rect_stroke(
+        card,
+        radius,
+        egui::Stroke::new(
+            theme::stroke::HAIRLINE,
+            theme::to_color32(palette.card_border),
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    if let Some(action) = chosen {
+        return ContextOutcome::Action(action);
+    }
+    let (pointer, escape, scroll, dragging) = ui.input(|input| {
+        (
+            input.pointer.interact_pos().or(input.pointer.hover_pos()),
+            input.key_pressed(egui::Key::Escape),
+            input.raw_scroll_delta.y != 0.0 || input.smooth_scroll_delta.y != 0.0,
+            input.pointer.is_decidedly_dragging(),
+        )
+    });
+    if escape || dragging {
+        return ContextOutcome::Closed;
+    }
+    if let Some(pointer) = pointer {
+        if scroll && !card.contains(pointer) {
+            return ContextOutcome::Closed;
+        }
+        let clicked =
+            ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked());
+        if clicked && !card.contains(pointer) {
+            return ContextOutcome::Closed;
+        }
+    }
+    ContextOutcome::Open
 }
 
 /// Меню импорта: «Файлы…» и «Папка…» (§7).

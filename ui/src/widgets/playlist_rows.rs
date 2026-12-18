@@ -192,6 +192,17 @@ pub struct RowClick {
     pub modifiers: Modifiers,
 }
 
+/// Правый клик по строке: трек, номер в видимом списке и точка окна (D2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowContext {
+    /// Трек, на котором открыли меню.
+    pub id: TrackId,
+    /// Номер строки в видимом списке.
+    pub index: u32,
+    /// Точка указателя в координатах окна.
+    pub pos: Pos2,
+}
+
 /// Что виджет сообщил о взаимодействии со строками.
 ///
 /// Виджет только сообщает: правила выделения, перестановку и автоскролл
@@ -200,6 +211,8 @@ pub struct RowClick {
 pub struct RowsInteraction {
     /// Клик по строке: выделение.
     pub clicked: Option<RowClick>,
+    /// Правый клик по строке: открыть контекстное меню (D2).
+    pub context_opened: Option<RowContext>,
     /// Двойной клик: играть трек.
     pub activated: Option<TrackId>,
     /// Строку перетащили на новое место: откуда и куда (в видимом срезе).
@@ -356,6 +369,17 @@ pub fn draw_rows(
             }
             if response.double_clicked() {
                 interaction.activated = Some(row.id);
+            }
+            if response.secondary_clicked() {
+                let pos = response
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|input| input.pointer.interact_pos()))
+                    .unwrap_or(Pos2::ZERO);
+                interaction.context_opened = Some(RowContext {
+                    id: row.id,
+                    index: index as u32,
+                    pos,
+                });
             }
             if response.drag_started() || response.dragged() || response.drag_stopped() {
                 // Перетаскивание: у края области список прокручивается сам

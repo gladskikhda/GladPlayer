@@ -255,8 +255,13 @@ pub fn next_index(state: &AppState) -> Option<usize> {
     state.playlist.next_index(&state.policy)
 }
 
-/// Идентификатор следующего трека по правилам воспроизведения.
-fn next_track(state: &AppState) -> Option<TrackId> {
+/// Идентификатор следующего трека: сперва очередь «играть следующим» (D2),
+/// затем порядок плейлиста по правилам воспроизведения.
+fn next_track(state: &mut AppState) -> Option<TrackId> {
+    state.prune_play_next();
+    if let Some(id) = state.play_next.front().copied() {
+        return Some(id);
+    }
     let index = next_index(state)?;
     state.playlist.items().get(index).map(|track| track.id)
 }
@@ -385,7 +390,7 @@ pub fn apply_eq(client: &mut AudioClient, state: &AppState) {
 
 /// Отправить `Prefetch` для следующего трека: он ляжет в pre-roll-кольцо и
 /// даст переход без паузы.
-fn prefetch_next(client: &mut AudioClient, state: &AppState) {
+pub(crate) fn prefetch_next(client: &mut AudioClient, state: &mut AppState) {
     let Some(next) = next_track(state) else {
         return;
     };
@@ -413,6 +418,8 @@ fn advance(client: &mut AudioClient, state: &mut AppState) {
         return;
     };
     state.playlist.set_current(next);
+    // Очередной трек из «играть следующим» сыгран: очередь расходуется (D2).
+    state.prune_play_next();
     // Отсчёт прежнего трека больше не действует: движок начнёт счёт заново.
     // Прежняя позиция нужна, чтобы отличить отчёт нового трека от
     // запоздалого отчёта прежнего.
@@ -926,5 +933,88 @@ mod tests {
         );
 
         assert_eq!(state.position, Duration::from_secs(30));
+    }
+
+    /// «Играть следующим»: очередь идёт раньше порядка плейлиста и
+    /// расходуется при переходе (D2).
+    #[test]
+    fn play_next_plays_before_the_playlist_order() {
+        let mut state =
+            state_with_playlist(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let third = state.playlist.items()[2].id;
+        state.enqueue_play_next(third);
+        let mut client = AudioClient::new_null();
+
+        apply_event(
+            Event::TrackEnded {
+                reason: EndReason::Eof,
+            },
+            &mut state,
+            &mut client,
+        );
+
+        assert_eq!(state.playlist.current().map(|track| track.id), Some(third));
+        assert!(state.play_next.is_empty(), "очередь израсходована");
+        assert!(
+            sent_prefetches(&client).is_empty(),
+            "третий — последний: pre-roll следующего не нужен"
+        );
+    }
+
+    /// Очередь не дублирует трек и не принимает текущий (D2).
+    #[test]
+    fn play_next_is_not_duplicated_and_skips_the_current_track() {
+        let mut state =
+            state_with_playlist(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let first = state.playlist.items()[0].id;
+        let second = state.playlist.items()[1].id;
+
+        state.enqueue_play_next(first);
+        state.enqueue_play_next(second);
+        state.enqueue_play_next(second);
+
+        assert_eq!(
+            state.play_next.iter().copied().collect::<Vec<_>>(),
+            vec![second]
+        );
+    }
+
+    /// Изменение очереди перенаправляет `Prefetch` на новый следующий трек.
+    #[test]
+    fn prefetch_follows_the_play_next_queue() {
+        let mut state =
+            state_with_playlist(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let third = state.playlist.items()[2].id;
+        state.enqueue_play_next(third);
+        let mut client = AudioClient::new_null();
+
+        prefetch_next(&mut client, &mut state);
+
+        assert_eq!(
+            sent_prefetches(&client),
+            vec![TrackSource::Path("/music/three.mp3".into())]
+        );
+        assert_eq!(
+            state.play_next.iter().copied().collect::<Vec<_>>(),
+            vec![third],
+            "prefetch не расходует очередь"
+        );
+    }
+
+    /// Удалённый из плейлиста трек выпадает из очереди (D2).
+    #[test]
+    fn removed_track_drops_from_the_play_next_queue() {
+        let mut state =
+            state_with_playlist(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let second = state.playlist.items()[1].id;
+        state.enqueue_play_next(second);
+        state.playlist.select(second);
+
+        state.remove_selected();
+
+        assert!(
+            state.play_next.is_empty(),
+            "удалённый трек выпал из очереди"
+        );
     }
 }
