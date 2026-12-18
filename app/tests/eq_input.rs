@@ -12,6 +12,7 @@ use gladplayer_app::fonts;
 use gladplayer_app::library_client::LibraryClient;
 use gladplayer_app::state::{AppState, SharedState};
 use gladplayer_app::windows;
+use gladplayer_audio::BAND_RANGE_DB;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::eq;
 
@@ -131,4 +132,97 @@ fn clicking_the_on_toggle_again_disables_the_equalizer() {
 
     let guard = state.lock().expect("замок не отравлен");
     assert!(!guard.eq.enabled, "тумблер не выключил эквалайзер");
+}
+
+/// Кадр окна эквалайзера с событиями ввода.
+fn frame(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    events: Vec<egui::Event>,
+) {
+    let library = null_library();
+    let input = egui::RawInput {
+        screen_rect: Some(eq_screen()),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        draw_window(ctx, windows::EQUALIZER, state, client, &library)
+    });
+}
+
+/// Нажатие или отпускание левой кнопки мыши.
+fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    }
+}
+
+/// Точка полосы `index` (0..10) на уровне `db`.
+fn band_point(index: usize, db: f32) -> egui::Pos2 {
+    let half = (eq::GRID_BOTTOM - eq::GRID_TOP) / 2.0;
+    let y = (eq::GRID_TOP + eq::GRID_BOTTOM) / 2.0 - db / BAND_RANGE_DB * half;
+    egui::pos2(eq::BAND_FIRST_X + index as f32 * eq::BAND_STEP, y)
+}
+
+/// Включённый эквалайзер и контекст: полосы принимают ввод только включёнными.
+fn enabled() -> (egui::Context, SharedState, Arc<Mutex<AudioClient>>) {
+    let state = shared_state();
+    state.lock().expect("замок не отравлен").eq.enabled = true;
+    (context(), state, null_client())
+}
+
+#[test]
+fn bands_respond_to_pointer_and_reset() {
+    let (ctx, state, client) = enabled();
+    let f = |events| frame(&ctx, &state, &client, events);
+    let click = |point| click_eq(&ctx, &state, &client, point);
+    click(band_point(4, 6.0));
+    assert!((state.lock().expect("замок не отравлен").eq.bands[4] - 6.0).abs() < 1e-3);
+
+    let from = band_point(4, 0.0);
+    let to = band_point(4, -9.3);
+    f(vec![egui::Event::PointerMoved(from), button(from, true)]);
+    f(vec![egui::Event::PointerMoved(to)]);
+    f(vec![egui::Event::PointerMoved(to), button(to, false)]);
+    assert!((state.lock().expect("замок не отравлен").eq.bands[4] + 9.3).abs() < 1e-3);
+
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 120.0),
+        modifiers: egui::Modifiers::default(),
+    };
+    f(vec![egui::Event::PointerMoved(to), wheel]);
+    assert!((state.lock().expect("замок не отравлен").eq.bands[4] + 8.8).abs() < 1e-3);
+
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.eq.preamp_db = 3.0;
+        guard.eq.bands[2] = -4.0;
+    }
+    click(egui::pos2(eq::RESET_X - 20.0, eq::RESET_Y));
+    let guard = state.lock().expect("замок не отравлен");
+    assert_eq!(guard.eq.preamp_db, 0.0);
+    assert_eq!(guard.eq.bands, [0.0; 10]);
+    assert!(guard.eq.enabled);
+    drop(guard);
+
+    let state = shared_state();
+    click_eq(&context(), &state, &null_client(), band_point(4, 6.0));
+    assert_eq!(state.lock().expect("замок не отравлен").eq.bands[4], 0.0);
+
+    let (ctx, state, client) = enabled();
+    let f = |events| frame(&ctx, &state, &client, events);
+    state.lock().expect("замок не отравлен").eq.bands[4] = 6.0;
+    draw_eq(&ctx, &state, &client);
+    let point = band_point(4, 6.0);
+    for _ in 0..2 {
+        f(vec![egui::Event::PointerMoved(point), button(point, true)]);
+        f(vec![egui::Event::PointerMoved(point), button(point, false)]);
+    }
+    assert_eq!(state.lock().expect("замок не отравлен").eq.bands[4], 0.0);
 }
