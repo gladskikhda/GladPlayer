@@ -105,6 +105,81 @@ const SCALE_KEYS: [&str; 3] = [
     "window.eq.scale.minus",
 ];
 
+/// Ширина карточки меню пресетов, px (docs/02-ui-spec.md, §7).
+pub const PRESET_MENU_W: f32 = 200.0;
+/// Высота строки меню пресетов, px.
+pub const PRESET_MENU_ROW_H: f32 = 26.0;
+/// Максимум видимых строк меню пресетов.
+pub const PRESET_MENU_MAX_ROWS: usize = 12;
+/// Высота разделителя в меню пресетов, px.
+pub const PRESET_MENU_SEPARATOR_H: f32 = 9.0;
+
+/// Зазор между селектором и карточкой меню, px.
+const PRESET_MENU_GAP: f32 = theme::space::SMALL;
+/// Нижнее поле окна, до которого может доходить карточка меню, px.
+const PRESET_MENU_BOTTOM_MARGIN: f32 = theme::space::BASE;
+/// Отступ текста строки от левого края карточки, px.
+const PRESET_MENU_PAD: f32 = theme::space::MEDIUM;
+/// Ширина модальной карточки диалога, px (docs/02-ui-spec.md, §7).
+const SAVE_DIALOG_W: f32 = 360.0;
+/// Высота модальной карточки диалога, px.
+const SAVE_DIALOG_H: f32 = 116.0;
+/// Отступ диалога от начала содержимого окна, px.
+const SAVE_DIALOG_INSET: f32 = theme::space::LARGE;
+/// Внутренний отступ диалога, px.
+const DIALOG_PAD: f32 = theme::space::MEDIUM;
+/// Верх поля имени относительно карточки диалога, px.
+const DIALOG_FIELD_TOP: f32 = 32.0;
+/// Высота кнопки диалога, px.
+const DIALOG_BUTTON_H: f32 = 26.0;
+/// Ширина кнопки диалога, px.
+const DIALOG_BUTTON_W: f32 = 84.0;
+/// Ключ буфера поля имени диалога в памяти egui.
+const DIALOG_BUFFER_ID: &str = "eq.preset.dialog.name";
+
+/// Строка меню пресетов.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EqPresetItem<'a> {
+    /// Подпись пункта.
+    pub label: &'a str,
+    /// Выбран ли пункт.
+    pub selected: bool,
+}
+
+/// Данные модального диалога «Сохранить как…» (D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EqSaveDialog<'a> {
+    /// Текст в поле имени.
+    pub name: &'a str,
+    /// Текст ошибки валидации.
+    pub error: Option<&'a str>,
+    /// Можно ли нажать «Сохранить».
+    pub save_enabled: bool,
+}
+
+/// Действие окна эквалайзера: меню пресетов и диалог.
+///
+/// Политику применяет крейт `app` (INV-5).
+#[derive(Clone, Debug, PartialEq)]
+pub enum EqAction {
+    /// Открыть или закрыть меню пресетов.
+    TogglePresetMenu,
+    /// Закрыть меню пресетов.
+    ClosePresetMenu,
+    /// Выбрать пресет по номеру в меню.
+    SelectPreset(usize),
+    /// Открыть диалог «Сохранить как…».
+    SaveAs,
+    /// Удалить выбранный пользовательский пресет.
+    DeletePreset,
+    /// Изменился текст имени в диалоге.
+    DialogNameChanged(String),
+    /// Нажать «Сохранить» или `Enter`.
+    DialogSave,
+    /// Нажать «Отмена» или `Esc`.
+    DialogCancel,
+}
+
 /// Данные окна эквалайзера.
 #[derive(Clone, Debug)]
 pub struct EqView<'a> {
@@ -118,6 +193,14 @@ pub struct EqView<'a> {
     pub preamp: f32,
     /// Полосы: десять значений −1.0..=1.0.
     pub bands: [f32; BAND_COUNT],
+    /// Пункты меню пресетов в порядке показа.
+    pub presets: &'a [EqPresetItem<'a>],
+    /// Открыто ли меню пресетов.
+    pub preset_menu: bool,
+    /// Доступно ли «Удалить пресет» — выбран пользовательский пресет.
+    pub delete_enabled: bool,
+    /// Открытый диалог «Сохранить как…».
+    pub save_dialog: Option<EqSaveDialog<'a>>,
 }
 
 /// Число управляемых полос: preamp и десять полос.
@@ -213,6 +296,50 @@ pub fn reset_rect(origin: Pos2) -> Rect {
     )
 }
 
+/// Прямоугольник селектора пресета (`E-3`).
+pub fn preset_rect(origin: Pos2) -> Rect {
+    let top = PRESET_TOP - theme::TITLE_BAR_H;
+    Rect::from_min_max(
+        origin + Vec2::new(PRESET_LEFT, top),
+        origin + Vec2::new(PRESET_RIGHT, top + PRESET_HEIGHT),
+    )
+}
+
+/// Прямоугольник карточки меню пресетов под селектором (D4).
+///
+/// Высота ограничена содержимым, максимумом видимых строк и нижним полем
+/// окна: остальное доступно прокруткой.
+pub fn preset_menu_rect(origin: Pos2, preset_count: usize) -> Rect {
+    let window_bottom = origin.y - theme::TITLE_BAR_H + HEIGHT;
+    let top = origin.y + PRESET_TOP - theme::TITLE_BAR_H + PRESET_HEIGHT + PRESET_MENU_GAP;
+    let available = (window_bottom - PRESET_MENU_BOTTOM_MARGIN - top).max(0.0);
+    let content =
+        preset_count as f32 * PRESET_MENU_ROW_H + PRESET_MENU_SEPARATOR_H + 2.0 * PRESET_MENU_ROW_H;
+    let capped = content.min(PRESET_MENU_MAX_ROWS as f32 * PRESET_MENU_ROW_H);
+    Rect::from_min_size(
+        Pos2::new(origin.x + PRESET_LEFT, top),
+        Vec2::new(PRESET_MENU_W, capped.min(available)),
+    )
+}
+
+/// Прямоугольник модального диалога «Сохранить как…» (D5).
+pub fn save_dialog_rect(origin: Pos2) -> Rect {
+    Rect::from_min_size(
+        origin + Vec2::new(SAVE_DIALOG_INSET, SAVE_DIALOG_INSET),
+        Vec2::new(SAVE_DIALOG_W, SAVE_DIALOG_H),
+    )
+}
+
+/// Прямоугольник тумблера `ON` (`E-1`).
+fn on_rect(origin: Pos2) -> Rect {
+    let top = TOGGLE_TOP - theme::TITLE_BAR_H;
+    let bottom = TOGGLE_BOTTOM - theme::TITLE_BAR_H;
+    Rect::from_min_max(
+        origin + Vec2::new(ON_LEFT, top),
+        origin + Vec2::new(ON_RIGHT, bottom),
+    )
+}
+
 /// Тултип над полосой: `1 кГц · +3.5 дБ` (`docs/02-ui-spec.md`, §3 и §8).
 ///
 /// Не выходит за пределы окна: смещается внутрь, если курсор у края.
@@ -247,7 +374,10 @@ pub fn draw_tooltip(ui: &egui::Ui, palette: &Palette, window: Rect, anchor: Pos2
 }
 
 /// Нарисовать окно эквалайзера.
-pub fn draw(ui: &egui::Ui, palette: &Palette, view: &EqView) {
+///
+/// Меню пресетов и диалог рисуются поверх полос; виджет сообщает о действии,
+/// политику применяет крейт `app` (INV-5).
+pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &EqView) -> Option<EqAction> {
     // Содержимое рисуется ниже титульной полосы: начало области содержимого —
     // `окно.min.y + 29`, а координаты таблицы переводятся как
     // `y_содержимого = y_окна − 29` (дизайн-спека, §6).
@@ -259,6 +389,392 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, view: &EqView) {
     draw_grid(ui, palette, origin);
     draw_bands(ui, palette, view, origin);
     draw_labels(ui, palette, origin);
+
+    if view.save_dialog.is_none() {
+        let id = ui.id().with(DIALOG_BUFFER_ID);
+        ui.data_mut(|data| data.remove::<PresetDialogBuffer>(id));
+    }
+
+    let menu_action = if view.preset_menu {
+        draw_preset_menu(ui, palette, view, origin, view.save_dialog.is_none())
+    } else {
+        None
+    };
+
+    if let Some(dialog) = view.save_dialog {
+        return draw_save_dialog(ui, palette, &dialog, origin);
+    }
+
+    if view.preset_menu && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        return Some(EqAction::ClosePresetMenu);
+    }
+
+    let selector = ui.interact(
+        preset_rect(origin),
+        ui.id().with("eq.preset.selector"),
+        egui::Sense::click(),
+    );
+    if selector.clicked() {
+        return Some(EqAction::TogglePresetMenu);
+    }
+    if let Some(action) = menu_action {
+        return Some(action);
+    }
+    if view.preset_menu && clicked_outside_menu(ui, view, origin) {
+        return Some(EqAction::ClosePresetMenu);
+    }
+    None
+}
+
+/// Буфер поля имени диалога в памяти egui.
+#[derive(Clone, Debug, Default)]
+struct PresetDialogBuffer {
+    /// Текст, который правит пользователь.
+    text: String,
+    /// Значение из состояния на прошлом кадре.
+    external: String,
+    /// Фокус и выделение уже запрошены при открытии диалога.
+    focused: bool,
+}
+
+/// Клик пришёлся вне карточки меню, селектора и доступных при открытом меню
+/// элементов (`ON` и «СБРОС» обрабатывает `eq_input`).
+fn clicked_outside_menu(ui: &egui::Ui, view: &EqView, origin: Pos2) -> bool {
+    let (clicked, pointer) = ui.input(|input| {
+        (
+            input.pointer.primary_clicked(),
+            input.pointer.interact_pos(),
+        )
+    });
+    if !clicked {
+        return false;
+    }
+    let Some(pos) = pointer else {
+        return false;
+    };
+    let inside = preset_menu_rect(origin, view.presets.len()).contains(pos)
+        || preset_rect(origin).contains(pos)
+        || on_rect(origin).contains(pos)
+        || reset_rect(origin).contains(pos);
+    !inside
+}
+
+/// Меню пресетов: карточка под селектором с прокруткой (D4).
+fn draw_preset_menu(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    view: &EqView,
+    origin: Pos2,
+    interactive: bool,
+) -> Option<EqAction> {
+    let card = preset_menu_rect(origin, view.presets.len());
+    let radius = CornerRadius::same(theme::radius::DIALOG as u8);
+    let painter = ui.painter();
+    painter.rect_filled(card, radius, theme::to_color32(palette.card_surface));
+
+    let mut action = None;
+    let inner = card.shrink(theme::stroke::HAIRLINE);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.set_clip_rect(inner);
+    child.spacing_mut().item_spacing = Vec2::ZERO;
+    egui::ScrollArea::vertical()
+        .id_salt("eq.preset.menu")
+        .max_height(inner.height())
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let width = ui.available_width();
+            for (index, item) in view.presets.iter().enumerate() {
+                let sense = if interactive {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(width, PRESET_MENU_ROW_H), sense);
+                if item.selected {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::ZERO,
+                        theme::to_color32(palette.card_accent_bg),
+                    );
+                } else if interactive && response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::ZERO,
+                        theme::to_color32(palette.card_surface_muted),
+                    );
+                }
+                let color = if item.selected {
+                    palette.card_accent
+                } else {
+                    palette.text_primary
+                };
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(PRESET_MENU_PAD, 0.0),
+                    Align2::LEFT_CENTER,
+                    item.label,
+                    body_font(TypeScale::body_small()),
+                    theme::to_color32(color),
+                );
+                if interactive && response.clicked() {
+                    action = Some(EqAction::SelectPreset(index));
+                }
+            }
+
+            let (separator, _) = ui.allocate_exact_size(
+                Vec2::new(width, PRESET_MENU_SEPARATOR_H),
+                egui::Sense::hover(),
+            );
+            let line = Rect::from_min_max(
+                Pos2::new(
+                    separator.left() + PRESET_MENU_PAD,
+                    separator.center().y - theme::stroke::HAIRLINE / 2.0,
+                ),
+                Pos2::new(
+                    separator.right() - PRESET_MENU_PAD,
+                    separator.center().y + theme::stroke::HAIRLINE / 2.0,
+                ),
+            );
+            ui.painter()
+                .rect_filled(line, CornerRadius::ZERO, theme::to_color32(palette.divider));
+
+            for (key, action_kind) in [
+                ("window.eq.preset.save_as", EqAction::SaveAs),
+                ("window.eq.preset.delete", EqAction::DeletePreset),
+            ] {
+                let enabled = match action_kind {
+                    EqAction::DeletePreset => view.delete_enabled,
+                    _ => true,
+                };
+                let sense = if interactive && enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                };
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(width, PRESET_MENU_ROW_H), sense);
+                if interactive && enabled && response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::ZERO,
+                        theme::to_color32(palette.card_surface_muted),
+                    );
+                }
+                let color = if enabled {
+                    theme::to_color32(palette.text_primary)
+                } else {
+                    theme::to_color32(palette.text_muted)
+                };
+                ui.painter().text(
+                    rect.left_center() + Vec2::new(PRESET_MENU_PAD, 0.0),
+                    Align2::LEFT_CENTER,
+                    i18n::t(key),
+                    body_font(TypeScale::body_small()),
+                    color,
+                );
+                if interactive && enabled && response.clicked() {
+                    action = Some(action_kind);
+                }
+            }
+        });
+
+    ui.painter().rect_stroke(
+        card,
+        radius,
+        egui::Stroke::new(
+            theme::stroke::HAIRLINE,
+            theme::to_color32(palette.card_border),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    action
+}
+
+/// Модальный диалог «Сохранить как…» (D5).
+fn draw_save_dialog(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    dialog: &EqSaveDialog,
+    origin: Pos2,
+) -> Option<EqAction> {
+    let window = ui.max_rect();
+    let card = save_dialog_rect(origin);
+    let radius = CornerRadius::same(theme::radius::DIALOG as u8);
+    let painter = ui.painter();
+    painter.rect_filled(
+        window,
+        CornerRadius::ZERO,
+        theme::to_color32_alpha(palette.surface, 0.6),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(card, radius, theme::to_color32(palette.card_surface));
+    painter.rect_stroke(
+        card,
+        radius,
+        egui::Stroke::new(
+            theme::stroke::HAIRLINE,
+            theme::to_color32(palette.card_border),
+        ),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        card.left_top() + Vec2::new(DIALOG_PAD, 16.0),
+        Align2::LEFT_CENTER,
+        i18n::t("window.eq.preset.dialog.title"),
+        bold_font(TypeScale::footnote()),
+        theme::to_color32(palette.text_primary),
+    );
+
+    let field = Rect::from_min_max(
+        Pos2::new(card.left() + DIALOG_PAD, card.top() + DIALOG_FIELD_TOP),
+        Pos2::new(
+            card.right() - DIALOG_PAD,
+            card.top() + DIALOG_FIELD_TOP + theme::size::CONTROL_HEIGHT,
+        ),
+    );
+    ui.painter().rect_filled(
+        field,
+        CornerRadius::same(theme::radius::CONTROL as u8),
+        theme::to_color32(palette.surface_sunken),
+    );
+
+    let id = ui.id().with(DIALOG_BUFFER_ID);
+    let mut buffer = ui
+        .data_mut(|data| data.get_temp::<PresetDialogBuffer>(id))
+        .unwrap_or_default();
+    if buffer.external != dialog.name {
+        buffer.text = dialog.name.to_owned();
+        buffer.external = dialog.name.to_owned();
+    }
+    let mut text = buffer.text.clone();
+    let text_rect = Rect::from_min_max(
+        Pos2::new(field.left() + theme::space::BASE, field.top()),
+        Pos2::new(field.right() - theme::space::BASE, field.bottom()),
+    );
+    let mut output = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+            ui.visuals_mut().weak_text_color = Some(theme::to_color32(palette.text_muted));
+            egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .font(egui::FontSelection::FontId(body_font(
+                    TypeScale::body_small(),
+                )))
+                .text_color(theme::to_color32(palette.text_primary))
+                .frame(false)
+                .margin(egui::Margin::ZERO)
+                .vertical_align(egui::Align::Center)
+                .desired_width(text_rect.width())
+                .min_size(text_rect.size())
+                .show(ui)
+        })
+        .inner;
+    if !buffer.focused {
+        output.response.request_focus();
+        let end = egui::text::CCursor::new(text.chars().count());
+        output
+            .state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                end,
+            )));
+        output.state.store(ui.ctx(), output.response.id);
+        buffer.focused = true;
+    }
+    let mut action = if text != buffer.text {
+        buffer.text = text.clone();
+        Some(EqAction::DialogNameChanged(text))
+    } else {
+        None
+    };
+
+    if let Some(error) = dialog.error {
+        let painter = ui.painter();
+        painter.text(
+            Pos2::new(
+                card.left() + DIALOG_PAD,
+                field.bottom() + theme::space::BASE + 4.0,
+            ),
+            Align2::LEFT_CENTER,
+            error,
+            body_font(TypeScale::caption()),
+            theme::to_color32(palette.error),
+        );
+    }
+
+    let button_top = card.bottom() - DIALOG_PAD - DIALOG_BUTTON_H;
+    let cancel_rect = Rect::from_min_size(
+        Pos2::new(card.right() - DIALOG_PAD - DIALOG_BUTTON_W, button_top),
+        Vec2::new(DIALOG_BUTTON_W, DIALOG_BUTTON_H),
+    );
+    let save_rect = Rect::from_min_size(
+        Pos2::new(
+            cancel_rect.left() - theme::space::BASE - DIALOG_BUTTON_W,
+            button_top,
+        ),
+        Vec2::new(DIALOG_BUTTON_W, DIALOG_BUTTON_H),
+    );
+    let cancel_response = ui.interact(
+        cancel_rect,
+        ui.id().with("eq.preset.dialog.cancel"),
+        egui::Sense::click(),
+    );
+    let save_response = ui.interact(
+        save_rect,
+        ui.id().with("eq.preset.dialog.save"),
+        egui::Sense::click(),
+    );
+    let painter = ui.painter();
+    let button_radius = CornerRadius::same(theme::radius::CONTROL as u8);
+    if dialog.save_enabled {
+        painter.rect_filled(save_rect, button_radius, theme::to_color32(palette.accent));
+    } else {
+        painter.rect_filled(
+            save_rect,
+            button_radius,
+            theme::to_color32(palette.surface_sunken),
+        );
+    }
+    let save_color = if dialog.save_enabled {
+        palette.on_accent
+    } else {
+        palette.text_muted
+    };
+    draw_caption(
+        ui,
+        save_rect.center(),
+        CENTER,
+        "window.eq.preset.dialog.save",
+        theme::to_color32(save_color),
+    );
+    painter.rect_stroke(
+        cancel_rect,
+        button_radius,
+        egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
+        egui::StrokeKind::Inside,
+    );
+    draw_caption(
+        ui,
+        cancel_rect.center(),
+        CENTER,
+        "window.eq.preset.dialog.cancel",
+        theme::to_color32(palette.text_secondary),
+    );
+
+    if dialog.save_enabled && save_response.clicked() {
+        action = Some(EqAction::DialogSave);
+    } else if cancel_response.clicked() {
+        action = Some(EqAction::DialogCancel);
+    }
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        action = Some(EqAction::DialogCancel);
+    } else if ui.input(|input| input.key_pressed(egui::Key::Enter)) && dialog.save_enabled {
+        action = Some(EqAction::DialogSave);
+    }
+
+    ui.data_mut(|data| data.insert_temp(id, buffer));
+    action
 }
 
 /// Тумблеры ON и AUTO.
@@ -270,10 +786,7 @@ fn draw_toggles(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
 
     // E-1: включён — заливка `accent` и текст `on_accent`; выключен —
     // рамка `border` и текст `textMuted`.
-    let on = Rect::from_min_max(
-        origin + Vec2::new(ON_LEFT, top),
-        origin + Vec2::new(ON_RIGHT, bottom),
-    );
+    let on = on_rect(origin);
     if view.enabled {
         painter.rect_filled(on, radius, theme::to_color32(palette.accent));
     } else {

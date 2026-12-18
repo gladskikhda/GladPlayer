@@ -7,6 +7,8 @@
 //! не показывают — они остаются верными, а картинка уезжает на титульную
 //! полосу.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
@@ -96,6 +98,10 @@ fn view(enabled: bool) -> eq::EqView<'static> {
         preset: "Rock",
         preamp: 0.0,
         bands: [0.0; eq::BAND_COUNT],
+        presets: &[],
+        preset_menu: false,
+        delete_enabled: false,
+        save_dialog: None,
     }
 }
 
@@ -135,7 +141,7 @@ fn draw_eq_view(enabled: bool) -> (egui::Rect, Vec<egui::Shape>) {
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
                     *sink.lock().expect("замок не отравлен") = Some(ui.max_rect());
-                    eq::draw(ui, &theme::DARK, &view);
+                    let _ = eq::draw(ui, &theme::DARK, &view);
                 });
         });
     harness.run();
@@ -231,6 +237,194 @@ fn disabled_eq_dims_the_bands_to_45_percent() {
         .filter(|rect| (rect.width() - slider::BAND_WIDTH).abs() < EPS)
         .count();
     assert_eq!(fills, eq::CONTROL_COUNT, "число приглушённых заливок");
+}
+
+/// Карточка меню пресетов не выходит за окно и ограничена по высоте (D4).
+#[test]
+fn preset_menu_fits_inside_the_window() {
+    let origin = egui::Pos2::new(0.0, theme::TITLE_BAR_H);
+    let selector = eq::preset_rect(origin);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(eq::WIDTH, eq::HEIGHT));
+
+    let menu12 = eq::preset_menu_rect(origin, 12);
+    assert_eq!(menu12.width(), eq::PRESET_MENU_W, "ширина карточки 200");
+    assert!(
+        (menu12.top() - (selector.bottom() + 4.0)).abs() < EPS,
+        "карточка начинается под селектором с зазором 4"
+    );
+    assert!(
+        menu12.bottom() <= eq::HEIGHT - 8.0 + EPS,
+        "низ карточки не ниже нижнего поля окна"
+    );
+
+    let menu8 = eq::preset_menu_rect(origin, 8);
+    let full8 =
+        8.0 * eq::PRESET_MENU_ROW_H + eq::PRESET_MENU_SEPARATOR_H + 2.0 * eq::PRESET_MENU_ROW_H;
+    assert!(
+        menu8.height() < full8,
+        "в окне EQ карточка ниже полной высоты содержимого"
+    );
+    assert!(
+        window.contains_rect(menu8),
+        "карточка меню не выходит за окно"
+    );
+}
+
+/// Диалог «Сохранить как…» — 360 px внутри окна (D5).
+#[test]
+fn save_dialog_is_360_wide_and_inside_window() {
+    let origin = egui::Pos2::new(0.0, theme::TITLE_BAR_H);
+    let dialog = eq::save_dialog_rect(origin);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(eq::WIDTH, eq::HEIGHT));
+
+    assert_eq!(dialog.width(), 360.0, "ширина диалога 360");
+    assert_eq!(dialog.height(), 116.0, "высота диалога 116");
+    assert!(window.contains_rect(dialog), "диалог внутри окна");
+}
+
+/// Пресеты-фикстуры для меню.
+static PRESETS: [eq::EqPresetItem<'static>; 2] = [
+    eq::EqPresetItem {
+        label: "Flat",
+        selected: true,
+    },
+    eq::EqPresetItem {
+        label: "Rock",
+        selected: false,
+    },
+];
+
+/// Харнесс окна эквалайзера и последнее действие виджета.
+fn action_harness(
+    preset_menu: bool,
+    delete_enabled: bool,
+    save_dialog: Option<eq::EqSaveDialog<'static>>,
+) -> (Harness<'static>, Rc<RefCell<Option<eq::EqAction>>>) {
+    let action = Rc::new(RefCell::new(None));
+    let reported = Rc::clone(&action);
+    let mut frame = 0_u32;
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(eq::WIDTH, eq::HEIGHT))
+        .build(move |ctx| {
+            frame += 1;
+            if frame == 1 {
+                let mut definitions = egui::FontDefinitions::default();
+                definitions.families.insert(
+                    egui::FontFamily::Name(theme::BOLD_FAMILY.into()),
+                    vec!["Ubuntu-Light".to_owned()],
+                );
+                ctx.set_fonts(definitions);
+                return;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let view = eq::EqView {
+                        enabled: true,
+                        auto: false,
+                        preset: "Flat",
+                        preamp: 0.0,
+                        bands: [0.0; eq::BAND_COUNT],
+                        presets: &PRESETS,
+                        preset_menu,
+                        delete_enabled,
+                        save_dialog,
+                    };
+                    if let Some(result) = eq::draw(ui, &theme::DARK, &view) {
+                        *reported.borrow_mut() = Some(result);
+                    }
+                });
+        });
+    harness.run();
+    (harness, action)
+}
+
+/// Клик указателем в точке.
+fn click(harness: &mut Harness<'_>, pos: egui::Pos2) {
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(pos));
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.input_mut().events.push(egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+}
+
+/// Клавиатурное событие отдельным кадром.
+fn key(harness: &mut Harness<'_>, key: egui::Key) {
+    harness.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::default(),
+    });
+    harness.step();
+}
+
+/// Клик по строке меню возвращает номер пресета (D4).
+#[test]
+fn preset_menu_selection_returns_action() {
+    let (mut harness, action) = action_harness(true, false, None);
+    let origin = egui::Pos2::new(0.0, theme::TITLE_BAR_H);
+    let menu = eq::preset_menu_rect(origin, PRESETS.len());
+    let point = egui::pos2(menu.left() + 40.0, menu.top() + eq::PRESET_MENU_ROW_H * 1.5);
+
+    click(&mut harness, point);
+
+    assert_eq!(
+        *action.borrow(),
+        Some(eq::EqAction::SelectPreset(1)),
+        "клик по второй строке выбирает пресет 1"
+    );
+}
+
+/// Диалог сообщает об изменении имени, сохраняет по `Enter` и отменяется по `Esc`.
+#[test]
+fn dialog_returns_name_change_and_cancel() {
+    let dialog = eq::EqSaveDialog {
+        name: "A",
+        error: None,
+        save_enabled: true,
+    };
+    let (mut harness, action) = action_harness(false, false, Some(dialog));
+
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::Text("B".to_owned()));
+    harness.step();
+    assert!(
+        matches!(&*action.borrow(), Some(eq::EqAction::DialogNameChanged(_))),
+        "ввод текста сообщает новое имя: {:?}",
+        *action.borrow()
+    );
+    *action.borrow_mut() = None;
+
+    key(&mut harness, egui::Key::Enter);
+    assert_eq!(
+        *action.borrow(),
+        Some(eq::EqAction::DialogSave),
+        "Enter сохраняет"
+    );
+    *action.borrow_mut() = None;
+
+    key(&mut harness, egui::Key::Escape);
+    assert_eq!(
+        *action.borrow(),
+        Some(eq::EqAction::DialogCancel),
+        "Esc отменяет"
+    );
 }
 
 /// C22: тумблер ON должен лежать в координатах окна (`x 12…52`, `y 31…51`).
