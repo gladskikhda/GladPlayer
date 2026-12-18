@@ -208,3 +208,42 @@ fn text_that_fits_is_drawn_whole() {
     let texts = drawn_texts(&text_shapes(&harness));
     assert_eq!(texts, vec![SAMPLE.to_owned()], "текст без обрезки");
 }
+
+#[test]
+fn draw_truncated_reports_truncation_and_is_truncated_agrees() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let cut = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&cut);
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(400.0, 60.0))
+        .build_ui(move |ui| {
+            let short = text::draw_truncated(
+                ui,
+                Pos2::new(10.0, 20.0),
+                Align2::LEFT_CENTER,
+                "OK",
+                sample_font(),
+                sample_color(),
+                200.0,
+            );
+            let long = text::draw_truncated(
+                ui,
+                Pos2::new(10.0, 40.0),
+                Align2::LEFT_CENTER,
+                SAMPLE,
+                sample_font(),
+                sample_color(),
+                10.0,
+            );
+            flag.set(short || !long);
+            assert!(text::is_truncated(ui, SAMPLE, sample_font(), 10.0));
+            assert!(!text::is_truncated(ui, SAMPLE, sample_font(), 1000.0));
+        });
+    harness.run();
+    assert!(
+        !cut.get(),
+        "короткая строка не обрезана, длинная — обрезана"
+    );
+}
