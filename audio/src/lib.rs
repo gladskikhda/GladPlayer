@@ -11,12 +11,14 @@ pub mod event;
 pub mod mixer;
 pub mod output;
 pub mod ring;
+pub mod spectrum;
 pub mod track;
 
 pub use command::Command;
 pub use eq::{BAND_COUNT, BAND_RANGE_DB, EqBands, EqShared, EqValues, PREAMP_RANGE_DB};
 pub use event::{AudioError, EndReason, Event, Transport};
 pub use output::DEFAULT_SAMPLE_RATE;
+pub use spectrum::{SPECTRUM_BINS, SpectrumAnalyzer};
 pub use track::TrackSource;
 
 /// Глобальный аллокатор юнит-тестов: счётчик аллокаций для профиля INV-3

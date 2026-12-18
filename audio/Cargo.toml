@@ -15,6 +15,7 @@ rtrb = { workspace = true }
 crossbeam-channel = { workspace = true }
 symphonia = { workspace = true }
 rubato = { workspace = true }
+realfft = { workspace = true }
 thiserror = { workspace = true }
 tracing = "0.1.44"
 
@@ -44,4 +45,10 @@ harness = false
 # обязателен по той же причине, что и у остальных бенчей.
 [[bench]]
 name = "eq"
+harness = false
+
+# Бенчмарк бюджета анализатора спектра (docs/08-quality.md, §3). `harness = false`
+# обязателен по той же причине, что и у остальных бенчей.
+[[bench]]
+name = "spectrum"
 harness = false
