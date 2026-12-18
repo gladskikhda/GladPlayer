@@ -22,6 +22,7 @@ use gladplayer_ui::widgets::playlist::{
 use gladplayer_ui::widgets::{eq, player, playlist, playlist_rows, text};
 
 use crate::audio_client::{self, AudioClient};
+use crate::eq_input;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog::DialogKind;
@@ -110,7 +111,7 @@ fn draw_content(
             let view = eq_content(state, &preset);
             eq::draw(ui, palette, &view);
             let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
-            handle_eq_input(ui, state, &mut client);
+            eq_input::handle(ui, state, &mut client);
         }
         WindowKind::Playlist => {
             // Фильтр применяется в кадре: задержка считается от последнего
@@ -161,36 +162,6 @@ fn eq_content<'a>(state: &AppState, preset: &'a str) -> eq::EqView<'a> {
         preamp: state.eq.preamp_db / PREAMP_RANGE_DB,
         bands: std::array::from_fn(|index| state.eq.bands[index] / BAND_RANGE_DB),
     }
-}
-
-/// Обработать клик по тумблеру `ON` окна эквалайзера.
-///
-/// Прямоугольник считается из констант виджета — так же, как кнопки
-/// проигрывателя считаются из `ui::widgets::player`.
-fn handle_eq_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) {
-    let origin = eq_origin(ui);
-    let on = Rect::from_min_max(
-        origin + Vec2::new(eq::ON_LEFT, eq::TOGGLE_TOP - theme::TITLE_BAR_H),
-        origin + Vec2::new(eq::ON_RIGHT, eq::TOGGLE_BOTTOM - theme::TITLE_BAR_H),
-    );
-    if ui
-        .interact(on, ui.id().with("eq.on"), egui::Sense::click())
-        .clicked()
-    {
-        toggle_eq(state, client);
-    }
-}
-
-/// Переключить эквалайзер и отправить параметры движку.
-fn toggle_eq(state: &mut AppState, client: &mut AudioClient) {
-    state.eq.enabled = !state.eq.enabled;
-    audio_client::apply_eq(client, state);
-}
-
-/// Начало координат содержимого окна эквалайзера.
-fn eq_origin(ui: &egui::Ui) -> Pos2 {
-    let window = ui.max_rect();
-    Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H)
 }
 
 /// Данные окна плейлиста, собранные из состояния (INV-5).
@@ -1580,7 +1551,7 @@ mod tests {
         assert_eq!(view.bands[4], -0.5);
 
         let mut client = AudioClient::new_null();
-        toggle_eq(&mut state, &mut client);
+        eq_input::toggle_eq(&mut state, &mut client);
         assert!(!state.eq.enabled);
         let sent: Vec<_> = client
             .sent_commands()

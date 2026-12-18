@@ -118,6 +118,93 @@ pub struct EqView<'a> {
     pub bands: [f32; BAND_COUNT],
 }
 
+/// Число управляемых полос: preamp и десять полос.
+pub const CONTROL_COUNT: usize = BAND_COUNT + 1;
+
+/// Ширина зоны клика «СБРОС», px.
+const RESET_HIT_WIDTH: f32 = 56.0;
+
+/// Центр полосы по горизонтали: 0 — preamp, 1..=BAND_COUNT — полосы.
+pub fn control_x(index: usize) -> f32 {
+    if index == 0 {
+        PREAMP_X
+    } else {
+        BAND_FIRST_X + (index - 1) as f32 * BAND_STEP
+    }
+}
+
+/// Прямоугольник зоны захвата полосы: 0 — preamp, 1..=BAND_COUNT — полосы.
+///
+/// Зоны соседних полос не перекрываются: первая начинается от разделителя,
+/// последняя заканчивается на правом поле окна (`x 408`).
+pub fn control_rect(origin: Pos2, index: usize) -> Rect {
+    let (left, right) = if index == 0 {
+        (PREAMP_X - BAND_STEP / 2.0, DIVIDER_X)
+    } else {
+        let center = control_x(index);
+        let left = if index == 1 {
+            DIVIDER_X
+        } else {
+            center - BAND_STEP / 2.0
+        };
+        let right = if index == BAND_COUNT {
+            WIDTH - FOOTER_X
+        } else {
+            center + BAND_STEP / 2.0
+        };
+        (left, right)
+    };
+    Rect::from_min_max(
+        origin + Vec2::new(left, GRID_TOP - theme::TITLE_BAR_H),
+        origin + Vec2::new(right, GRID_BOTTOM - theme::TITLE_BAR_H),
+    )
+}
+
+/// Полоса под указателем: 0 — preamp, 1..=BAND_COUNT — полосы.
+pub fn control_at(origin: Pos2, pointer: Pos2) -> Option<usize> {
+    (0..CONTROL_COUNT).find(|&index| control_rect(origin, index).contains(pointer))
+}
+
+/// Вертикальная координата значения полосы: +1 — верх, −1 — низ.
+fn grid_y(origin: Pos2, value: f32) -> f32 {
+    let top = origin.y + GRID_TOP - theme::TITLE_BAR_H;
+    let bottom = origin.y + GRID_BOTTOM - theme::TITLE_BAR_H;
+    let middle = (top + bottom) / 2.0;
+    let half = (bottom - top) / 2.0;
+    middle - value.clamp(-1.0, 1.0) * half
+}
+
+/// Значение полосы по вертикальной координате указателя: −1.0..=1.0.
+pub fn value_from_y(origin: Pos2, y: f32) -> f32 {
+    let top = origin.y + GRID_TOP - theme::TITLE_BAR_H;
+    let bottom = origin.y + GRID_BOTTOM - theme::TITLE_BAR_H;
+    let middle = (top + bottom) / 2.0;
+    let half = (bottom - top) / 2.0;
+    ((middle - y) / half).clamp(-1.0, 1.0)
+}
+
+/// Прямоугольник ползунка полосы при значении `value` (−1.0..=1.0).
+///
+/// По нему ловится двойной клик-сброс (`docs/02-ui-spec.md`, §3).
+pub fn knob_rect(origin: Pos2, index: usize, value: f32) -> Rect {
+    Rect::from_center_size(
+        Pos2::new(origin.x + control_x(index), grid_y(origin, value)),
+        Vec2::new(slider::BAND_KNOB_W, slider::BAND_KNOB_H),
+    )
+}
+
+/// Прямоугольник кнопки «СБРОС» (`E-4`).
+pub fn reset_rect(origin: Pos2) -> Rect {
+    let center_y = origin.y + RESET_Y - theme::TITLE_BAR_H;
+    Rect::from_min_max(
+        Pos2::new(
+            origin.x + RESET_X - RESET_HIT_WIDTH,
+            center_y - PRESET_HEIGHT / 2.0,
+        ),
+        Pos2::new(origin.x + RESET_X, center_y + PRESET_HEIGHT / 2.0),
+    )
+}
+
 /// Нарисовать окно эквалайзера.
 pub fn draw(ui: &egui::Ui, palette: &Palette, view: &EqView) {
     // Содержимое рисуется ниже титульной полосы: начало области содержимого —
@@ -224,7 +311,12 @@ fn draw_preset(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
     }
 
     let reset = origin + Vec2::new(RESET_X, RESET_Y - theme::TITLE_BAR_H);
-    draw_caption(ui, reset, RIGHT, "window.eq.reset", muted);
+    let reset_color = if ui.rect_contains_pointer(reset_rect(origin)) {
+        theme::to_color32(palette.text_primary)
+    } else {
+        muted
+    };
+    draw_caption(ui, reset, RIGHT, "window.eq.reset", reset_color);
 }
 
 /// Шкала дБ: +20, 0, −20.

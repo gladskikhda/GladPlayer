@@ -8,6 +8,7 @@ pub mod audio_client;
 pub mod brand;
 pub mod demo;
 pub mod draw;
+pub mod eq_input;
 pub mod fonts;
 pub mod layout;
 pub mod library_client;

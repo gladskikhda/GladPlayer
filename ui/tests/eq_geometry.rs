@@ -406,3 +406,26 @@ fn content_stays_inside_window() {
         );
     }
 }
+
+/// M3-2: зоны захвата полос идут встык, координата указателя даёт значение.
+#[test]
+fn controls_map_pointer_to_values() {
+    let origin = egui::pos2(0.0, theme::TITLE_BAR_H);
+    for index in 0..eq::CONTROL_COUNT {
+        let rect = eq::control_rect(origin, index);
+        let center = egui::pos2(origin.x + eq::control_x(index), rect.center().y);
+        assert_eq!(eq::control_at(origin, center), Some(index));
+        assert!((rect.top() - eq::GRID_TOP).abs() < EPS);
+        assert!((rect.bottom() - eq::GRID_BOTTOM).abs() < EPS);
+        if index > 0 {
+            let prev = eq::control_rect(origin, index - 1);
+            assert!((rect.left() - prev.right()).abs() < EPS);
+        }
+    }
+    let middle = (eq::GRID_TOP + eq::GRID_BOTTOM) / 2.0;
+    assert!((eq::value_from_y(origin, eq::GRID_TOP) - 1.0).abs() < EPS);
+    assert!(eq::value_from_y(origin, middle).abs() < EPS);
+    assert!((eq::value_from_y(origin, eq::GRID_BOTTOM) + 1.0).abs() < EPS);
+    let knob = eq::knob_rect(origin, 1, 0.5);
+    assert!((eq::value_from_y(origin, knob.center().y) - 0.5).abs() < EPS);
+}
