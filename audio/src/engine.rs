@@ -4,7 +4,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 
 use crate::command::Command;
 use crate::decode::{SilenceDecoder, SymphoniaDecoder, TrackDecoder};
+use crate::eq::processor::EqProcessor;
+use crate::eq::{EqBands, EqShared, EqValues};
 use crate::event::{AudioError, EndReason, Event, Transport};
 use crate::mixer::Mixer;
 use crate::output::{DEFAULT_SAMPLE_RATE, OutputBackend, OutputHandle, RenderFn, StreamSpec};
@@ -81,6 +83,8 @@ struct Channels {
     track_position_us: Arc<AtomicU64>,
     /// Глобальный флаг остановки: его снимает `Engine::stop`.
     running: Arc<AtomicBool>,
+    /// Параметры эквалайзера: одна ручка на движок (`docs/04-audio.md`, §7).
+    eq: Arc<EqShared>,
 }
 
 /// Движок аудио.
@@ -117,6 +121,7 @@ impl Engine {
             position_us: Arc::new(AtomicU64::new(0)),
             track_position_us: Arc::new(AtomicU64::new(0)),
             running: Arc::new(AtomicBool::new(true)),
+            eq: Arc::new(EqShared::new()),
         };
         let (decoder, decoder_stop) = spawn_decoder(backend, &channels)?;
         Ok(Self {
@@ -429,31 +434,31 @@ fn spawn_decoder(
     channels: &Channels,
 ) -> Result<(JoinHandle<()>, Arc<AtomicBool>), AudioError> {
     let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
-    let commands = channels.commands_rx.clone();
-    let events = channels.events_tx.clone();
-    let events_in = channels.events_rx.clone();
-    let position_us = Arc::clone(&channels.position_us);
-    let track_position_us = Arc::clone(&channels.track_position_us);
-    let running = Arc::clone(&channels.running);
+    let context = decoder_context(channels, Arc::clone(&stop));
     let handle = std::thread::Builder::new()
         .name("gladplayer-decoder".to_owned())
         .spawn(move || {
-            decoder_loop(
-                DecoderContext {
-                    commands,
-                    events,
-                    events_in,
-                    running,
-                    stop: thread_stop,
-                    position_us,
-                    track_position_us,
-                },
-                backend,
-            );
+            decoder_loop(context, backend);
         })
         .map_err(|err| AudioError::Device(err.to_string()))?;
     Ok((handle, stop))
+}
+
+/// Собрать контекст декодер-потока из каналов движка.
+///
+/// Отдельная функция — чтобы `spawn_decoder` и тесты собирали контекст
+/// одинаково.
+fn decoder_context(channels: &Channels, stop: Arc<AtomicBool>) -> DecoderContext {
+    DecoderContext {
+        commands: channels.commands_rx.clone(),
+        events: channels.events_tx.clone(),
+        events_in: channels.events_rx.clone(),
+        running: Arc::clone(&channels.running),
+        stop,
+        position_us: Arc::clone(&channels.position_us),
+        track_position_us: Arc::clone(&channels.track_position_us),
+        eq: Arc::clone(&channels.eq),
+    }
 }
 
 /// Всё, что нужно декодер-потоку.
@@ -472,6 +477,8 @@ struct DecoderContext {
     position_us: Arc<AtomicU64>,
     /// Позиция звука внутри трека в микросекундах.
     track_position_us: Arc<AtomicU64>,
+    /// Параметры эквалайзера: ручка движка, читает колбэк.
+    eq: Arc<EqShared>,
 }
 
 /// Состояние декодер-потока.
@@ -511,8 +518,13 @@ struct DecoderState {
 struct Shared {
     /// Микшер: громкость, mute, лимитер.
     mixer: Arc<Mixer>,
+    /// Параметры эквалайзера: публикует движок, читает колбэк.
+    eq: Arc<EqShared>,
     /// Сколько кадров выведено в устройство.
     played: Arc<AtomicU64>,
+    /// Счётчик пересчётов коэффициентов эквалайзера: диагностика профиля
+    /// INV-3 (пересчёт должен попадать в окно измерения).
+    eq_recalcs: Arc<AtomicU32>,
     /// Счётчик голоданий кольца.
     underruns: UnderrunCounter,
     /// Режим кольца в колбэке: `RING_HOLD` или `RING_PLAY`.
@@ -593,6 +605,7 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         stop,
         position_us,
         track_position_us,
+        eq,
     } = context;
     // Частота потока — частота устройства (`docs/04-audio.md`, §4).
     let sample_rate = match backend.output_sample_rate() {
@@ -613,7 +626,12 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
 
     let shared = Shared {
         mixer: Arc::new(Mixer::new(channels)),
+        // Ручка параметров эквалайзера — из контекста декодер-потока, а тот
+        // — из каналов движка: одна ручка на движок, поэтому опубликованные
+        // значения переживают смену устройства вывода (`docs/04-audio.md`, §7).
+        eq: Arc::clone(&eq),
         played: Arc::new(AtomicU64::new(0)),
+        eq_recalcs: Arc::new(AtomicU32::new(0)),
         underruns: consumer.underruns().clone(),
         mode: Arc::new(AtomicU8::new(RING_HOLD)),
         flush_gen: Arc::new(AtomicU64::new(0)),
@@ -876,6 +894,14 @@ fn build_render(
     // аллокаций быть не должно (INV-3).
     let mut interleaved = vec![0.0_f32; MAX_BLOCK_FRAMES * channels];
     let render_mixer = Arc::clone(&shared.mixer);
+    let render_eq = Arc::clone(&shared.eq);
+    // Процессор эквалайзера живёт в замыкании: состояние фильтров переживает
+    // вызовы, аллокаций внутри нет (INV-3).
+    let mut eq = EqProcessor::new(shared.output_rate as f32);
+    let mut eq_values = EqValues::default();
+    let mut eq_cached = EqValues::default();
+    let mut eq_reset = render_eq.reset_gen();
+    let render_eq_recalcs = Arc::clone(&shared.eq_recalcs);
     let render_played = Arc::clone(&shared.played);
     let render_underruns = shared.underruns.clone();
     let render_mode = Arc::clone(&shared.mode);
@@ -941,11 +967,15 @@ fn build_render(
         // второе чтение затирало хвост, и на стыке звучал разрыв
         // (`docs/04-audio.md`, §5).
         let mut ended = false;
+        // Граница трека внутри блока: сколько кадров блока принадлежит
+        // прежнему треку, а сколько — следующему. `None` — трек не менялся.
+        let mut boundary: Option<usize> = None;
         if read < frames && render_eof[active].load(Ordering::Relaxed) {
             if render_ready[1 - active].load(Ordering::Relaxed) {
                 let tail = read;
                 active = 1 - active;
                 render_active.store(active, Ordering::Relaxed);
+                boundary = Some(tail);
                 read += read_ring(
                     &mut consumer,
                     &mut prefill_consumer,
@@ -964,6 +994,48 @@ fn build_render(
         if read < frames && !ended {
             // Кольцо не дало кадров — считаем голодание (INV-3: без логов).
             render_underruns.add((frames - read) as u64);
+        }
+        // Параметры эквалайзера: чтение без блокировок (INV-3).
+        // Сброс состояния — по поколению: движок увеличивает счётчик вместе с
+        // запросом очистки кольца, и обнуление случается до первого кадра блока.
+        let generation = render_eq.reset_gen();
+        if generation != eq_reset {
+            eq.reset();
+            eq_reset = generation;
+        }
+        if render_eq.read(&mut eq_values) && eq_values != eq_cached {
+            eq.set_bands(&EqBands {
+                enabled: eq_values.enabled,
+                preamp_db: eq_values.preamp_db,
+                bands: eq_values.bands,
+            });
+            eq_cached = eq_values;
+            // Пересчёт посчитан: профиль INV-3 требует, чтобы он попал в окно
+            // измерения (`docs/03-architecture.md`, §5).
+            render_eq_recalcs.fetch_add(1, Ordering::Relaxed);
+        }
+        // DSP между кольцом и микшером (`docs/04-audio.md`, §1).
+        //
+        // На границе трека блок состоит из двух частей: хвост прежнего трека и
+        // начало следующего. Состояние фильтров прежнего трека обнуляется
+        // ровно на границе (`docs/04-audio.md`, §7; `docs/03-architecture.md`, §5).
+        //
+        // Границу знает только колбэк: сброс по поколению пришёл бы в середину трека.
+        match boundary {
+            Some(tail) => {
+                // Прежний трек — со своим состоянием фильтров; на границе
+                // состояние обнуляется; следующий трек — с чистым состоянием.
+                if tail > 0 {
+                    eq.process(&mut interleaved[..tail * channels], tail, channels);
+                }
+                eq.reset();
+                eq.process(
+                    &mut interleaved[tail * channels..read * channels],
+                    read - tail,
+                    channels,
+                );
+            }
+            None => eq.process(&mut interleaved[..read * channels], read, channels),
         }
         render_mixer.mix(&interleaved[..read * channels], read, out);
         render_played.fetch_add(read as u64, Ordering::Relaxed);
@@ -1240,6 +1312,7 @@ fn switch_to_prefill(
     let next = current.next.take()?;
     let old_ring = *write_ring;
     current.decoder = next;
+    // Состояние фильтров обнуляет колбэк на границе трека (`docs/04-audio.md`, §7).
     // Сведения о новом текущем треке: их отдаёт приложению вызывающий код
     // событием `Event::Loaded`. Длительность и кодек — от нового декодера,
     // а не от прежнего: в интерфейсе показывается играющий трек.
@@ -1336,6 +1409,9 @@ fn apply(
             // переносится, §4).
             // Кольцо освобождаем от остатков прошлого трека.
             shared.request_flush();
+            // Состояние фильтров эквалайзера обнуляется: «хвост» прежнего
+            // трека в новом не нужен (`docs/04-audio.md`, §7).
+            shared.eq.request_reset();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
@@ -1411,6 +1487,9 @@ fn apply(
                 current.position_base = Duration::ZERO;
             }
             shared.request_flush();
+            // Сигнал обрывается: состояние фильтров не переживает обрыв
+            // (`docs/04-audio.md`, §7).
+            shared.eq.request_reset();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
@@ -1469,6 +1548,8 @@ fn apply(
             // время, прошедшее после перемотки (`docs/04-audio.md`, §2).
             current.position_base = position;
             shared.request_flush();
+            // После перемотки прежний «хвост» фильтров не нужен.
+            shared.eq.request_reset();
             shared.mode.store(RING_HOLD, Ordering::Release);
             decoded.store(0, Ordering::Relaxed);
             shared.played.store(0, Ordering::Relaxed);
@@ -1520,7 +1601,12 @@ fn apply(
             // новый трек в него не поместится.
             shared.request_prefill_flush();
         }
-        Command::SetEq { .. } | Command::Next | Command::Prev | Command::SetOutput { .. } => {}
+        Command::SetEq { bands } => {
+            // Колбэк читает параметры без блокировок (INV-3) и сам пересчитывает
+            // коэффициенты (`docs/04-audio.md`, §7).
+            shared.eq.set(&bands);
+        }
+        Command::Next | Command::Prev | Command::SetOutput { .. } => {}
     }
 }
 
@@ -1559,7 +1645,7 @@ fn send_event(events: &Sender<Event>, events_in: &Receiver<Event>, event: Event)
 
 /// Открыть декодер для источника.
 ///
-/// `output_rate` — частота потока вывода: по ней ресемплер (задача 9) считает
+/// `output_rate` — частота потока вывода: по ней ресемплер считает
 /// соотношение, а не по константе 48 000 (`docs/04-audio.md`, §3 и §4).
 fn open_decoder(
     source: &TrackSource,
@@ -1604,13 +1690,14 @@ mod rt_profile {
     use std::time::{Duration, Instant};
 
     use super::{RING_PLAY, Shared, build_render};
+    use crate::eq::EqShared;
     use crate::mixer::Mixer;
     use crate::output::cpal::Dither;
     use crate::output::null::{NullBackend, NullMode};
-    use crate::output::{OutputBackend, StreamSpec};
+    use crate::output::{OutputBackend, RenderFn, StreamSpec};
     use crate::ring::RingProducer;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
     /// Переменная окружения: тест запущен как «ребёнок» профиля.
     const PROFILE_CHILD: &str = "GLADPLAYER_PROFILE_CHILD";
@@ -1631,6 +1718,13 @@ mod rt_profile {
 
     /// Окно измерения: сколько времени колбэк работает под профилем.
     const WINDOW: Duration = Duration::from_millis(200);
+
+    /// Усиление preamp в профиле, дБ: во столько раз выход больше сухого.
+    const BOOST_DB: f32 = 20.0;
+
+    /// Порог пика выхода: выше него эквалайзер в измеренном блоке сработал.
+    /// Сухой сигнал при громкости 0.1 даёт 0.0005, усиленный — 0.005.
+    const PEAK_FLOOR: f32 = 1e-3;
 
     /// Шг ожидания тишины в аллокациях.
     const QUIESCENCE_STEP: Duration = Duration::from_millis(10);
@@ -1750,7 +1844,9 @@ mod rt_profile {
     fn shared() -> Shared {
         Shared {
             mixer: Arc::new(Mixer::new(2)),
+            eq: Arc::new(EqShared::new()),
             played: Arc::new(AtomicU64::new(0)),
+            eq_recalcs: Arc::new(AtomicU32::new(0)),
             underruns: crate::ring::UnderrunCounter::new(),
             mode: Arc::new(AtomicU8::new(RING_PLAY)),
             flush_gen: Arc::new(AtomicU64::new(0)),
@@ -1787,14 +1883,44 @@ mod rt_profile {
     /// pre-roll готов — колбэк переходит на кольцо следующего трека прямо в
     /// окне измерения. Раньше эта ветка в измерение не попадала, и INV-3 для
     /// неё не был доказан.
+    ///
+    /// **Параметры эквалайзера публикуются внутри окна измерения:** пересчёт
+    /// коэффициентов попадает в измерение. Это закреплено флагом окна: колбэк
+    /// засчитывает пересчёт, только если окно открыто. Пересчётов ноль —
+    /// публикация уехала до окна; больше одного — снят кэш коэффициентов.
     fn measure_render_callback() {
         let _profiler = dhat::Profiler::builder().testing().build();
 
         let (mut producer, consumer) = RingProducer::new(2);
         let (mut prefill_producer, prefill_consumer) = RingProducer::new(2);
         let shared = shared();
-        let render = build_render(consumer, prefill_consumer, &shared, 2);
-
+        // Громкость микшера уменьшена: усиление эквалайзера видно на фоне
+        // сухого сигнала (сухой выход — 0.5 · 0.001 = 0.0005).
+        shared.mixer.set_volume(0.1);
+        let mut render = build_render(consumer, prefill_consumer, &shared, 2);
+        // Пик выхода: профиль проверяет, что в измеренном блоке эквалайзер
+        // считается, а не обходится.
+        let peak = Arc::new(AtomicU32::new(0));
+        let peak_capture = Arc::clone(&peak);
+        // Пересчёты коэффициентов, случившиеся при открытом окне измерения.
+        let recalcs = Arc::new(AtomicU32::new(0));
+        let recalcs_capture = Arc::clone(&recalcs);
+        let window = Arc::new(AtomicBool::new(false));
+        let window_capture = Arc::clone(&window);
+        let eq_recalcs = Arc::clone(&shared.eq_recalcs);
+        let render: RenderFn = Box::new(move |out: &mut [f32]| {
+            let recalcs_before = eq_recalcs.load(Ordering::Relaxed);
+            render(out);
+            // Пересчёт засчитывается, только если окно измерения открыто.
+            if eq_recalcs.load(Ordering::Relaxed) > recalcs_before
+                && window_capture.load(Ordering::Acquire)
+            {
+                recalcs_capture.fetch_add(1, Ordering::Relaxed);
+            }
+            for value in out {
+                peak_capture.fetch_max(value.abs().to_bits(), Ordering::Relaxed);
+            }
+        });
         // Кольцо текущего трека: меньше блока, чтобы колбэк увидел пустое
         // кольцо и перешёл на pre-roll.
         let tail = vec![0.25_f32; TAIL_FRAMES * 2];
@@ -1831,7 +1957,36 @@ mod rt_profile {
         // до открытия окна измерения.
         wait_for_quiescence();
 
+        // Разогрев: ровный эквалайзер публикуется до окна и дожидается
+        // пересчёта. Иначе пересчёт после публикации мог бы попасть в окно,
+        // и профиль не отличил бы его от пересчёта внутри окна.
+        shared.eq.set(&crate::eq::EqBands {
+            enabled: true,
+            preamp_db: 0.0,
+            bands: [0.0; crate::eq::BAND_COUNT],
+        });
+        wait_until(
+            || shared.eq_recalcs.load(Ordering::Relaxed) > 0,
+            "коэффициенты эквалайзера не пересчитаны",
+        );
+
+        // Окно измерения открыто: флаг окна поднимается вместе с ним.
+        window.store(true, Ordering::Release);
         let before = dhat::HeapStats::get().total_blocks;
+        // Параметры эквалайзера публикуются **внутри окна измерения**: пересчёт
+        // коэффициентов попадает в измерение, иначе профиль не защищает его от
+        // аллокаций.
+        shared.eq.set(&crate::eq::EqBands {
+            enabled: true,
+            preamp_db: BOOST_DB,
+            bands: [0.0; crate::eq::BAND_COUNT],
+        });
+        wait_until(
+            || recalcs.load(Ordering::Relaxed) > 0,
+            "коэффициенты эквалайзера не пересчитаны внутри окна измерения",
+        );
+        // Окно измерения отсчитывается после пересчёта: в его попадает выбор
+        // колец — ветка, ради которой профиль и написан.
         let deadline = Instant::now() + WINDOW;
         while Instant::now() < deadline {
             // Кольцо pre-roll не пустеет: колбэк читает кадры и сводит их.
@@ -1843,6 +1998,7 @@ mod rt_profile {
             shared.ready[1].store(true, Ordering::Relaxed);
         }
         let after = dhat::HeapStats::get().total_blocks;
+        window.store(false, Ordering::Release);
 
         handle.stop();
         let allocated = after - before;
@@ -1851,6 +2007,22 @@ mod rt_profile {
             shared.active.load(Ordering::Relaxed),
             1,
             "колбэк не перешёл на кольцо pre-roll: ветка смены колец не измерена"
+        );
+        // Эквалайзер в измеренном блоке сработал: выход усилен. Без усиления
+        // выход равен сухому сигналу (0.5 · 0.001 = 0.0005).
+        let measured = f32::from_bits(peak.load(Ordering::Relaxed));
+        assert!(
+            measured > PEAK_FLOOR,
+            "эквалайзер в измеренном блоке не сработал: пик {measured}"
+        );
+        // Пересчёт коэффициентов был ровно один — внутри окна измерения. Ноль —
+        // параметры опубликованы до окна; больше одного — кэш коэффициентов
+        // снят, и пересчёт идёт каждый блок (а он должен быть один).
+        let recalcs = recalcs.load(Ordering::Relaxed);
+        assert_eq!(
+            recalcs, 1,
+            "пересчёт коэффициентов эквалайзера вне окна измерения: \
+             пересчётов в окне {recalcs}"
         );
     }
 
@@ -1949,7 +2121,7 @@ mod transition {
     //! Переход между треками: кадры на стыке и смена выбора приложения.
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::{
@@ -1958,6 +2130,7 @@ mod transition {
     };
     use crate::command::Command;
     use crate::decode::{SilenceDecoder, TrackDecoder};
+    use crate::eq::{BAND_COUNT, EqBands, EqShared};
     use crate::event::AudioError;
     use crate::mixer::Mixer;
     use crate::ring::{RingProducer, UnderrunCounter};
@@ -1969,11 +2142,28 @@ mod transition {
     /// Кадров в хвосте уходящего трека: меньше блока.
     const TAIL_FRAMES: usize = 100;
 
+    /// Блоков прогрева: хватает на кроссфейд wet/dry (50 мс — около пяти
+    /// блоков по 512 кадров при 48 кГц) и на накопление состояния фильтров.
+    const WARMUP_BLOCKS: usize = 6;
+
+    /// Полоса с усилением: 1000 Гц — средняя полоса каскада.
+    const EQ_BAND_INDEX: usize = 4;
+
+    /// Усиление полосы, дБ.
+    const EQ_BAND_GAIN_DB: f32 = 20.0;
+
+    /// Допуск «хвоста» фильтров на стыке треков: без обнуления «хвост»
+    /// достигает 0.95 (переходная характеристика peaking-фильтра на 1 кГц при
+    /// Q = √2), с обнулением — ноль. Допуск на шесть порядков меньше.
+    const TAIL_TOLERANCE: f32 = 1e-6;
+
     /// Состояние, общее для колбэка и теста.
     fn shared() -> Shared {
         Shared {
             mixer: Arc::new(Mixer::new(2)),
+            eq: Arc::new(EqShared::new()),
             played: Arc::new(AtomicU64::new(0)),
+            eq_recalcs: Arc::new(AtomicU32::new(0)),
             underruns: UnderrunCounter::new(),
             mode: Arc::new(AtomicU8::new(RING_PLAY)),
             flush_gen: Arc::new(AtomicU64::new(0)),
@@ -2021,6 +2211,17 @@ mod transition {
             ended_sent: false,
             prefill_started: false,
         })
+    }
+
+    /// Эквалайзер включён: полоса 1000 Гц поднята на 20 дБ.
+    fn boosted_eq() -> EqBands {
+        let mut bands = [0.0_f32; BAND_COUNT];
+        bands[EQ_BAND_INDEX] = EQ_BAND_GAIN_DB;
+        EqBands {
+            enabled: true,
+            preamp_db: 0.0,
+            bands,
+        }
     }
 
     /// Декодер-заглушка: сведения о треке заданы явно.
@@ -2307,5 +2508,140 @@ mod transition {
             info.codec,
             "сведения разошлись с текущим декодером после смены колец"
         );
+    }
+
+    /// Смена трека обнуляет состояние фильтров эквалайзера в колбэке.
+    ///
+    /// «Хвост» фильтров (состояние `z1`, `z2`) не должен переходить на
+    /// следующий трек (`docs/04-audio.md`, §7): колбэк обнуляет состояние на
+    /// границе трека — в том блоке, где кольцо переключается на pre-roll.
+    /// Прежний трек — постоянный и громкий: его выход фильтра не затухает, и
+    /// «хвост» после смены трека отчётлив. Следующий трек — тишина.
+    #[test]
+    fn the_eq_state_does_not_survive_the_track_change() {
+        let channels = 2;
+        let (mut producer, consumer) = RingProducer::new(channels);
+        let (mut prefill_producer, prefill_consumer) = RingProducer::new(channels);
+        let shared = shared();
+        let mut render = build_render(consumer, prefill_consumer, &shared, channels);
+
+        shared.eq.set(&boosted_eq());
+
+        // Прежний трек: громкий постоянный сигнал. В кольцо кладутся блоки
+        // прогрева и хвост: хвост нужен, чтобы граница трека оказалась внутри
+        // блока (в бою кольцо на переходе обычно не пусто).
+        let loud = vec![1.0_f32; (WARMUP_BLOCKS * BLOCK_FRAMES + TAIL_FRAMES) * channels];
+        producer
+            .push_frames(&loud)
+            .expect("кольцо пусто: есть место");
+
+        // Прогрев: кроссфейд wet/dry доходит до единицы (50 мс — около пяти
+        // блоков), а состояние фильтров набирается: иначе в «хвосте» смешались
+        // бы недозревшая рампа и состояние фильтров.
+        let mut out = vec![0.0_f32; BLOCK_FRAMES * channels];
+        for _ in 0..WARMUP_BLOCKS {
+            render(&mut out);
+        }
+
+        // Следующий трек — тишина. Конец прежнего трека подтверждён,
+        // pre-roll готов: колбэк переходит на кольцо следующего трека.
+        prefill_producer
+            .push_frames(&vec![0.0_f32; BLOCK_FRAMES * channels])
+            .expect("кольцо пусто: есть место");
+        shared.eof[0].store(true, Ordering::Relaxed);
+        shared.ready[1].store(true, Ordering::Relaxed);
+
+        render(&mut out);
+
+        // Кадры следующего трека — после хвоста прежнего.
+        let peak = out
+            .chunks_exact(channels)
+            .skip(TAIL_FRAMES)
+            .flat_map(|frame| frame.iter())
+            .fold(0.0_f32, |peak, value| peak.max(value.abs()));
+        assert!(
+            peak < TAIL_TOLERANCE,
+            "состояние фильтров перешло на следующий трек: «хвост» {peak}"
+        );
+    }
+
+    /// Состояние фильтров не переживает обрыв звука: кольцо очищается, и
+    /// «хвост» прежнего сигнала не попадает в новое место (`docs/04-audio.md`, §7).
+    #[test]
+    fn the_eq_state_does_not_survive_the_interruption() {
+        for command in [
+            Command::Stop,
+            Command::Seek {
+                position: Duration::from_millis(100),
+            },
+            Command::Load {
+                source: TrackSource::Silent {
+                    duration: Duration::from_secs(1),
+                },
+                position: Duration::ZERO,
+            },
+        ] {
+            let channels = 2;
+            let (mut producer, consumer) = RingProducer::new(channels);
+            let (_prefill_producer, prefill_consumer) = RingProducer::new(channels);
+            let shared = shared();
+            let mut render = build_render(consumer, prefill_consumer, &shared, channels);
+            shared.eq.set(&boosted_eq());
+
+            let loud = vec![1.0_f32; WARMUP_BLOCKS * BLOCK_FRAMES * channels];
+            producer
+                .push_frames(&loud)
+                .expect("кольцо пусто: есть место");
+
+            // Прогрев: кроссфейд доходит до единицы, состояние фильтров набирается.
+            let mut out = vec![0.0_f32; BLOCK_FRAMES * channels];
+            for _ in 0..WARMUP_BLOCKS {
+                render(&mut out);
+            }
+
+            let mut state = state();
+            let mut write_ring = 0usize;
+            let decoded = AtomicU64::new(0);
+            let (events, events_in) = crossbeam_channel::bounded(16);
+            apply(
+                command,
+                &mut state,
+                &mut write_ring,
+                &decoded,
+                &shared,
+                &events,
+                &events_in,
+            );
+            render(&mut out);
+
+            // После обрыва в кольце нули: выход должен быть тихим.
+            let silence = vec![0.0_f32; BLOCK_FRAMES * channels];
+            producer
+                .push_frames(&silence)
+                .expect("кольцо пусто: есть место");
+            shared.mode.store(RING_PLAY, Ordering::Relaxed);
+            render(&mut out);
+
+            let peak = out.iter().map(|v| v.abs()).fold(0.0_f32, f32::max);
+            assert!(
+                peak < TAIL_TOLERANCE,
+                "состояние фильтров пережило обрыв: «хвост» {peak}"
+            );
+        }
+    }
+
+    /// Смена трека не запрашивает сброс: запрос пришёл бы в середину нового трека.
+    #[test]
+    fn the_track_switch_does_not_request_the_eq_reset() {
+        let (producer, _) = RingProducer::new(2);
+        let (prefill, _) = RingProducer::new(2);
+        let shared = shared();
+        let mut state = state();
+        let mut ring = 0usize;
+        let decoded = AtomicU64::new(0);
+        switch_to_prefill(
+            &mut state, &mut ring, &decoded, &producer, &prefill, &shared,
+        );
+        assert_eq!(shared.eq.reset_gen(), 0, "смена трека запросила сброс");
     }
 }
