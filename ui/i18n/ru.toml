@@ -82,6 +82,7 @@ window.playlist.no_results = "Ничего не найдено"
 # Во время сканирования на месте кнопки «ВСЕ» стоит «Отмена»
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Отмена"
+window.playlist.play = "Играть"
 
 # Нативное окно ОС: заголовки и фильтр по расширениям (ADR-0021).
 dialog.file.title = "Выбор файлов"
@@ -96,6 +97,15 @@ player.error.format = "Формат не поддерживается"
 player.error.decode = "Ошибка декодирования"
 player.error.resample = "Ошибка передискретизации"
 player.error.output = "Ошибка устройства вывода"
+player.tooltip.shuffle = "Перемешивание"
+player.tooltip.repeat = "Повтор"
+player.tooltip.prev = "Предыдущий трек"
+player.tooltip.play = "Играть"
+player.tooltip.pause = "Пауза"
+player.tooltip.stop = "Стоп"
+player.tooltip.next = "Следующий трек"
+player.tooltip.volume = "Выключить звук"
+player.tooltip.mute = "Включить звук"
 
 library.error.scan = "Не удалось прочитать каталог"
 library.error.m3u = "Не удалось прочитать файл плейлиста"

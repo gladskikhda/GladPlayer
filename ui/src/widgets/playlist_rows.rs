@@ -15,6 +15,7 @@ use egui::{Align2, CornerRadius, Modifiers, Pos2, Rect, Vec2};
 use gladplayer_library::TrackId;
 
 use crate::theme::{self, Palette, TypeScale, body_font, mono_font};
+use crate::widgets::text::draw_truncated_in;
 use crate::{Density, i18n};
 
 /// Строки списка: верх первой строки (L-5).
@@ -117,6 +118,16 @@ pub fn visible_range(
     let start = first.min(rows);
     let end = start.saturating_add(count).min(rows);
     start..end
+}
+
+/// Предельная ширина названия строки до колонки длительности, px.
+///
+/// Колонка длительности прижата к правому краю: её отступ
+/// `ROW_DURATION_RIGHT_OFFSET` и резерв под текст длительности
+/// (`XLARGE + BASE`, 32 px).
+pub fn title_max_width(width: f32) -> f32 {
+    (width - ROW_TITLE_X - ROW_DURATION_RIGHT_OFFSET - theme::space::XLARGE - theme::space::BASE)
+        .max(0.0)
 }
 
 /// Высота области списка в окне высотой `height`, px.
@@ -406,12 +417,14 @@ pub fn draw_rows(
         } else {
             theme::to_color32(palette.text_secondary)
         };
-        painter.text(
+        draw_truncated_in(
+            &painter,
             Pos2::new(origin.x + ROW_TITLE_X, center.y),
             Align2::LEFT_CENTER,
-            row.title.clone(),
+            &row.title,
             body_font(TypeScale::body_small()),
             title_color,
+            title_max_width(width),
         );
 
         // Недоступный файл: вместо длительности — подпись `accentAttention`.

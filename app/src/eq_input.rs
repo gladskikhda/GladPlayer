@@ -4,18 +4,18 @@
 //! клик и перетаскивание задают значение, колесо — ±0.5 дБ, двойной клик
 //! по ползунку сбрасывает полосу, «СБРОС» — все значения (INV-5).
 
-use std::time::Instant;
-
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use gladplayer_audio::eq::BAND_FREQUENCIES;
 use gladplayer_audio::{BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB};
 use gladplayer_ui::i18n;
-use gladplayer_ui::theme::{self, Palette};
-use gladplayer_ui::widgets::{eq, tooltip};
+use gladplayer_ui::theme;
+use gladplayer_ui::widgets::eq;
 
 use crate::audio_client::{self, AudioClient};
 use crate::eq_presets::FLAT_PRESET;
+use crate::layout::WindowKind;
 use crate::state::AppState;
+use crate::tooltip::{self, Hover, Target};
 
 /// Шаг изменения значения при перетаскивании, дБ (`docs/02-ui-spec.md`, §3).
 pub const DRAG_STEP_DB: f32 = 0.1;
@@ -78,12 +78,14 @@ pub(crate) fn set_control_db(
 }
 
 /// Обработать ввод окна эквалайзера: тумблер, сброс, полосы и клавиатуру.
-pub fn handle(ui: &egui::Ui, palette: &Palette, state: &mut AppState, client: &mut AudioClient) {
+///
+/// Возвращает наведение на полосу для общего тултипа окна (D1).
+pub fn handle(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) -> Option<Hover> {
     // Диалог «Сохранить как…» модальный: ввод внутри него обрабатывает
     // виджет, полосы и клавиатура заблокированы (D5).
     if state.eq_preset_dialog.is_some() {
-        state.eq_hover = None;
-        return;
+        tooltip::clear(state, WindowKind::Equalizer);
+        return None;
     }
     let origin = content_origin(ui.max_rect());
     handle_toggle(ui, state, client, origin);
@@ -91,19 +93,23 @@ pub fn handle(ui: &egui::Ui, palette: &Palette, state: &mut AppState, client: &m
     // Открытое меню пресетов блокирует полосы, колесо, клавиши и тултип;
     // ON и «СБРОС» уже обработаны выше и закрыли меню (D4).
     if state.eq_preset_menu {
-        state.eq_hover = None;
-        return;
+        tooltip::clear(state, WindowKind::Equalizer);
+        return None;
     }
     if !state.eq.enabled {
-        state.eq_hover = None;
-        return;
+        tooltip::clear(state, WindowKind::Equalizer);
+        return None;
     }
     let scroll = ui.input(|input| input.raw_scroll_delta.y);
+    let mut hovered = None;
     for index in 0..eq::CONTROL_COUNT {
-        handle_control(ui, state, client, origin, index, scroll);
+        if let Some(index) = handle_control(ui, state, client, origin, index, scroll) {
+            hovered = Some(index);
+        }
     }
     handle_keys(ui, state, client);
-    draw_tooltip(ui, palette, state);
+    let pointer = ui.input(|input| input.pointer.hover_pos())?;
+    hovered.map(|index| (Target::EqBand(index), tooltip_text(state, index), pointer))
 }
 
 fn handle_toggle(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient, origin: Pos2) {
@@ -157,7 +163,7 @@ fn handle_control(
     origin: Pos2,
     index: usize,
     scroll: f32,
-) {
+) -> Option<usize> {
     let rect = eq::control_rect(origin, index);
     let response = ui.interact(
         rect,
@@ -166,13 +172,6 @@ fn handle_control(
     );
     if response.clicked() || response.drag_started() {
         state.eq_focus = Some(index);
-    }
-    if response.hovered() {
-        if !matches!(state.eq_hover, Some((old, _)) if old == index) {
-            state.eq_hover = Some((index, Instant::now()));
-        }
-    } else if matches!(state.eq_hover, Some((old, _)) if old == index) {
-        state.eq_hover = None;
     }
     let current = control_norm(state, index);
     if let Some(pointer) = response.interact_pointer_pos {
@@ -192,6 +191,7 @@ fn handle_control(
         let next = control_db(state, index) + delta;
         set_control_db(state, client, index, next);
     }
+    response.hovered().then_some(index)
 }
 
 /// Клавиатура (`docs/02-ui-spec.md`, §3): `Tab` — между полосами,
@@ -259,23 +259,6 @@ fn tooltip_text(state: &AppState, index: usize) -> String {
     };
     let gain = i18n::t_with("window.eq.unit.db", &[("value", &text)]);
     i18n::t_with("window.eq.tooltip", &[("freq", &freq), ("gain", &gain)])
-}
-
-/// Показать тултип над полосой после 400 мс наведения.
-fn draw_tooltip(ui: &egui::Ui, palette: &Palette, state: &AppState) {
-    let Some((index, since)) = state.eq_hover else {
-        return;
-    };
-    let elapsed = since.elapsed();
-    if elapsed < tooltip::DELAY {
-        ui.ctx().request_repaint_after(tooltip::DELAY - elapsed);
-        return;
-    }
-    let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
-        return;
-    };
-    let text = tooltip_text(state, index);
-    tooltip::draw(ui, palette, ui.max_rect(), pointer, &text);
 }
 
 /// Переключить эквалайзер и отправить параметры движку.

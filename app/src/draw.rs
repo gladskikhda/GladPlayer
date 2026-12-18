@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
 use gladplayer_audio::{BAND_RANGE_DB, Command, PREAMP_RANGE_DB, Transport};
@@ -14,7 +14,7 @@ use gladplayer_library::{Track, TrackState};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme::{self, Theme};
 use gladplayer_ui::widgets::eq::{self, EqAction, EqPresetItem, EqSaveDialog};
-use gladplayer_ui::widgets::frame::{self, FrameAction, WindowFrame};
+use gladplayer_ui::widgets::frame::{self, FrameAction, FrameButton, WindowFrame};
 use gladplayer_ui::widgets::player::PlayerView;
 use gladplayer_ui::widgets::playlist::{
     EmptyState, ImportChoice, PlaylistAction, PlaylistButton, PlaylistNav, PlaylistRow,
@@ -29,6 +29,7 @@ use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog::DialogKind;
 use crate::state::{AppState, SharedState, WindowBox, lock};
+use crate::tooltip::{self, FrameTip, Hover, PlayerTip, PlaylistTip, Target};
 use crate::windows::{self, WindowOutcome, WindowSpec};
 
 /// Толщина зоны ресайза, px.
@@ -73,9 +74,16 @@ pub fn draw_window(
                 .with_maximize(spec.kind == WindowKind::Playlist)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
+            let now = Instant::now();
             {
                 let mut guard = lock(state);
-                draw_content(ui, palette, spec, &mut guard, client, library);
+                let content_hover = draw_content(ui, palette, spec, &mut guard, client, library);
+                if tooltip_blocked(&guard, spec.kind) {
+                    tooltip::clear(&mut guard, spec.kind);
+                } else {
+                    let hover = content_hover.or_else(|| frame_hover(ui, spec));
+                    tooltip::update(&mut guard, spec.kind, hover, now);
+                }
             }
             if spec.resizable {
                 resize_handles(ui, ctx, spec);
@@ -84,6 +92,7 @@ pub fn draw_window(
             // окно сливается с фоном рабочего стола
             // (`docs/02-ui-spec.md`, §1).
             frame::draw_border(ui, palette);
+            tooltip::draw(ui, palette, &lock(state), spec.kind, now);
         });
 }
 
@@ -98,7 +107,7 @@ fn draw_content(
     state: &mut AppState,
     client: &Arc<Mutex<AudioClient>>,
     library: &Arc<Mutex<LibraryClient>>,
-) {
+) -> Option<Hover> {
     match spec.kind {
         WindowKind::Player => {
             let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -107,6 +116,7 @@ fn draw_content(
             draw_error(ui, palette, &content);
             draw_session_banner(ui, palette, state);
             handle_player_input(ui, state, &mut client);
+            player_hover(ui, state)
         }
         WindowKind::Equalizer => {
             let preset = eq_preset_name(state);
@@ -145,8 +155,9 @@ fn draw_content(
             };
             if let Some(action) = action {
                 apply_eq_action(ui.ctx(), state, &mut client, action);
+                None
             } else {
-                eq_input::handle(ui, palette, state, &mut client);
+                eq_input::handle(ui, state, &mut client)
             }
         }
         WindowKind::Playlist => {
@@ -170,8 +181,228 @@ fn draw_content(
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
             apply_playlist_action(ui.ctx(), state, action, &data, client, library);
+            playlist_hover(ui, state, &data)
         }
     }
+}
+
+/// Открытое меню или диалог окна: тултип не рисуется (D1).
+fn tooltip_blocked(state: &AppState, kind: WindowKind) -> bool {
+    match kind {
+        WindowKind::Equalizer => state.eq_preset_menu || state.eq_preset_dialog.is_some(),
+        WindowKind::Playlist => state.import_menu,
+        WindowKind::Player => false,
+    }
+}
+
+/// Подсказка кнопок рамки окна: хит-зоны из виджета рамки.
+fn frame_hover(ui: &egui::Ui, spec: WindowSpec) -> Option<Hover> {
+    let pointer = ui.input(|input| input.pointer.hover_pos())?;
+    let window = ui.max_rect();
+    let buttons = [
+        (FrameButton::Minimize, FrameTip::Minimize, "window.minimize"),
+        (FrameButton::Maximize, FrameTip::Maximize, "window.maximize"),
+        (FrameButton::Close, FrameTip::Close, "window.close"),
+    ];
+    for (button, tip, key) in buttons {
+        if button == FrameButton::Maximize && spec.kind != WindowKind::Playlist {
+            continue;
+        }
+        if frame::button_rect(window, button).contains(pointer) {
+            return Some((Target::Frame(tip), i18n::t(key), pointer));
+        }
+    }
+    None
+}
+
+/// Прямоугольник однострочного текста от левого края до предельной ширины.
+fn text_rect(center: Pos2, height: f32, max_width: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(center.x, center.y - height / 2.0),
+        Pos2::new(center.x + max_width, center.y + height / 2.0),
+    )
+}
+
+/// Подсказка окна проигрывателя: иконки транспорта и обрезанный текст.
+fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
+    let pointer = ui.input(|input| input.pointer.hover_pos())?;
+    let origin = player_origin(ui);
+    let line_y = origin.y + player::TRANSPORT_Y - theme::TITLE_BAR_H;
+    let play_key = if state.transport == Transport::Playing {
+        "player.tooltip.pause"
+    } else {
+        "player.tooltip.play"
+    };
+    let (volume_tip, volume_key) = if state.muted {
+        (PlayerTip::Mute, "player.tooltip.mute")
+    } else {
+        (PlayerTip::Volume, "player.tooltip.volume")
+    };
+    let controls = [
+        (
+            player::SHUFFLE_X,
+            theme::icon::SMALL,
+            PlayerTip::Shuffle,
+            "player.tooltip.shuffle",
+        ),
+        (
+            player::REPEAT_X,
+            theme::icon::SMALL,
+            PlayerTip::Repeat,
+            "player.tooltip.repeat",
+        ),
+        (
+            player::PREV_X,
+            theme::icon::MEDIUM,
+            PlayerTip::Prev,
+            "player.tooltip.prev",
+        ),
+        (
+            player::PLAY_X,
+            player::PLAY_RADIUS * 2.0,
+            PlayerTip::PlayPause,
+            play_key,
+        ),
+        (
+            player::STOP_X,
+            theme::icon::MEDIUM,
+            PlayerTip::Stop,
+            "player.tooltip.stop",
+        ),
+        (
+            player::NEXT_X,
+            theme::icon::MEDIUM,
+            PlayerTip::Next,
+            "player.tooltip.next",
+        ),
+        (
+            player::VOLUME_X,
+            theme::icon::MEDIUM,
+            volume_tip,
+            volume_key,
+        ),
+    ];
+    for (x, size, target, key) in controls {
+        let center = Pos2::new(origin.x + x, line_y);
+        if Rect::from_center_size(center, Vec2::splat(size)).contains(pointer) {
+            return Some((Target::Player(target), i18n::t(key), pointer));
+        }
+    }
+
+    let content = player_content(state);
+    let title_center = origin
+        + Vec2::new(
+            player::TRACK_TITLE_X,
+            player::TRACK_TITLE_Y - theme::TITLE_BAR_H,
+        );
+    let title_rect = text_rect(
+        title_center,
+        theme::TypeScale::subheading(),
+        player::TRACK_TITLE_MAX_W,
+    );
+    if !content.view.title.is_empty()
+        && title_rect.contains(pointer)
+        && text::is_truncated(
+            ui,
+            content.view.title,
+            theme::bold_font(theme::TypeScale::subheading()),
+            player::TRACK_TITLE_MAX_W,
+        )
+    {
+        return Some((
+            Target::Player(PlayerTip::Title),
+            content.view.title.to_owned(),
+            pointer,
+        ));
+    }
+
+    let subtitle_center =
+        origin + Vec2::new(player::SUBTITLE_X, player::SUBTITLE_Y - theme::TITLE_BAR_H);
+    let subtitle_rect = text_rect(
+        subtitle_center,
+        theme::TypeScale::footnote(),
+        player::TRACK_TITLE_MAX_W,
+    );
+    if !content.view.subtitle.is_empty()
+        && subtitle_rect.contains(pointer)
+        && text::is_truncated(
+            ui,
+            content.view.subtitle,
+            theme::body_font(theme::TypeScale::footnote()),
+            player::TRACK_TITLE_MAX_W,
+        )
+    {
+        return Some((
+            Target::Player(PlayerTip::Subtitle),
+            content.view.subtitle.to_owned(),
+            pointer,
+        ));
+    }
+
+    if let Some(error) = content.error {
+        let message = format!("{}: {}", i18n::t("player.error.label"), error);
+        if subtitle_rect.contains(pointer)
+            && text::is_truncated(
+                ui,
+                &message,
+                theme::body_font(theme::TypeScale::footnote()),
+                player::TRACK_TITLE_MAX_W,
+            )
+        {
+            return Some((Target::Player(PlayerTip::Error), message, pointer));
+        }
+    }
+    None
+}
+
+/// Подсказка окна плейлиста: кнопка play в подвале и обрезанное название строки.
+fn playlist_hover(ui: &egui::Ui, state: &AppState, data: &PlaylistData) -> Option<Hover> {
+    let pointer = ui.input(|input| input.pointer.hover_pos())?;
+    let window = ui.max_rect();
+    let origin = Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H);
+    let width = window.width();
+    let height = window.height();
+
+    let top = origin.y + height - playlist::FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
+    let bottom = origin.y + height - playlist::FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
+    let center_y = (top + bottom) / 2.0;
+    let play_center = Pos2::new(origin.x + width - playlist::PLAY_RIGHT_OFFSET, center_y);
+    if Rect::from_center_size(play_center, Vec2::splat(playlist::PLAY_RADIUS * 2.0))
+        .contains(pointer)
+    {
+        return Some((
+            Target::Playlist(PlaylistTip::Play),
+            i18n::t("window.playlist.play"),
+            pointer,
+        ));
+    }
+
+    let list = playlist_rows::list_rect(origin, width, height);
+    if !list.contains(pointer) {
+        return None;
+    }
+    let row_height = theme::size::list_row_height(state.density);
+    if row_height <= 0.0 {
+        return None;
+    }
+    let absolute = ((pointer.y - list.top() + data.scroll.offset) / row_height).floor();
+    let total = data.scroll.total_rows;
+    if total == 0 || absolute < 0.0 {
+        return None;
+    }
+    let absolute = (absolute as usize).min(total - 1);
+    let row = data
+        .rows
+        .get(absolute.saturating_sub(data.scroll.first_row))?;
+    if text::is_truncated(
+        ui,
+        &row.title,
+        theme::body_font(theme::TypeScale::body_small()),
+        playlist_rows::title_max_width(width),
+    ) {
+        return Some((Target::RowTitle(row.id), row.title.clone(), pointer));
+    }
+    None
 }
 
 /// Ключ i18n канонического имени встроенного пресета.
@@ -1014,6 +1245,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
     let mut changed = None;
     let mut open = None;
     let mut mute = false;
+    let mut dismiss = false;
     ctx.input(|input| {
         if input.key_pressed(egui::Key::E) {
             changed = Some(WindowKind::Equalizer);
@@ -1027,6 +1259,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
             // `M` — звук: то же, что клик по иконке динамика (P-15).
             mute = true;
         }
+        if input.key_pressed(egui::Key::Escape) {
+            // `Esc` убирает тултип (D1): возвращается, только когда курсор
+            // уйдёт с цели.
+            dismiss = true;
+        }
     });
     if let Some(kind) = changed {
         windows::toggle(state, kind);
@@ -1036,6 +1273,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
         let mut guard = lock(state);
         let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
         audio_client::toggle_mute(&mut client, &mut guard);
+        ctx.request_repaint();
+    }
+    if dismiss {
+        let mut guard = lock(state);
+        tooltip::dismiss(&mut guard, Instant::now());
         ctx.request_repaint();
     }
     if let Some(kind) = open {

@@ -29,6 +29,7 @@ use crate::eq_presets::{
 };
 use crate::layout::WindowGeometry;
 use crate::native_dialog::NativeDialog;
+use crate::tooltip::TooltipState;
 
 /// Общее состояние трёх окон.
 pub type SharedState = Arc<Mutex<AppState>>;
@@ -151,8 +152,8 @@ pub struct AppState {
     pub eq: EqBands,
     /// Полоса эквалайзера в фокусе клавиатуры: 0 — preamp, 1..=10 — полосы.
     pub eq_focus: Option<usize>,
-    /// Полоса под курсором и момент начала наведения — для тултипа.
-    pub eq_hover: Option<(usize, Instant)>,
+    /// Тултип окна: цель, текст и моменты наведения и ухода (D1, INV-5).
+    pub tooltip: Option<TooltipState>,
     /// Выбранный пресет: `None` — «Свой» (значения изменены вручную).
     pub eq_preset: Option<String>,
     /// Пользовательские пресеты в порядке файла.
@@ -277,7 +278,7 @@ impl Default for AppState {
             muted: false,
             eq: EqBands::default(),
             eq_focus: None,
-            eq_hover: None,
+            tooltip: None,
             eq_preset: Some(FLAT_PRESET.to_owned()),
             custom_presets: Vec::new(),
             eq_preset_menu: false,

@@ -20,21 +20,36 @@ pub fn draw_truncated(
     color: Color32,
     max_width: f32,
 ) -> bool {
-    let ctx = ui.ctx();
-    let width = ctx.fonts(|f| {
+    draw_truncated_in(ui.painter(), pos, anchor, text, font, color, max_width)
+}
+
+/// То же, что [`draw_truncated`], но в переданном画笔 — сохраняет его clip-rect.
+///
+/// Нужно списку плейлиста: строки рисуются painter-ом с обрезкой по области
+/// списка, иначе запасные строки вылезали бы в подвал окна.
+pub fn draw_truncated_in(
+    painter: &egui::Painter,
+    pos: Pos2,
+    anchor: Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> bool {
+    let width = painter.fonts(|f| {
         f.layout_no_wrap(text.to_owned(), font.clone(), color)
             .size()
             .x
     });
     if width <= max_width {
-        ui.painter().text(pos, anchor, text.to_owned(), font, color);
+        painter.text(pos, anchor, text.to_owned(), font, color);
         return false;
     }
 
     // Многоточие — типографский знак, а не переводимая строка: в обоих
     // языках оно одно и то же, поэтому ключ в i18n ему не нужен (INV-9).
     let ellipsis = "…";
-    let ellipsis_width = ctx.fonts(|f| {
+    let ellipsis_width = painter.fonts(|f| {
         f.layout_no_wrap(ellipsis.to_owned(), font.clone(), color)
             .size()
             .x
@@ -44,7 +59,7 @@ pub fn draw_truncated(
     for ch in text.chars() {
         let mut candidate = fitted.clone();
         candidate.push(ch);
-        let w = ctx.fonts(|f| {
+        let w = painter.fonts(|f| {
             f.layout_no_wrap(candidate.clone(), font.clone(), color)
                 .size()
                 .x
@@ -55,7 +70,7 @@ pub fn draw_truncated(
         fitted = candidate;
     }
     fitted.push_str(ellipsis);
-    ui.painter().text(pos, anchor, fitted, font, color);
+    painter.text(pos, anchor, fitted, font, color);
     true
 }
 
