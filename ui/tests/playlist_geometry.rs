@@ -164,6 +164,8 @@ fn view() -> PlaylistView<'static> {
         scanning: false,
         import_menu: false,
         context_menu: None,
+        properties: None,
+        clear_confirm: false,
     }
 }
 

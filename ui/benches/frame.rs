@@ -203,6 +203,8 @@ fn frame_playlist_50k(c: &mut Criterion) {
         scanning: false,
         import_menu: false,
         context_menu: None,
+        properties: None,
+        clear_confirm: false,
     };
     let palette = theme().palette;
     let mut ctx = context();

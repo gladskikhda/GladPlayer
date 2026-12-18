@@ -79,6 +79,8 @@ fn context_harness(
                     scanning: false,
                     import_menu: false,
                     context_menu: menu,
+                    properties: None,
+                    clear_confirm: false,
                 };
                 let result = playlist::draw(ui, &theme::DARK, &view);
                 if result != PlaylistAction::None {
@@ -114,6 +116,7 @@ fn enabled_menu(pos: egui::Pos2) -> Option<ContextMenuView> {
         can_play: true,
         can_play_next: true,
         can_remove: true,
+        can_clear: true,
     })
 }
 
@@ -129,7 +132,9 @@ fn item_center_y(offset: f32) -> f32 {
         1.0 => row + row / 2.0,
         3.0 => 2.0 * row + sep + row / 2.0,
         4.0 => 3.0 * row + sep + row / 2.0,
-        6.0 => 4.0 * row + 2.0 * sep + row / 2.0,
+        5.0 => 4.0 * row + sep + row / 2.0,
+        7.0 => 5.0 * row + 2.0 * sep + row / 2.0,
+        8.0 => 6.0 * row + 2.0 * sep + row / 2.0,
         _ => panic!("нет пункта с номером {offset}"),
     }
 }
@@ -142,7 +147,7 @@ fn the_card_is_two_hundred_wide_and_clamped_to_the_window() {
     assert_eq!(rect.width(), 200.0);
     assert_eq!(
         rect.height(),
-        5.0 * playlist::CONTEXT_MENU_ITEM_H + 2.0 * playlist::CONTEXT_MENU_SEPARATOR_H
+        7.0 * playlist::CONTEXT_MENU_ITEM_H + 2.0 * playlist::CONTEXT_MENU_SEPARATOR_H
     );
 
     let near_bottom_right = playlist::context_menu_rect(window, egui::pos2(410.0, 290.0));
@@ -162,8 +167,10 @@ fn clicking_each_item_reports_its_action() {
         (0.0, ContextAction::Play),
         (1.0, ContextAction::PlayNext),
         (3.0, ContextAction::Reveal),
-        (4.0, ContextAction::CopyPath),
-        (6.0, ContextAction::Remove),
+        (4.0, ContextAction::Properties),
+        (5.0, ContextAction::CopyPath),
+        (7.0, ContextAction::Remove),
+        (8.0, ContextAction::ClearList),
     ] {
         let pos = egui::pos2(10.0, 10.0);
         let (mut harness, action) = context_harness(enabled_menu(pos));
@@ -191,10 +198,11 @@ fn disabled_items_do_not_report_actions() {
         can_play: false,
         can_play_next: false,
         can_remove: false,
+        can_clear: false,
     });
     let (mut harness, action) = context_harness(menu);
     let card = playlist::context_menu_rect(window_rect(), pos);
-    for index in [0.0, 1.0, 6.0] {
+    for index in [0.0, 1.0, 7.0, 8.0] {
         click(
             &mut harness,
             egui::pos2(
