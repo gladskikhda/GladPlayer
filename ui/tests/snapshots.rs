@@ -184,6 +184,7 @@ fn playlist_view(empty: bool) -> PlaylistView<'static> {
         scanning: false,
         // Меню импорта закрыто: карточка в снимке не нужна.
         import_menu: false,
+        context_menu: None,
     }
 }
 

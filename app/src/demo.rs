@@ -83,6 +83,7 @@ pub fn playlist(counter: &str) -> PlaylistView<'_> {
         scanning: false,
         // Демо-меню не открыто: карточка импорта в снимке не нужна.
         import_menu: false,
+        context_menu: None,
     }
 }
 

@@ -5,7 +5,7 @@
 //! Три окна делят одно состояние, поэтому оно лежит за `Arc<Mutex<…>>`:
 //! колбэки вьюпортов egui требуют `Send + Sync`.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -114,6 +114,17 @@ pub struct EqPresetDialog {
     pub name: String,
     /// Ошибка валидации имени: `None` — имя можно сохранить.
     pub error: Option<PresetNameError>,
+}
+
+/// Контекстное меню строки плейлиста (D2).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextMenu {
+    /// Трек, на строке которого открыто меню.
+    pub track: TrackId,
+    /// Индекс строки в видимом списке.
+    pub index: u32,
+    /// Точка курсора в координатах окна.
+    pub pos: Pos2,
 }
 
 /// Состояние приложения.
@@ -246,6 +257,11 @@ pub struct AppState {
     pub pending_load_position: Option<Duration>,
     /// Состояние обхода каталога: идёт, отменён или не начат.
     pub scan: ScanState,
+    /// Открытое контекстное меню строки плейлиста (D2, INV-5).
+    pub context_menu: Option<ContextMenu>,
+    /// Очередь «играть следующим»: треки, которые играют раньше порядка
+    /// списка (D2). Расходуется при переходе к следующему треку.
+    pub play_next: VecDeque<TrackId>,
     /// Открыто ли меню импорта в окне плейлиста.
     ///
     /// Меню открывает кнопка «+ ФАЙЛ/ПАПКА» (`docs/02-ui-spec.md`, §7).
@@ -308,6 +324,8 @@ impl Default for AppState {
             dialog: NativeDialog::new(),
             scan: ScanState::Idle,
             import_menu: false,
+            context_menu: None,
+            play_next: VecDeque::new(),
         }
     }
 }
@@ -649,6 +667,7 @@ impl AppState {
         };
         if startup.replace {
             self.playlist.clear();
+            self.prune_play_next();
         }
         let ids = self.playlist.extend(&startup.files);
         if self.playlist.current().is_none() {
@@ -925,6 +944,57 @@ impl AppState {
         self.playlist.select_all();
     }
 
+    /// Открыть контекстное меню строки: ПКМ сначала выделяет строку (D2).
+    ///
+    /// Если строка уже в выделении, выделение сохраняется — так работают
+    /// групповые операции.
+    pub fn open_context_menu(&mut self, id: TrackId, index: u32, pos: Pos2) {
+        if !self.playlist.is_selected(id) {
+            self.playlist.select(id);
+            self.selection_anchor = Some(id);
+        }
+        self.import_menu = false;
+        self.context_menu = Some(ContextMenu {
+            track: id,
+            index,
+            pos,
+        });
+    }
+
+    /// Закрыть контекстное меню строки.
+    pub fn close_context_menu(&mut self) {
+        self.context_menu = None;
+    }
+
+    /// Поставить трек следующим в очередь (D2).
+    ///
+    /// Текущий и отсутствующий трек не добавляются; повторное добавление
+    /// не дублирует.
+    pub fn enqueue_play_next(&mut self, id: TrackId) {
+        if Some(id) == self.playlist.current().map(|track| track.id) {
+            return;
+        }
+        if self.playlist.track(id).is_none() {
+            return;
+        }
+        if self.play_next.contains(&id) {
+            return;
+        }
+        self.play_next.push_back(id);
+    }
+
+    /// Убрать из очереди треки, которых нет в списке, и текущий трек.
+    pub fn prune_play_next(&mut self) {
+        let current = self.playlist.current().map(|track| track.id);
+        let mut kept = VecDeque::with_capacity(self.play_next.len());
+        while let Some(id) = self.play_next.pop_front() {
+            if Some(id) != current && self.playlist.track(id).is_some() && !kept.contains(&id) {
+                kept.push_back(id);
+            }
+        }
+        self.play_next = kept;
+    }
+
     /// Убрать выделенное из списка: файлы на диске не трогаются, отмена —
     /// `Ctrl+Z` (`docs/05-playlist.md`, §8).
     pub fn remove_selected(&mut self) {
@@ -934,6 +1004,7 @@ impl AppState {
         }
         self.undo.remove_tracks(&mut self.playlist, &ids);
         self.drop_lost_anchor();
+        self.prune_play_next();
     }
 
     /// Добавить файлы в плейлист: в конец или на позицию строки видимого списка.
@@ -988,6 +1059,7 @@ impl AppState {
         let undone = self.undo.undo(&mut self.playlist);
         if undone {
             self.drop_lost_anchor();
+            self.prune_play_next();
         }
         undone
     }

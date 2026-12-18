@@ -163,6 +163,7 @@ fn view() -> PlaylistView<'static> {
         nav: PlaylistNav::default(),
         scanning: false,
         import_menu: false,
+        context_menu: None,
     }
 }
 

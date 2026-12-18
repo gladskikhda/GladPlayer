@@ -82,6 +82,11 @@ window.playlist.no_results = "Ничего не найдено"
 # Во время сканирования на месте кнопки «ВСЕ» стоит «Отмена»
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Отмена"
+window.playlist.context.play = "Играть"
+window.playlist.context.play_next = "Играть следующим"
+window.playlist.context.reveal = "Показать в папке"
+window.playlist.context.copy_path = "Копировать путь"
+window.playlist.context.remove = "Убрать"
 window.playlist.play = "Играть"
 
 # Нативное окно ОС: заголовки и фильтр по расширениям (ADR-0021).
