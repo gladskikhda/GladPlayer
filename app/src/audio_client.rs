@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use crate::state::{AppError, AppState};
 use gladplayer_audio::engine::Engine;
 use gladplayer_audio::event::{AudioError, EndReason, Event, Transport};
-use gladplayer_audio::{Command, TrackSource};
+use gladplayer_audio::{Command, SPECTRUM_BINS, TrackSource};
 use gladplayer_library::TrackId;
 
 /// Допуск отчёта о позиции после перемотки.
@@ -405,6 +405,27 @@ pub fn apply_eq(client: &mut AudioClient, state: &AppState) {
     }
 }
 
+/// Синхронизировать включение анализатора спектра с состоянием (D8).
+///
+/// Желаемое включение — `!energy_saving && Playing && player_visible`.
+/// Команда уходит только при изменении желаемого; при выключении значения
+/// спектра сразу гасятся, чтобы полоса не застыла.
+pub fn sync_spectrum(client: &mut AudioClient, state: &mut AppState, player_visible: bool) {
+    let desired = !state.energy_saving && state.transport == Transport::Playing && player_visible;
+    if state.spectrum_enabled == desired {
+        return;
+    }
+    if let Err(error) = client.send(Command::SetSpectrum { enabled: desired }) {
+        tracing::warn!("команда спектра не доставлена: {error}");
+        return;
+    }
+    state.spectrum_enabled = desired;
+    if !desired {
+        state.spectrum = [0.0; SPECTRUM_BINS];
+        state.spectrum_updated = Instant::now();
+    }
+}
+
 /// Отправить `Prefetch` для следующего трека: он ляжет в pre-roll-кольцо и
 /// даст переход без паузы.
 pub(crate) fn prefetch_next(client: &mut AudioClient, state: &mut AppState) {
@@ -493,6 +514,18 @@ mod tests {
             .collect()
     }
 
+    /// Отправленные команды `SetSpectrum` с их признаком включения.
+    fn sent_spectrum(client: &AudioClient) -> Vec<bool> {
+        client
+            .sent_commands()
+            .iter()
+            .filter_map(|command| match command {
+                Command::SetSpectrum { enabled } => Some(*enabled),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Отправленные команды `SetEq` с их полосами.
     fn sent_eq(client: &AudioClient) -> Vec<EqBands> {
         client
@@ -517,6 +550,50 @@ mod tests {
         apply_eq(&mut client, &state);
 
         assert_eq!(sent_eq(&client), vec![state.eq]);
+    }
+
+    /// Желаемое включение спектра: игра + видимое окно + без энергосбережения (D8).
+    #[test]
+    fn sync_spectrum_follows_play_visibility_and_energy_saving() {
+        let mut state = AppState {
+            transport: Transport::Playing,
+            ..AppState::default()
+        };
+        let mut client = AudioClient::new_null();
+
+        sync_spectrum(&mut client, &mut state, true);
+        assert_eq!(sent_spectrum(&client), vec![true]);
+        assert!(state.spectrum_enabled);
+
+        // Желаемое не менялось — повторно команда не уходит.
+        sync_spectrum(&mut client, &mut state, true);
+        assert_eq!(sent_spectrum(&client), vec![true]);
+
+        // Энергосбережение: выключаем и гасим значения сразу.
+        state.spectrum = [0.5; SPECTRUM_BINS];
+        state.energy_saving = true;
+        sync_spectrum(&mut client, &mut state, true);
+        assert_eq!(sent_spectrum(&client), vec![true, false]);
+        assert!(!state.spectrum_enabled);
+        assert_eq!(state.spectrum, [0.0; SPECTRUM_BINS]);
+
+        sync_spectrum(&mut client, &mut state, true);
+        assert_eq!(sent_spectrum(&client), vec![true, false]);
+
+        // Пауза и свёрнутое окно не включают анализатор.
+        state.energy_saving = false;
+        state.transport = Transport::Paused;
+        sync_spectrum(&mut client, &mut state, true);
+        assert_eq!(sent_spectrum(&client), vec![true, false]);
+
+        state.transport = Transport::Playing;
+        sync_spectrum(&mut client, &mut state, false);
+        assert_eq!(sent_spectrum(&client), vec![true, false]);
+
+        // Вернулись к игре в видимом окне — включаем.
+        sync_spectrum(&mut client, &mut state, true);
+        assert_eq!(sent_spectrum(&client), vec![true, false, true]);
+        assert!(state.spectrum_enabled);
     }
 
     /// Позиция не откатывается назад без причины.

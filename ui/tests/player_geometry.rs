@@ -123,6 +123,7 @@ fn view() -> player::PlayerView<'static> {
         volume: 0.5,
         muted: false,
         spectrum: [0.5; player::SPECTRUM_BARS],
+        energy_saving: false,
     }
 }
 
@@ -132,7 +133,11 @@ fn view() -> player::PlayerView<'static> {
 /// `ui.max_rect()` — это и есть окно, а координаты фигур считаются от его
 /// верхнего левого угла.
 fn draw_player() -> (egui::Rect, Vec<egui::Shape>) {
-    let view = view();
+    draw_player_with(view())
+}
+
+/// Отрисовать проигрыватель с переданными данными.
+fn draw_player_with(view: player::PlayerView<'static>) -> (egui::Rect, Vec<egui::Shape>) {
     let window: Arc<Mutex<Option<egui::Rect>>> = Arc::new(Mutex::new(None));
     let sink = Arc::clone(&window);
     let mut frame = 0_u32;
@@ -292,4 +297,33 @@ fn volume_track_is_at_spec_position() {
         "правая граница дорожки громкости: ожидалось {}, получено {right}",
         player::VOLUME_TRACK_RIGHT
     );
+}
+
+/// P-4/D8: при энергосбережении столбики статичны — высота 3 и цвет
+/// `text_muted`, значения спектра не используются.
+#[test]
+fn energy_saving_draws_static_muted_bars() {
+    let mut view = view();
+    view.energy_saving = true;
+    view.spectrum = [1.0; player::SPECTRUM_BARS];
+    let (window, shapes) = draw_player_with(view);
+    let muted = theme::to_color32(theme::DARK.text_muted);
+    let bars: Vec<_> = rects_filled(&shapes, muted)
+        .into_iter()
+        .filter(|rect| (rect.width() - player::SPECTRUM_BAR_W).abs() < 0.01)
+        .collect();
+    assert_eq!(bars.len(), player::SPECTRUM_BARS, "по столбику на бин");
+    let top = window.min.y + player::SPECTRUM_TOP;
+    let bottom = window.min.y + player::SPECTRUM_BOTTOM;
+    for bar in bars {
+        assert!(
+            (bar.height() - player::SPECTRUM_BASELINE).abs() < 0.01,
+            "высота столбика {}",
+            bar.height()
+        );
+        assert!(
+            bar.top() >= top && bar.bottom() <= bottom,
+            "столбик вне полосы спектра"
+        );
+    }
 }

@@ -21,7 +21,7 @@ use gladplayer_ui::i18n;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::about;
 
-use crate::audio_client::AudioClient;
+use crate::audio_client::{self, AudioClient};
 use crate::brand;
 use crate::draw::{self, draw_window};
 use crate::eq_presets::{self, PresetWriter};
@@ -30,7 +30,7 @@ use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog;
 use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
-use crate::state::{AppError, AppState, SharedState, lock};
+use crate::state::{AppError, AppState, SharedState, decay_spectrum, lock};
 use crate::windows;
 
 /// Как часто сохраняется геометрия.
@@ -41,6 +41,9 @@ const SAVE_INTERVAL: Duration = Duration::from_millis(500);
 /// Ответ приходит из отдельного потока, а egui кадры сам не рисует: пока окно
 /// открыто, приложение просыпается не чаще этого интервала.
 const DIALOG_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Интервал обновления спектра и таймкода (≈ 30 Гц, D8).
+const SPECTRUM_FRAME_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Как часто приложение просыпается, пока io-пул занят.
 ///
@@ -112,6 +115,8 @@ pub struct PlayerApp {
     config_path: Option<PathBuf>,
     /// Момент последней записи конфигурации.
     last_save: Instant,
+    /// Момент прошлого кадра: по нему считается `dt` затухания спектра.
+    last_update: Instant,
     /// Позиция проигрывателя уже проверена на экране.
     position_checked: bool,
     /// Поток записи состояния сессии: диск не трогают в UI-потоке (INV-4).
@@ -175,6 +180,7 @@ impl PlayerApp {
             config,
             config_path,
             last_save: Instant::now(),
+            last_update: Instant::now(),
             position_checked: false,
             session: SessionWriter::new(gladplayer_store::paths::session_file()),
             preset_writer: PresetWriter::new(gladplayer_store::paths::presets_file()),
@@ -412,7 +418,11 @@ impl PlayerApp {
 
 impl App for PlayerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last_update);
+        self.last_update = now;
         self.declare_children(ctx);
+        let player_visible = ctx.input(|input| !input.viewport().minimized.unwrap_or(false));
         // События движка — в состояние: состояние остаётся единственным
         // источником истины для интерфейса (INV-5). Насос без блокировки:
         // `try_recv` (INV-4).
@@ -423,6 +433,23 @@ impl App for PlayerApp {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             client.pump(&mut state);
+            // Анализатор спектра включён, только пока трек играет, окно
+            // проигрывателя видимо и энергосбережение выключено (D8).
+            audio_client::sync_spectrum(&mut client, &mut state, player_visible);
+        }
+        // Пауза/остановка: спектр медленно гаснет (P-4, D8).
+        let (playing, decaying) = {
+            let mut state = lock(&self.state);
+            if state.transport != Transport::Playing {
+                decay_spectrum(&mut state.spectrum, dt);
+            }
+            let decaying = state.spectrum.iter().any(|&value| value > 0.0);
+            (state.transport == Transport::Playing, decaying)
+        };
+        if (playing && player_visible) || decaying {
+            // Таймкод и спектр обновляются независимо от ввода
+            // (`docs/02-ui-spec.md`, §9).
+            ctx.request_repaint_after(SPECTRUM_FRAME_INTERVAL);
         }
         // События библиотеки — тоже в состояние: теги и результаты обхода
         // приходят из io-пула, разбор без блокировки (INV-4, INV-5). Пока в

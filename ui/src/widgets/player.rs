@@ -126,6 +126,8 @@ pub struct PlayerView<'a> {
     pub muted: bool,
     /// Спектр: `SPECTRUM_BARS` значений, 0.0..=1.0.
     pub spectrum: [f32; SPECTRUM_BARS],
+    /// Режим энергосбережения: полоса рисует статичные столбики (P-4, D8).
+    pub energy_saving: bool,
 }
 
 /// Нарисовать окно проигрывателя.
@@ -225,20 +227,26 @@ fn draw_spectrum(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Po
     let gap = (inner - SPECTRUM_BARS as f32 * SPECTRUM_BAR_W) / (SPECTRUM_BARS as f32 - 1.0);
     let baseline = rect.bottom() - SPECTRUM_BASELINE;
     for (index, value) in view.spectrum.iter().enumerate() {
-        let value = value.clamp(0.0, 1.0);
-        let height = SPECTRUM_BASELINE + value * SPECTRUM_MAX_H;
+        let (height, color) = if view.energy_saving {
+            // Энергосбережение (P-4, D8): статичные столбики базовой высоты
+            // цветом `text_muted`; значения спектра из движка не используются.
+            (SPECTRUM_BASELINE, theme::to_color32(palette.text_muted))
+        } else {
+            let value = value.clamp(0.0, 1.0);
+            let color = if value > 0.62 {
+                theme::to_color32(palette.accent)
+            } else {
+                // Низкие столбики — 55 % `accent` на фоне (спецификация P-4);
+                // `to_color32_alpha` трактует долю как долю самого цвета.
+                theme::to_color32_alpha(palette.accent, 0.55)
+            };
+            (SPECTRUM_BASELINE + value * SPECTRUM_MAX_H, color)
+        };
         let x = rect.left() + SPECTRUM_PAD + index as f32 * (SPECTRUM_BAR_W + gap);
         let bar = Rect::from_min_max(
             Pos2::new(x, baseline - height),
             Pos2::new(x + SPECTRUM_BAR_W, baseline),
         );
-        let color = if value > 0.62 {
-            theme::to_color32(palette.accent)
-        } else {
-            // Низкие столбики — 55 % `accent` на фоне (спецификация P-4);
-            // `to_color32_alpha` трактует долю как долю самого цвета.
-            theme::to_color32_alpha(palette.accent, 0.55)
-        };
         painter.rect_filled(bar, CornerRadius::same(SPECTRUM_BAR_RADIUS), color);
     }
 }
