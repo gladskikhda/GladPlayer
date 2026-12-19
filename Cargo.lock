@@ -1578,6 +1578,7 @@ dependencies = [
  "tracing-subscriber",
  "wgpu",
  "winit",
+ "zbus",
 ]
 
 [[package]]

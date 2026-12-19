@@ -13,6 +13,9 @@ use gladplayer_audio::Transport;
 use crate::audio_client::{self, AudioClient};
 use crate::state::AppState;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 /// Действие системного медиа-виджета.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaAction {
@@ -189,6 +192,7 @@ pub fn apply_action(client: &mut AudioClient, state: &mut AppState, action: Medi
 ///
 /// В задаче 4 здесь заглушка; реальные бэкенды MPRIS/SMTC/
 /// MPRemoteCommandCenter подключаются в задачах 5–7.
+#[cfg(not(target_os = "linux"))]
 mod platform {
     use eframe::CreationContext;
 
@@ -211,7 +215,21 @@ mod platform {
     }
 }
 
-#[cfg(test)]
+/// Платформенный слой Linux: MPRIS (ADR-0027).
+#[cfg(target_os = "linux")]
+mod platform {
+    use eframe::CreationContext;
+
+    use super::MediaBackend;
+    use super::linux;
+
+    /// Запустить MPRIS-бэкенд.
+    pub(super) fn start(cc: &CreationContext<'_>) -> Result<Box<dyn MediaBackend>, String> {
+        linux::start(&cc.egui_ctx)
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use super::*;
 
