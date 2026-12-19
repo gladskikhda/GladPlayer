@@ -149,7 +149,7 @@ pub fn render_markdown(measurements: &[Measurement]) -> String {
     out.push_str("|---|---:|---:|---|\n");
     for measurement in measurements {
         let measured = match measurement.measured_ms {
-            Some(value) => format!("{value:.2}"),
+            Some(value) => format_measured(value),
             None => "—".to_owned(),
         };
         let verdict = match (measurement.measured_ms, measurement.passed) {
@@ -163,6 +163,15 @@ pub fn render_markdown(measurements: &[Measurement]) -> String {
         ));
     }
     out
+}
+
+/// Формат измеренного значения: у микросекундных метрик два знака дают ноль.
+fn format_measured(value: f64) -> String {
+    if value.abs() < 0.01 {
+        format!("{value:.4}")
+    } else {
+        format!("{value:.2}")
+    }
 }
 
 /// Собрать отчёт и, если задан `out`, записать его в файл.
@@ -282,5 +291,19 @@ mod tests {
             passed: true,
         };
         assert!(render_markdown(&[ok]).contains("в пределах"));
+    }
+
+    /// Малые значения не округляются до нуля в таблице.
+    #[test]
+    fn render_keeps_small_values_visible() {
+        let small = Measurement {
+            name: "audio_callback".to_owned(),
+            measured_ms: Some(0.0025),
+            budget_ms: 5.6,
+            passed: true,
+        };
+        let table = render_markdown(&[small]);
+        assert!(table.contains("0.0025"), "таблица: {table}");
+        assert!(!table.contains("| 0.00 |"), "таблица: {table}");
     }
 }
