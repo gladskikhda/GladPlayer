@@ -272,6 +272,127 @@ fn remove_deletes_the_selection_and_ctrl_z_restores_it() {
 }
 
 #[test]
+fn removing_the_playing_track_stops_playback() {
+    let ctx = context();
+    let (state, ids) = state_with_tracks();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.playlist.set_current(ids[1]);
+        guard.playlist.select(ids[1]);
+        guard.transport = gladplayer_audio::Transport::Playing;
+        guard.position = std::time::Duration::from_secs(10);
+        guard.duration = Some(std::time::Duration::from_secs(60));
+    }
+    let menu_pos = row_point(1);
+    let remove_point = menu_item_point(
+        menu_pos,
+        5.0 * playlist::CONTEXT_MENU_ITEM_H
+            + 2.0 * playlist::CONTEXT_MENU_SEPARATOR_H
+            + playlist::CONTEXT_MENU_ITEM_H / 2.0,
+    );
+
+    frame(&ctx, &state, &client, vec![]);
+    click_button(
+        &ctx,
+        &state,
+        &client,
+        menu_pos,
+        egui::PointerButton::Secondary,
+    );
+    frame(&ctx, &state, &client, vec![]);
+    click_button(
+        &ctx,
+        &state,
+        &client,
+        remove_point,
+        egui::PointerButton::Primary,
+    );
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(guard.playlist.current().is_none(), "играющий трек убран");
+    assert_eq!(guard.transport, gladplayer_audio::Transport::Stopped);
+    assert_eq!(guard.position, std::time::Duration::ZERO);
+    assert!(!guard.ended);
+}
+
+#[test]
+fn removing_a_playing_track_from_a_group_stops_playback() {
+    let ctx = context();
+    let (state, ids) = state_with_tracks();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.playlist.set_current(ids[0]);
+        guard.playlist.select(ids[0]);
+        guard.playlist.toggle(ids[1]);
+        guard.transport = gladplayer_audio::Transport::Paused;
+        guard.position = std::time::Duration::from_secs(5);
+    }
+
+    frame(&ctx, &state, &client, vec![]);
+    frame(
+        &ctx,
+        &state,
+        &client,
+        vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert!(guard.playlist.current().is_none());
+    assert_eq!(guard.transport, gladplayer_audio::Transport::Stopped);
+    assert_eq!(guard.position, std::time::Duration::ZERO);
+}
+
+#[test]
+fn removing_another_track_keeps_playback_running() {
+    let ctx = context();
+    let (state, ids) = state_with_tracks();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        guard.playlist.set_current(ids[0]);
+        guard.playlist.select(ids[1]);
+        guard.transport = gladplayer_audio::Transport::Playing;
+        guard.position = std::time::Duration::from_secs(10);
+    }
+
+    frame(&ctx, &state, &client, vec![]);
+    click_button(
+        &ctx,
+        &state,
+        &client,
+        row_point(1),
+        egui::PointerButton::Secondary,
+    );
+    frame(&ctx, &state, &client, vec![]);
+    let remove_point = menu_item_point(
+        row_point(1),
+        5.0 * playlist::CONTEXT_MENU_ITEM_H
+            + 2.0 * playlist::CONTEXT_MENU_SEPARATOR_H
+            + playlist::CONTEXT_MENU_ITEM_H / 2.0,
+    );
+    click_button(
+        &ctx,
+        &state,
+        &client,
+        remove_point,
+        egui::PointerButton::Primary,
+    );
+
+    let guard = state.lock().expect("замок не отравлен");
+    assert_eq!(guard.playlist.current().map(|track| track.id), Some(ids[0]));
+    assert_eq!(guard.transport, gladplayer_audio::Transport::Playing);
+    assert_eq!(guard.position, std::time::Duration::from_secs(10));
+}
+
+#[test]
 fn an_open_menu_blocks_clicks_on_the_list() {
     let ctx = context();
     let (state, ids) = state_with_tracks();
