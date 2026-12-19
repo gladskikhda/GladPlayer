@@ -88,9 +88,14 @@ fn sync_spectrum_tracks_desired_state() {
     assert_eq!(state.spectrum, [0.0; SPECTRUM_BINS]);
 
     state.energy_saving = false;
+    state.spectrum = [0.4; SPECTRUM_BINS];
     state.transport = Transport::Paused;
     sync_spectrum(&mut client, &mut state, true);
     assert!(!state.spectrum_enabled);
+    assert_eq!(
+        state.spectrum, [0.4; SPECTRUM_BINS],
+        "пауза не обнуляет значения — их гасит decay_spectrum"
+    );
 
     state.transport = Transport::Playing;
     sync_spectrum(&mut client, &mut state, false);

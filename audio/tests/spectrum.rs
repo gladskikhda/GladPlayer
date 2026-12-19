@@ -129,6 +129,60 @@ fn the_log_scale_covers_40hz_to_16khz() {
 }
 
 #[test]
+fn narrow_low_groups_are_filled_by_interpolation() {
+    // 60 Гц при 44.1 кГц попадает в группу без FFT-бина: бин 1 — 43.1 Гц,
+    // бин 2 — 86.1 Гц. Столбик не должен оставаться пустым.
+    let rate = 44_100;
+    let mut analyzer = SpectrumAnalyzer::new(rate);
+    let bins = run_tone(&mut analyzer, rate, 60.0, 0.5, 0.5);
+    let group = group_of(60.0);
+    assert!(
+        bins[group] > 0.3,
+        "группа {group} с 60 Гц пуста: {}",
+        bins[group]
+    );
+}
+
+#[test]
+fn every_group_reacts_to_a_broadband_signal() {
+    for rate in [44_100, 48_000] {
+        let mut analyzer = SpectrumAnalyzer::new(rate);
+        // 48 тонов по геометрическим центрам групп: все столбики получают энергию.
+        let centers: Vec<f32> = (0..SPECTRUM_BINS)
+            .map(|index| F_MIN * (F_MAX / F_MIN).powf((index as f32 + 0.5) / SPECTRUM_BINS as f32))
+            .collect();
+        let total = rate as usize / 4;
+        let chunk = 1024;
+        let mut last = [0.0_f32; SPECTRUM_BINS];
+        let mut start = 0;
+        while start < total {
+            let end = (start + chunk).min(total);
+            let mut frames = Vec::with_capacity((end - start) * CHANNELS);
+            for index in start..end {
+                let t = index as f32 / rate as f32;
+                let mut sample = 0.0_f32;
+                for &frequency in &centers {
+                    sample += 0.15 * (2.0 * std::f32::consts::PI * frequency * t).sin();
+                }
+                for _ in 0..CHANNELS {
+                    frames.push(sample);
+                }
+            }
+            if let Some(bins) = analyzer.push(&frames, CHANNELS) {
+                last = bins;
+            }
+            start = end;
+        }
+        for (group, value) in last.iter().enumerate() {
+            assert!(
+                *value > 0.2,
+                "частота {rate}: группа {group} не отреагировала: {value}"
+            );
+        }
+    }
+}
+
+#[test]
 fn smoothing_decays_by_0_85() {
     let mut analyzer = SpectrumAnalyzer::new(RATE);
     let tone = run_tone(&mut analyzer, RATE, 1000.0, 0.5, 0.2);
