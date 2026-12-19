@@ -28,6 +28,7 @@ use crate::eq_presets::{self, PresetWriter};
 use crate::fonts;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
+use crate::media::{self, MediaService};
 use crate::native_dialog;
 use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
 use crate::startup::StartupProbe;
@@ -130,6 +131,8 @@ pub struct PlayerApp {
     about_created: bool,
     /// Проба холодного старта: пишет отчёт и закрывает окно, если задан флаг.
     startup: StartupProbe,
+    /// Системное медиауправление: MPRIS/SMTC/MPRemoteCommandCenter (M5-2).
+    media: MediaService,
 }
 
 impl PlayerApp {
@@ -195,6 +198,7 @@ impl PlayerApp {
             schedule: SaveSchedule::new(Instant::now()),
             about_created: false,
             startup: StartupProbe::from_env(started_at),
+            media: MediaService::new(cc),
         }
     }
 
@@ -436,17 +440,23 @@ impl App for PlayerApp {
         // События движка — в состояние: состояние остаётся единственным
         // источником истины для интерфейса (INV-5). Насос без блокировки:
         // `try_recv` (INV-4).
-        {
+        let media_actions = self.media.poll();
+        let media_snapshot = {
             let mut state = lock(&self.state);
             let mut client = self
                 .client
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             client.pump(&mut state);
+            for action in media_actions {
+                media::apply_action(&mut client, &mut state, action);
+            }
             // Анализатор спектра включён, только пока трек играет, окно
             // проигрывателя видимо и энергосбережение выключено (D8).
             audio_client::sync_spectrum(&mut client, &mut state, player_visible);
-        }
+            media::snapshot(&state)
+        };
+        self.media.publish_if_changed(media_snapshot);
         // Пауза/остановка: спектр медленно гаснет (P-4, D8).
         let (playing, decaying) = {
             let mut state = lock(&self.state);

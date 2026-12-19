@@ -1100,7 +1100,7 @@ fn remove_selected_tracks(state: &mut AppState, client: &Arc<Mutex<AudioClient>>
     state.remove_selected();
     if removes_current {
         let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
-        stop_playback(state, &mut client);
+        audio_client::stop_playback(&mut client, state);
     }
 }
 
@@ -1306,7 +1306,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         .interact(play, ui.id().with("player.play"), egui::Sense::click())
         .clicked()
     {
-        toggle_play(state, client);
+        audio_client::toggle_play(client, state);
     }
 
     // Кнопка stop: квадрат со стороной иконки транспорта.
@@ -1318,7 +1318,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         .interact(stop, ui.id().with("player.stop"), egui::Sense::click())
         .clicked()
     {
-        stop_playback(state, client);
+        audio_client::stop_playback(client, state);
     }
 
     // Иконка громкости (P-15): клик — включить или выключить звук.
@@ -1394,32 +1394,6 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
             audio_client::set_volume(client, state, delta);
         }
     }
-}
-
-/// Кнопка play/pause: начать, возобновить или остановить воспроизведение.
-fn toggle_play(state: &mut AppState, client: &mut AudioClient) {
-    match state.transport {
-        Transport::Playing => {
-            let _ = client.send(Command::Pause);
-        }
-        Transport::Paused => {
-            let _ = client.send(Command::Play);
-        }
-        _ => {
-            // Трек не загружен: `Load` запускает его с начала.
-            audio_client::load_current(client, state);
-        }
-    }
-}
-
-/// Кнопка stop: остановить воспроизведение и вернуть позицию в ноль.
-fn stop_playback(state: &mut AppState, client: &mut AudioClient) {
-    let _ = client.send(Command::Stop);
-    state.transport = Transport::Stopped;
-    state.position = Duration::ZERO;
-    state.seek_target = None;
-    state.track_switched = false;
-    state.ended = false;
 }
 
 /// Начало координат содержимого окна проигрывателя.

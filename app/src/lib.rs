@@ -13,6 +13,7 @@ pub mod eq_presets;
 pub mod fonts;
 pub mod layout;
 pub mod library_client;
+pub mod media;
 pub mod native_dialog;
 pub mod reveal;
 pub mod session;
