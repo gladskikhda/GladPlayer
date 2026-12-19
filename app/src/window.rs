@@ -30,6 +30,7 @@ use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog;
 use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
+use crate::startup::StartupProbe;
 use crate::state::{AppError, AppState, SharedState, decay_spectrum, lock};
 use crate::windows;
 
@@ -127,11 +128,18 @@ pub struct PlayerApp {
     schedule: SaveSchedule,
     /// Окно «О программе» уже поставлено по центру проигрывателя.
     about_created: bool,
+    /// Проба холодного старта: пишет отчёт и закрывает окно, если задан флаг.
+    startup: StartupProbe,
 }
 
 impl PlayerApp {
     /// Создаёт приложение из конфигурации.
-    pub fn new(cc: &CreationContext<'_>, config: Config, config_path: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &CreationContext<'_>,
+        config: Config,
+        config_path: Option<PathBuf>,
+        started_at: Instant,
+    ) -> Self {
         // Сессия: плейлист и позиция переживают перезапуск
         // (docs/06-persistence.md, §4). Битый файл — не повод не запускаться.
         let saved = session::load();
@@ -186,6 +194,7 @@ impl PlayerApp {
             preset_writer: PresetWriter::new(gladplayer_store::paths::presets_file()),
             schedule: SaveSchedule::new(Instant::now()),
             about_created: false,
+            startup: StartupProbe::from_env(started_at),
         }
     }
 
@@ -418,6 +427,7 @@ impl PlayerApp {
 
 impl App for PlayerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.startup.poll(ctx);
         let now = Instant::now();
         let dt = now.saturating_duration_since(self.last_update);
         self.last_update = now;
