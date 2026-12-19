@@ -370,7 +370,11 @@ pub fn draw_rows(
                     modifiers,
                 });
             }
-            if response.double_clicked() {
+            // egui считает клик тройным, если перед двойным кликом был ещё
+            // один быстрый клик (в том числе по другой строке), и тогда
+            // `double_clicked()` ложно, а `triple_clicked()` истинно — трек
+            // всё равно должен играть.
+            if response.double_clicked() || response.triple_clicked() {
                 interaction.activated = Some(row.id);
             }
             if response.secondary_clicked() {

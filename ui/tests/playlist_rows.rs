@@ -621,6 +621,78 @@ fn a_double_click_reports_the_track() {
     );
 }
 
+/// Двойной клик сразу после одиночного: egui считает последний клик тройным,
+/// но трек всё равно должен играть.
+#[test]
+fn a_double_click_after_a_single_click_activates_the_track() {
+    let (_, ids) = rows_with_ids(5);
+    let rows = rows(5);
+    let reported = Rc::new(RefCell::new(RowsInteraction::default()));
+    let sink = Rc::clone(&reported);
+    let mut frame = 0_u32;
+    let mut harness = Harness::builder()
+        .with_size(WINDOW.size())
+        .build(move |ctx| {
+            frame += 1;
+            if frame == 1 {
+                let mut definitions = egui::FontDefinitions::default();
+                let bold = egui::FontFamily::Name(theme::BOLD_FAMILY.into());
+                definitions
+                    .families
+                    .insert(bold, vec!["Ubuntu-Light".to_owned()]);
+                ctx.set_fonts(definitions);
+                return;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let window = ui.max_rect();
+                    let result = playlist_rows::draw_rows(
+                        ui,
+                        &theme::DARK,
+                        &rows,
+                        EmptyState::None,
+                        DENSITY,
+                        egui::Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H),
+                        window.width(),
+                        window.height(),
+                        scroll(0.0, 5, 0),
+                    );
+                    if !is_empty(&result) {
+                        *sink.borrow_mut() = result;
+                    }
+                });
+        });
+    harness.run();
+
+    let pos = egui::Pos2::new(100.0, 100.0);
+    // Одиночный клик в 0.0, затем двойной в 0.35 и 0.50: последний клик
+    // egui считает тройным (прошло меньше 0.6 с с первого клика).
+    for time in [0.0_f64, 0.35, 0.5] {
+        harness.input_mut().time = Some(time);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            });
+        }
+        *reported.borrow_mut() = RowsInteraction::default();
+        harness.step();
+    }
+
+    assert_eq!(
+        reported.borrow().activated,
+        Some(ids[0]),
+        "тройной клик после одиночного — тоже играть трек"
+    );
+}
+
 /// Строка с заданным состоянием файла (D7).
 fn row_with_state(state: gladplayer_library::TrackState, duration: Option<String>) -> PlaylistRow {
     let mut playlist = Playlist::new();
