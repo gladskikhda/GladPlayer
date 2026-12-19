@@ -17,14 +17,16 @@ pub struct RevealCommand {
 
 /// Команда показа файла в папке для текущей ОС (D2).
 ///
-/// Windows — `explorer /select,<путь>`, macOS — `open -R <путь>`,
-/// Linux — `xdg-open <каталог>`.
+/// Windows — `explorer /select, "<путь>"` (ключ и путь — отдельными
+/// аргументами: `/select,<путь>` одним аргументом при пробелах в пути
+/// `Command` заключает в кавычки целиком, и Explorer не видит ключ,
+/// открывая «Документы»), macOS — `open -R <путь>`, Linux — `xdg-open <каталог>`.
 pub fn command_for(path: &Path) -> RevealCommand {
     let path_text = path.display().to_string();
     match std::env::consts::OS {
         "windows" => RevealCommand {
             program: "explorer".to_owned(),
-            args: vec![format!("/select,{path_text}")],
+            args: vec!["/select,".to_owned(), path_text],
         },
         "macos" => RevealCommand {
             program: "open".to_owned(),
@@ -84,7 +86,7 @@ mod tests {
         let command = command_for(path);
         if cfg!(windows) {
             assert_eq!(command.program, "explorer");
-            assert_eq!(command.args, vec!["/select,/music/album/track.mp3"]);
+            assert_eq!(command.args, vec!["/select,", "/music/album/track.mp3"]);
         } else if cfg!(target_os = "macos") {
             assert_eq!(command.program, "open");
             assert_eq!(command.args, vec!["-R", "/music/album/track.mp3"]);
