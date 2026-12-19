@@ -229,12 +229,11 @@ mod platform {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "linux")))]
 mod tests {
     use super::*;
 
     /// Заглушка платформы не делает ничего: публикация и опрос безопасны.
-    #[cfg(not(target_os = "linux"))]
     #[test]
     fn null_backend_is_a_noop() {
         let mut backend = platform::NullBackend;
