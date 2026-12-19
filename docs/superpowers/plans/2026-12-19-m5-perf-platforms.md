@@ -27,7 +27,7 @@
 - Файлы репозитория в CRLF (в индексе LF): после `write_file`/`edit_file`/`cargo fmt` приводить изменённые `.rs`/`.md` к CRLF python-скриптом (`replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')`); `Cargo.lock` — LF.
 - Команды локально — `unsandboxed: true` с причиной; push — `GIT_TERMINAL_PROMPT=0 git push ...` с `timeout_ms`; PowerShell-скрипты `.superpowers` не запускать параллельно.
 - M5-3 ручная проверка Wayland/HiDPI и M5-4 чистая ВМ — на владельце/CI; в PR указывать, что проверено руками, а что — нет.
-- Открытые решения `docs/superpowers/specs/2026-12-19-m5-perf-platforms-design.md` §5 должны быть утверждены владельцем до задач 3, 5, 6, 7 и 10; при отказе от узкого `unsafe` (решение 2) задачи 6–7 меняются на безопасную обёртку без правки линта.
+- Открытые решения `docs/superpowers/specs/2026-12-19-m5-perf-platforms-design.md` §5 закрыты владельцем 19.12.2026: шесть ресурсных метрик считаются, RSS при превышении — ADR-0028; узкий `unsafe` в `app/src/media/{windows,macos}.rs` одобрен; медиа-виджет без seek/громкости; иконка — заглушка; подписей нет (условные шаги); Windows/Linux x86_64 + macOS universal; ручная проверка Wayland/HiDPI — на владельце.
 
 ## Review Focus
 
