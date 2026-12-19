@@ -9,6 +9,7 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use anyhow::Result;
 use tracing_subscriber::EnvFilter;
@@ -19,6 +20,10 @@ use gladplayer_app::window::{self, PlayerApp};
 use gladplayer_store::Config;
 
 fn main() -> Result<()> {
+    // Момент старта фиксируется первым действием: по нему `StartupProbe`
+    // считает время до первого кадра (M5-1, D1).
+    let started = Instant::now();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -44,7 +49,7 @@ fn main() -> Result<()> {
     eframe::run_native(
         brand::APP_NAME,
         window::native_options(config.windows.player),
-        Box::new(|cc| Ok(Box::new(PlayerApp::new(cc, config, config_path)))),
+        Box::new(|cc| Ok(Box::new(PlayerApp::new(cc, config, config_path, started)))),
     )
     .map_err(Into::into)
 }

@@ -16,6 +16,7 @@ pub mod library_client;
 pub mod native_dialog;
 pub mod reveal;
 pub mod session;
+pub mod startup;
 pub mod state;
 pub mod tooltip;
 pub mod window;

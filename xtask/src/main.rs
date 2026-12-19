@@ -8,9 +8,10 @@
 //! cargo run -p xtask -- fixtures
 //! ```
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use xtask::{fixtures, lint_i18n, lint_tokens, plan_check, workspace_root};
+use xtask::{bench_start, fixtures, lint_i18n, lint_tokens, plan_check, workspace_root};
 
 /// Команда `lint-tokens`: цвет вне `ui::theme` — нарушение INV-1.
 fn lint_tokens() -> ExitCode {
@@ -110,6 +111,69 @@ fn fixtures() -> ExitCode {
     }
 }
 
+/// Команда `bench-start`: медиана холодного старта против порога.
+fn run_bench_start(args: &[String]) -> ExitCode {
+    let mut explicit: Option<PathBuf> = None;
+    let mut runs: usize = 10;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--exe" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("bench-start: после --exe нужен путь к бинарнику");
+                    return ExitCode::from(2);
+                };
+                explicit = Some(PathBuf::from(value));
+                index += 1;
+            }
+            "--runs" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("bench-start: после --runs нужно число прогонов");
+                    return ExitCode::from(2);
+                };
+                match value.parse::<usize>() {
+                    Ok(parsed) if parsed > 0 => runs = parsed,
+                    _ => {
+                        eprintln!(
+                            "bench-start: --runs требует положительное число, получено: {value}"
+                        );
+                        return ExitCode::from(2);
+                    }
+                }
+                index += 1;
+            }
+            other => {
+                eprintln!("bench-start: неизвестный параметр: {other}");
+                return ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+
+    let root = workspace_root();
+    let exe = match bench_start::resolve_exe(&root, explicit.as_deref()) {
+        Ok(exe) => exe,
+        Err(error) => {
+            eprintln!("bench-start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match bench_start::run(&exe, runs) {
+        Ok(report) => {
+            println!("{}", bench_start::render_report(&report));
+            if report.median > bench_start::BUDGET_MS {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(error) => {
+            eprintln!("bench-start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn usage() {
     println!("Использование: cargo run -p xtask -- <команда>");
     println!();
@@ -118,6 +182,7 @@ fn usage() {
     println!("  lint-i18n     проверить, что строки интерфейса только через i18n (INV-9)");
     println!("  plan-check    сверить код в плане вехи с репозиторием");
     println!("  fixtures      собрать набор тестовых файлов в target/fixtures");
+    println!("  bench-start   измерить холодный старт (медиана прогонов, порог 300 мс)");
 }
 
 fn main() -> ExitCode {
@@ -127,6 +192,7 @@ fn main() -> ExitCode {
         Some("lint-i18n") => lint_i18n(),
         Some("plan-check") => plan_check(args.get(1).map(String::as_str)),
         Some("fixtures") => fixtures(),
+        Some("bench-start") => run_bench_start(&args[1..]),
         Some("help" | "--help" | "-h") => {
             usage();
             ExitCode::SUCCESS
