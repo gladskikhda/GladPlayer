@@ -41,6 +41,18 @@ const SPECTRUM_LEN: usize = FFT_SIZE / 2 + 1;
 /// Минимальная амплитуда перед логарифмом (нуль в тишине).
 const FLOOR_AMPLITUDE: f32 = 1e-6;
 
+/// Линейная интерполяция между двумя соседними бинами для узкой
+/// низкочастотной группы, в которую не попал ни один бин.
+#[derive(Clone, Copy, Debug)]
+struct GroupInterpolation {
+    /// Нижний бин (1..SPECTRUM_LEN-2).
+    lower: u16,
+    /// Верхний бин.
+    upper: u16,
+    /// Доля от нижнего бина к верхнему (0..=1).
+    t: f32,
+}
+
 /// Анализатор спектра текущего трека.
 ///
 /// Буферы предвыделены: `push` не аллоцирует.
@@ -67,6 +79,8 @@ pub struct SpectrumAnalyzer {
     scratch: Vec<Complex<f32>>,
     /// Границы 48 лог-групп: `bounds[i]..bounds[i + 1]`.
     bounds: [f32; SPECTRUM_BINS + 1],
+    /// Группы без FFT-бинов: позиция центра для интерполяции.
+    interpolation: [Option<GroupInterpolation>; SPECTRUM_BINS],
     /// Предыдущие сглаженные значения бинов.
     smoothed: [f32; SPECTRUM_BINS],
 }
@@ -98,6 +112,40 @@ impl SpectrumAnalyzer {
         }
         bounds[SPECTRUM_BINS] = F_MAX;
 
+        let rate = sample_rate.max(1) as f32;
+        // Группы, куда не попал ни один бин из-за разрешения 1024 и лог-сетки
+        // (низкие частоты), получают значение интерполяцией соседних бинов:
+        // иначе такие столбики всегда оставались бы пустыми.
+        let mut has_bin = [false; SPECTRUM_BINS];
+        for bin in 1..SPECTRUM_LEN - 1 {
+            let frequency = bin as f32 * rate / FFT_SIZE as f32;
+            if let Some(group) = group_of(&bounds, frequency) {
+                has_bin[group] = true;
+            }
+        }
+        let max_bin = SPECTRUM_LEN - 2;
+        let nyquist = rate / 2.0;
+        let mut interpolation = [None; SPECTRUM_BINS];
+        for (group, slot) in interpolation.iter_mut().enumerate() {
+            if has_bin[group] {
+                continue;
+            }
+            let center = (bounds[group] * bounds[group + 1]).sqrt();
+            if center >= nyquist {
+                continue;
+            }
+            let position = center * FFT_SIZE as f32 / rate;
+            let floor = position.floor() as usize;
+            let lower = floor.clamp(1, max_bin);
+            let upper = (floor + 1).clamp(lower, max_bin);
+            let t = (position - lower as f32).clamp(0.0, 1.0);
+            *slot = Some(GroupInterpolation {
+                lower: lower as u16,
+                upper: upper as u16,
+                t,
+            });
+        }
+
         let interval = ((sample_rate as usize).max(1) / RATE_HZ as usize).max(1);
 
         Self {
@@ -112,6 +160,7 @@ impl SpectrumAnalyzer {
             since_emit: 0,
             interval,
             bounds,
+            interpolation,
             smoothed: [0.0; SPECTRUM_BINS],
         }
     }
@@ -175,18 +224,21 @@ impl SpectrumAnalyzer {
                 continue;
             }
             let frequency = bin as f32 * rate / FFT_SIZE as f32;
-            if !(F_MIN..F_MAX).contains(&frequency) {
-                continue;
-            }
-            let Some(group) = self.group_of(frequency) else {
+            let Some(group) = group_of(&self.bounds, frequency) else {
                 continue;
             };
-            // Компенсация окна Ханна (когерентное усиление 0.5) и FFT:
-            // синус амплитуды A на частоте бина даёт A.
-            let amplitude = 2.0 * value.norm() / (FFT_SIZE as f32 * 0.5);
+            let amplitude = bin_amplitude(value);
             if amplitude > magnitudes[group] {
                 magnitudes[group] = amplitude;
             }
+        }
+        for (group, interpolation) in self.interpolation.iter().enumerate() {
+            let Some(interpolation) = interpolation else {
+                continue;
+            };
+            let lower = bin_amplitude(&self.output[interpolation.lower as usize]);
+            let upper = bin_amplitude(&self.output[interpolation.upper as usize]);
+            magnitudes[group] = lower + (upper - lower) * interpolation.t;
         }
 
         let mut bins = [0.0_f32; SPECTRUM_BINS];
@@ -200,13 +252,19 @@ impl SpectrumAnalyzer {
         }
         bins
     }
+}
 
-    /// Индекс лог-группы для частоты `frequency` в `[F_MIN, F_MAX)`.
-    fn group_of(&self, frequency: f32) -> Option<usize> {
-        if !(F_MIN..F_MAX).contains(&frequency) {
-            return None;
-        }
-        let index = self.bounds.partition_point(|&edge| edge <= frequency);
-        index.checked_sub(1).filter(|&group| group < SPECTRUM_BINS)
+/// Амплитуда бина: компенсация окна Ханна (когерентное усиление 0.5) и
+/// `realfft` — синус амплитуды A на частоте бина даёт A.
+fn bin_amplitude(value: &Complex<f32>) -> f32 {
+    2.0 * value.norm() / (FFT_SIZE as f32 * 0.5)
+}
+
+/// Индекс лог-группы для частоты `frequency` в `[F_MIN, F_MAX)`.
+fn group_of(bounds: &[f32; SPECTRUM_BINS + 1], frequency: f32) -> Option<usize> {
+    if !(F_MIN..F_MAX).contains(&frequency) {
+        return None;
     }
+    let index = bounds.partition_point(|&edge| edge <= frequency);
+    index.checked_sub(1).filter(|&group| group < SPECTRUM_BINS)
 }
