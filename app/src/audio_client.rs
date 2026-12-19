@@ -272,6 +272,82 @@ pub fn next_index(state: &AppState) -> Option<usize> {
     state.playlist.next_index(&state.policy)
 }
 
+/// Переключить воспроизведение: игра → пауза, пауза → игра, стоп → загрузка.
+pub fn toggle_play(client: &mut AudioClient, state: &mut AppState) {
+    match state.transport {
+        Transport::Playing => {
+            let _ = client.send(Command::Pause);
+        }
+        Transport::Paused => {
+            let _ = client.send(Command::Play);
+        }
+        _ => load_current(client, state),
+    }
+}
+
+/// Начать или продолжить воспроизведение; при игре ничего не отправляется.
+pub fn play(client: &mut AudioClient, state: &mut AppState) {
+    match state.transport {
+        Transport::Playing => {}
+        Transport::Paused => {
+            let _ = client.send(Command::Play);
+        }
+        _ => load_current(client, state),
+    }
+}
+
+/// Поставить на паузу, только если трек играет.
+pub fn pause(client: &mut AudioClient, state: &mut AppState) {
+    if state.transport == Transport::Playing {
+        let _ = client.send(Command::Pause);
+    }
+}
+
+/// Остановить воспроизведение и вернуть позицию в ноль.
+pub fn stop_playback(client: &mut AudioClient, state: &mut AppState) {
+    let _ = client.send(Command::Stop);
+    state.transport = Transport::Stopped;
+    state.position = Duration::ZERO;
+    state.seek_target = None;
+    state.track_switched = false;
+    state.ended = false;
+}
+
+/// Перейти к следующему треку: очередь «играть следующим», затем порядок списка.
+///
+/// Возвращает `false`, если следующего трека нет: состояние не меняется.
+pub fn skip_next(client: &mut AudioClient, state: &mut AppState) -> bool {
+    state.prune_play_next();
+    let next = if let Some(id) = state.play_next.front().copied() {
+        Some(id)
+    } else {
+        next_index(state).and_then(|index| state.playlist.items().get(index).map(|track| track.id))
+    };
+    let Some(id) = next else {
+        return false;
+    };
+    state.playlist.set_current(id);
+    state.prune_play_next();
+    load_current(client, state);
+    true
+}
+
+/// Перейти к предыдущему треку по правилам воспроизведения и истории.
+///
+/// Возвращает `false`, если предыдущего трека нет: состояние не меняется.
+pub fn skip_previous(client: &mut AudioClient, state: &mut AppState) -> bool {
+    let previous = state
+        .playlist
+        .prev_index(&state.policy)
+        .and_then(|index| state.playlist.items().get(index).map(|track| track.id));
+    let Some(id) = previous else {
+        return false;
+    };
+    state.playlist.set_current(id);
+    load_current(client, state);
+    true
+}
+
 /// Идентификатор следующего трека: сперва очередь «играть следующим» (D2),
 /// затем порядок плейлиста по правилам воспроизведения.
 fn next_track(state: &mut AppState) -> Option<TrackId> {
@@ -1152,6 +1228,143 @@ mod tests {
         assert!(
             state.play_next.is_empty(),
             "удалённый трек выпал из очереди"
+        );
+    }
+
+    /// `skip_next` выбирает следующий трек, назначает его текущим и грузит.
+    #[test]
+    fn skip_next_moves_to_the_next_track_and_loads_it() {
+        let mut state = state_with_playlist(&["/music/one.mp3", "/music/two.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        assert!(skip_next(&mut client, &mut state));
+
+        assert_eq!(state.playlist.current_index(), Some(1));
+        assert_eq!(
+            sent_loads(&client),
+            vec![TrackSource::Path("/music/two.mp3".into())]
+        );
+    }
+
+    /// На последнем треке в конце списка `skip_next` ничего не меняет.
+    #[test]
+    fn skip_next_at_the_end_does_nothing() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        assert!(!skip_next(&mut client, &mut state));
+
+        assert_eq!(state.playlist.current_index(), Some(0));
+        assert!(sent_loads(&client).is_empty());
+    }
+
+    /// В перемешанном порядке `skip_previous` идёт по истории переходов.
+    #[test]
+    fn skip_previous_uses_history_in_shuffle() {
+        let mut state =
+            state_with_playlist(&["/music/one.mp3", "/music/two.mp3", "/music/three.mp3"]);
+        let two = state.playlist.items()[1].id;
+        let three = state.playlist.items()[2].id;
+        state.playlist.set_current(two);
+        state.playlist.set_current(three);
+        state.policy.shuffle = true;
+        let mut client = AudioClient::new_null();
+
+        assert!(skip_previous(&mut client, &mut state));
+
+        assert_eq!(state.playlist.current_index(), Some(1));
+        assert_eq!(
+            sent_loads(&client),
+            vec![TrackSource::Path("/music/two.mp3".into())]
+        );
+    }
+
+    /// `toggle_play`: из остановки грузит трек, из игры — пауза, с паузы — игра.
+    #[test]
+    fn toggle_play_from_stopped_loads_current() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+        toggle_play(&mut client, &mut state);
+        assert_eq!(
+            sent_loads(&client),
+            vec![TrackSource::Path("/music/one.mp3".into())]
+        );
+
+        state.transport = Transport::Playing;
+        let mut client = AudioClient::new_null();
+        toggle_play(&mut client, &mut state);
+        assert!(
+            client
+                .sent_commands()
+                .iter()
+                .any(|command| matches!(command, Command::Pause))
+        );
+
+        state.transport = Transport::Paused;
+        let mut client = AudioClient::new_null();
+        toggle_play(&mut client, &mut state);
+        assert!(
+            client
+                .sent_commands()
+                .iter()
+                .any(|command| matches!(command, Command::Play))
+        );
+    }
+
+    /// `play` идемпотентен, `pause` действует только при воспроизведении.
+    #[test]
+    fn play_is_idempotent_and_pause_only_stops_playing() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        state.transport = Transport::Playing;
+        let mut client = AudioClient::new_null();
+        play(&mut client, &mut state);
+        assert!(
+            client.sent_commands().is_empty(),
+            "play при игре ничего не шлёт"
+        );
+
+        state.transport = Transport::Paused;
+        let mut client = AudioClient::new_null();
+        pause(&mut client, &mut state);
+        assert!(
+            client.sent_commands().is_empty(),
+            "pause при паузе ничего не шлёт"
+        );
+
+        state.transport = Transport::Stopped;
+        let mut client = AudioClient::new_null();
+        pause(&mut client, &mut state);
+        assert!(
+            client.sent_commands().is_empty(),
+            "pause при остановке ничего не шлёт"
+        );
+
+        state.transport = Transport::Paused;
+        let mut client = AudioClient::new_null();
+        play(&mut client, &mut state);
+        assert!(
+            client
+                .sent_commands()
+                .iter()
+                .any(|command| matches!(command, Command::Play))
+        );
+
+        state.transport = Transport::Playing;
+        let mut client = AudioClient::new_null();
+        pause(&mut client, &mut state);
+        assert!(
+            client
+                .sent_commands()
+                .iter()
+                .any(|command| matches!(command, Command::Pause))
+        );
+
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+        play(&mut client, &mut state);
+        assert_eq!(
+            sent_loads(&client),
+            vec![TrackSource::Path("/music/one.mp3".into())]
         );
     }
 }
