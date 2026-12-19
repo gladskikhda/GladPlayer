@@ -220,7 +220,8 @@ mod platform {
 mod platform {
     use eframe::CreationContext;
 
-    use super::{linux, MediaBackend};
+    use super::MediaBackend;
+    use super::linux;
 
     /// Запустить MPRIS-бэкенд.
     pub(super) fn start(cc: &CreationContext<'_>) -> Result<Box<dyn MediaBackend>, String> {
