@@ -32,6 +32,9 @@ wgpu = { version = "25.0", default-features = false, features = ["metal", "wgsl"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "25.0", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+# MPRIS (M5-2, ADR-0027): версия уже в Cargo.lock транзитивно через
+# accesskit_unix/atspi; без libdbus, лицензия MIT.
+zbus = "5.13.2"
 
 [lints]
 workspace = true
