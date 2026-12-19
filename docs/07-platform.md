@@ -35,7 +35,7 @@
 ```
 lint      → fmt, clippy -D warnings, cargo-deny (лицензии, advisories)
 test      → матрица {windows, macos, ubuntu} × {debug, release}
-bench     → ubuntu, отчёт в PR: RSS / CPU / время кадра / underrun
+bench     → ubuntu, `cargo bench --workspace`, артефакт `bench-report.md` (пороги и вердикты); RSS/CPU — вручную по `docs/08-quality.md` §3.1
 package   → по тегу v*: сборка, подпись, публикация черновика релиза
 ```
 

@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod bench_report;
 pub mod bench_start;
 pub mod fixtures;
 pub mod lint_i18n;

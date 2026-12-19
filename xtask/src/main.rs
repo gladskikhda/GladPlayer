@@ -11,7 +11,9 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use xtask::{bench_start, fixtures, lint_i18n, lint_tokens, plan_check, workspace_root};
+use xtask::{
+    bench_report, bench_start, fixtures, lint_i18n, lint_tokens, plan_check, workspace_root,
+};
 
 /// Команда `lint-tokens`: цвет вне `ui::theme` — нарушение INV-1.
 fn lint_tokens() -> ExitCode {
@@ -174,6 +176,49 @@ fn run_bench_start(args: &[String]) -> ExitCode {
     }
 }
 
+/// Команда `bench-report`: таблица метрик Criterion против бюджетов.
+fn run_bench_report(args: &[String]) -> ExitCode {
+    let mut dir: Option<PathBuf> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dir" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("bench-report: после --dir нужен путь к каталогу Criterion");
+                    return ExitCode::from(2);
+                };
+                dir = Some(PathBuf::from(value));
+                index += 1;
+            }
+            "--out" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("bench-report: после --out нужен путь к файлу отчёта");
+                    return ExitCode::from(2);
+                };
+                out = Some(PathBuf::from(value));
+                index += 1;
+            }
+            other => {
+                eprintln!("bench-report: неизвестный параметр: {other}");
+                return ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+
+    match bench_report::run(dir.as_deref(), out.as_deref()) {
+        Ok(markdown) => {
+            print!("{markdown}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("bench-report: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn usage() {
     println!("Использование: cargo run -p xtask -- <команда>");
     println!();
@@ -183,6 +228,7 @@ fn usage() {
     println!("  plan-check    сверить код в плане вехи с репозиторием");
     println!("  fixtures      собрать набор тестовых файлов в target/fixtures");
     println!("  bench-start   измерить холодный старт (медиана прогонов, порог 300 мс)");
+    println!("  bench-report  сравнить метрики Criterion с бюджетами (--dir, --out)");
 }
 
 fn main() -> ExitCode {
@@ -193,6 +239,7 @@ fn main() -> ExitCode {
         Some("plan-check") => plan_check(args.get(1).map(String::as_str)),
         Some("fixtures") => fixtures(),
         Some("bench-start") => run_bench_start(&args[1..]),
+        Some("bench-report") => run_bench_report(&args[1..]),
         Some("help" | "--help" | "-h") => {
             usage();
             ExitCode::SUCCESS
