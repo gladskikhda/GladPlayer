@@ -10,7 +10,7 @@ slate/
 ├── audio/                # движок: декодер, ресемплер, EQ, вывод
 ├── library/              # плейлист, метаданные, поиск, M3U
 ├── store/                # конфиг, состояние сессии, миграции
-└── xtask/                # служебные команды: bench, lint-tokens, lint-i18n, plan-check, package
+└── xtask/                # служебные команды: bench-start, bench-report, lint-tokens, lint-i18n, plan-check, package
 ```
 
 Зависимости строго в одну сторону: `app → ui → library → store`, `app → audio`,
