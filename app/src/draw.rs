@@ -1496,12 +1496,13 @@ fn apply_outcome(ctx: &egui::Context, spec: WindowSpec, action: FrameAction, sta
 
 /// Развернуть плейлист на весь экран или вернуть прежний размер.
 fn toggle_maximize(ctx: &egui::Context, state: &SharedState) {
+    let pp = ctx.pixels_per_point();
     let area = monitor_area(ctx);
-    let margin = theme::size::SNAP_DISTANCE;
+    let margin = layout::snap_pixels(theme::size::SNAP_DISTANCE, pp);
     let minimum = windows::PLAYLIST.minimum.unwrap_or(Vec2::ZERO);
     let maximized = Vec2::new(
-        (area.width() - margin * 2.0).max(minimum.x),
-        (area.height() - margin * 2.0).max(minimum.y),
+        layout::round_up_pixels((area.width() - margin * 2.0).max(minimum.x), pp),
+        layout::round_up_pixels((area.height() - margin * 2.0).max(minimum.y), pp),
     );
 
     let (position, size) = {
@@ -1519,7 +1520,13 @@ fn toggle_maximize(ctx: &egui::Context, state: &SharedState) {
                     return;
                 };
                 state.playlist_restore = Some(WindowBox { position, size });
-                (area.min + Vec2::splat(margin), maximized)
+                (
+                    Pos2::new(
+                        layout::snap_pixels(area.min.x + margin, pp),
+                        layout::snap_pixels(area.min.y + margin, pp),
+                    ),
+                    maximized,
+                )
             }
         }
     };
@@ -1684,7 +1691,7 @@ fn resize_handles(ui: &mut egui::Ui, ctx: &egui::Context, spec: WindowSpec) {
         let Some(pointer) = pointer else {
             continue;
         };
-        let result = layout::resize(window, edge, pointer, minimum);
+        let result = layout::resize(window, edge, pointer, minimum, ctx.pixels_per_point());
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(result.size));
         if let Some(position) = result.position {
             // `resize` считает в координатах окна — экранные добавляем сами.

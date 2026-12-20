@@ -14,9 +14,18 @@ fn screen() -> Rect {
     Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(1920.0, 1080.0))
 }
 
+/// Координата лежит на целой физической пиксельной сетке.
+fn assert_on_grid(value: f32, pixels_per_point: f32) {
+    let physical = value * pixels_per_point;
+    assert!(
+        (physical - physical.round()).abs() < 1e-4,
+        "{value} не на физической сетке при pp={pixels_per_point}: {physical}"
+    );
+}
+
 #[test]
 fn stack_order_is_player_eq_playlist() {
-    let layout = stack_layout(screen());
+    let layout = stack_layout(screen(), 1.0);
     let kinds: Vec<WindowKind> = layout.iter().map(|(kind, _)| *kind).collect();
 
     assert_eq!(
@@ -31,7 +40,7 @@ fn stack_order_is_player_eq_playlist() {
 
 #[test]
 fn stack_gap_is_eight() {
-    let layout = stack_layout(screen());
+    let layout = stack_layout(screen(), 1.0);
     let player = layout[0].1;
     let equalizer = layout[1].1;
     let playlist = layout[2].1;
@@ -45,7 +54,7 @@ fn stack_gap_is_eight() {
 
 #[test]
 fn stack_is_anchored_to_bottom_right() {
-    let layout = stack_layout(screen());
+    let layout = stack_layout(screen(), 1.0);
     let x = layout[0].1.x;
     let playlist_bottom = layout[2].1.y + WindowKind::Playlist.size().y;
 
@@ -56,15 +65,50 @@ fn stack_is_anchored_to_bottom_right() {
 }
 
 #[test]
+fn stack_is_on_the_physical_pixel_grid_at_fractional_scales() {
+    for pp in [1.25, 1.5, 2.0] {
+        for (_, position) in stack_layout(screen(), pp) {
+            assert_on_grid(position.x, pp);
+            assert_on_grid(position.y, pp);
+        }
+    }
+}
+
+#[test]
+fn unit_scale_keeps_existing_numbers() {
+    let layout = stack_layout(screen(), 1.0);
+
+    assert_eq!(layout[0].1, pos2(1492.0, 404.0));
+    assert_eq!(layout[1].1, pos2(1492.0, 582.0));
+    assert_eq!(layout[2].1, pos2(1492.0, 780.0));
+}
+
+#[test]
 fn saved_position_is_kept_when_visible() {
     let geometry = WindowGeometry {
         player: Some(pos2(100.0, 200.0)),
         ..WindowGeometry::default()
     };
 
-    let layout = positions(&geometry, screen());
+    let layout = positions(&geometry, screen(), 1.0);
 
     assert_eq!(layout[0].1, pos2(100.0, 200.0));
+}
+
+#[test]
+fn saved_position_kept_when_visible_at_fractional_scale() {
+    let pp = 1.5;
+    let geometry = WindowGeometry {
+        player: Some(pos2(100.0, 200.0)),
+        ..WindowGeometry::default()
+    };
+
+    let layout = positions(&geometry, screen(), pp);
+    let position = layout[0].1;
+
+    assert_eq!(position, pos2(100.0, 200.0));
+    assert_on_grid(position.x, pp);
+    assert_on_grid(position.y, pp);
 }
 
 #[test]
@@ -74,8 +118,8 @@ fn saved_position_off_screen_falls_back_to_stack() {
         ..WindowGeometry::default()
     };
 
-    let layout = positions(&geometry, screen());
-    let stack = stack_layout(screen());
+    let layout = positions(&geometry, screen(), 1.0);
+    let stack = stack_layout(screen(), 1.0);
 
     assert_eq!(layout[0].1, stack[0].1);
 }
@@ -110,6 +154,7 @@ fn resize_keeps_minimum_size() {
         ResizeEdge::Right,
         pos2(10.0, 100.0),
         Vec2::new(320.0, 200.0),
+        1.0,
     );
 
     assert_eq!(result.size.x, 320.0);
@@ -125,6 +170,7 @@ fn resize_right_grows_window() {
         ResizeEdge::Right,
         pos2(500.0, 100.0),
         Vec2::new(320.0, 200.0),
+        1.0,
     );
 
     assert_eq!(result.size.x, 500.0);
@@ -141,6 +187,7 @@ fn resize_left_moves_window_origin() {
         ResizeEdge::Left,
         pos2(0.0, 150.0),
         Vec2::new(320.0, 200.0),
+        1.0,
     );
 
     assert_eq!(result.size.x, 520.0, "левый край уехал к указателю");
@@ -156,10 +203,33 @@ fn resize_bottom_grows_height() {
         ResizeEdge::Bottom,
         pos2(100.0, 400.0),
         Vec2::new(320.0, 200.0),
+        1.0,
     );
 
     assert_eq!(result.size.y, 400.0);
     assert_eq!(result.position, None);
+}
+
+#[test]
+fn resize_snaps_to_physical_pixels() {
+    let pp = 1.5;
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), Vec2::new(420.0, 292.0));
+    let minimum = Vec2::new(320.0, 200.0);
+
+    let right = resize(rect, ResizeEdge::Right, pos2(505.3, 100.0), minimum, pp);
+    assert_on_grid(right.size.x, pp);
+    assert!(right.size.x >= minimum.x);
+    assert_eq!(right.position, None);
+
+    let left = resize(rect, ResizeEdge::Left, pos2(55.3, 150.0), minimum, pp);
+    assert_on_grid(left.size.x, pp);
+    assert!(left.size.x >= minimum.x);
+    let position = left.position.expect("левый край сдвигает окно");
+    assert_on_grid(position.x, pp);
+
+    let bottom = resize(rect, ResizeEdge::Bottom, pos2(100.0, 401.2), minimum, pp);
+    assert_on_grid(bottom.size.y, pp);
+    assert!(bottom.size.y >= minimum.y);
 }
 
 #[test]
@@ -213,13 +283,39 @@ fn window_size_uses_saved_playlist_size() {
     };
 
     assert_eq!(
-        window_size(WindowKind::Playlist, &geometry),
+        window_size(WindowKind::Playlist, &geometry, 1.0),
         Vec2::new(500.0, 400.0)
     );
     assert_eq!(
-        window_size(WindowKind::Player, &geometry),
+        window_size(WindowKind::Player, &geometry, 1.0),
         WindowKind::Player.size()
     );
+}
+
+#[test]
+fn window_size_rounds_up_to_whole_physical_pixels() {
+    let geometry = WindowGeometry::default();
+    let pp = 1.25;
+
+    let player = window_size(WindowKind::Player, &geometry, pp);
+    assert_on_grid(player.x, pp);
+    assert_on_grid(player.y, pp);
+    assert_eq!(player.x, 420.0);
+    assert!(player.y >= 170.0);
+    let physical_height = player.y * pp;
+    assert!(
+        physical_height.round() >= 170.0 * pp,
+        "размер округляется вверх, а не вниз"
+    );
+    assert_eq!(physical_height.ceil(), physical_height.round());
+
+    for kind in [WindowKind::Equalizer, WindowKind::Playlist] {
+        let size = window_size(kind, &geometry, pp);
+        assert_on_grid(size.x, pp);
+        assert_on_grid(size.y, pp);
+        assert!(size.x >= kind.size().x);
+        assert!(size.y >= kind.size().y);
+    }
 }
 
 #[test]
