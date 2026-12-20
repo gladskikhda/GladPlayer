@@ -25,7 +25,7 @@
 
 | Платформа | Формат | Примечание |
 |---|---|---|
-| Windows | `.msi` + portable `.zip` | без установщика зависимостей; UPX не применять |
+| Windows | `GladPlayer-<ver>-x64.msi` + `GladPlayer-<ver>-x64.zip` | MSI ставит в `ProgramFiles64Folder\GladPlayer`, ярлык в меню «Пуск», per-machine; portable — exe + LICENSE + README; статический CRT; без установщика зависимостей; UPX не применять |
 | macOS | `.dmg`, `.app` | universal binary; нотаризация обязательна |
 | Linux | `.AppImage` + `.deb` | AppImage — основной; `.deb` — для дистрибутивов |
 | Все | `SHA256SUMS` | в релизе |
@@ -50,7 +50,9 @@ package   → по тегу v*: сборка, подпись, публикаци
 
 ## 5. Подпись
 
-- Windows: Authenticode, сертификат в секретах CI, `signtool` с timestamp.
+- Windows: Authenticode (`signtool /fd SHA256` с timestamp), сертификат в секретах CI:
+  `WINDOWS_CERT_PFX` и `WINDOWS_CERT_PASSWORD`. Без секретов или с `-NoSign`/
+  `--no-sign` собирается неподписанный артефакт (решение 5), это пишется в лог.
 - macOS: `codesign` с hardened runtime, `notarytool submit --wait`, затем `stapler`.
   Микрофон и прочие entitlements не нужны: воспроизведение вывода разрешений не требует.
 - Linux: подпись `.deb` ключом проекта; для AppImage — публикация SHA256.
