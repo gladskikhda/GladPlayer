@@ -15,6 +15,8 @@ use crate::state::AppState;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "windows")]
+mod windows;
 
 /// Действие системного медиа-виджета.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,11 +190,8 @@ pub fn apply_action(client: &mut AudioClient, state: &mut AppState, action: Medi
     }
 }
 
-/// Платформенный слой: выбор и запуск бэкенда.
-///
-/// В задаче 4 здесь заглушка; реальные бэкенды MPRIS/SMTC/
-/// MPRemoteCommandCenter подключаются в задачах 5–7.
-#[cfg(not(target_os = "linux"))]
+/// Платформенный слой без нативного бэкенда (macOS — до задачи 7).
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod platform {
     use eframe::CreationContext;
 
@@ -215,6 +214,28 @@ mod platform {
     }
 }
 
+/// Платформенный слой Windows: SMTC (ADR-0027).
+#[cfg(target_os = "windows")]
+mod platform {
+    use eframe::CreationContext;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    use super::MediaBackend;
+    use super::windows;
+
+    /// Запустить SMTC-бэкенд для окна приложения.
+    pub(super) fn start(cc: &CreationContext<'_>) -> Result<Box<dyn MediaBackend>, String> {
+        let handle = cc
+            .window_handle()
+            .map_err(|error| format!("окно не предоставило дескриптор: {error}"))?;
+        let raw = handle.as_raw();
+        match raw {
+            RawWindowHandle::Win32(_) => windows::start(&cc.egui_ctx, raw),
+            _ => Err("окно без дескриптора Win32: SMTC недоступен".to_owned()),
+        }
+    }
+}
+
 /// Платформенный слой Linux: MPRIS (ADR-0027).
 #[cfg(target_os = "linux")]
 mod platform {
@@ -229,7 +250,7 @@ mod platform {
     }
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, not(any(target_os = "linux", target_os = "windows"))))]
 mod tests {
     use super::*;
 
