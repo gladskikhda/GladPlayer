@@ -19,7 +19,9 @@
   `packaging/windows/package.ps1` (в PowerShell: `$env:RUSTFLAGS='-C target-feature=+crt-static'`).
 - macOS: Xcode CLT; `MACOSX_DEPLOYMENT_TARGET=12.0`.
 - Linux: `libasound2-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`; в runtime — только `libasound`.
-  Оба пути (X11 и Wayland) тестируются, Wayland не должен требовать X11-фолбэка.
+  Оба пути (X11 и Wayland) тестируются, Wayland не должен требовать X11-фолбэка. Упаковка — в
+  контейнере `ubuntu:20.04` (glibc 2.31), нужны `dpkg-deb`, `appimagetool` и при наличии
+  `linuxdeploy` (бандлит зависимости в AppImage; без него — понятное предупреждение).
 
 ## 3. Артефакты
 
@@ -27,7 +29,7 @@
 |---|---|---|
 | Windows | `GladPlayer-<ver>-x64.msi` + `GladPlayer-<ver>-x64.zip` | MSI ставит в `ProgramFiles64Folder\GladPlayer`, ярлык в меню «Пуск», per-machine; portable — exe + LICENSE + README; статический CRT; без установщика зависимостей; UPX не применять |
 | macOS | `GladPlayer-<ver>-universal.dmg` + `GladPlayer.app` | universal binary (`arm64` + `x86_64`, `lipo`), `Info.plist` (`dev.gladskikh.gladplayer`, macOS 12+), иконка `Contents/Resources/AppIcon.icns`; DMG с ярлыком `Applications`; нотаризация обязательна при наличии секретов |
-| Linux | `.AppImage` + `.deb` | AppImage — основной; `.deb` — для дистрибутивов |
+| Linux | `GladPlayer-<ver>-x86_64.AppImage` + `gladplayer_<ver>_amd64.deb` | x86_64; AppImage (AppDir: `usr/bin/gladplayer-app`, `AppRun`, `.desktop`, иконки hicolor) — основной; `.deb` (бинарь, `.desktop`, иконки hicolor, `copyright`/`README`, `Depends: libasound2`); сборка в `ubuntu:20.04` (glibc 2.31), `dpkg-deb`, `linuxdeploy`/`appimagetool` |
 | Все | `SHA256SUMS` | в релизе |
 
 Цель по размеру: ≤ 12 МБ на платформу (сжатый артефакт). Контроль в CI.
@@ -60,7 +62,8 @@ package   → по тегу v*: сборка, подпись, публикаци
   `--no-sign` собирается неподписанный артефакт (решение 5), это пишется в лог;
   частично заданные секреты — ошибка. Микрофон и прочие entitlements не нужны:
   воспроизведение вывода разрешений не требует.
-- Linux: подпись `.deb` ключом проекта; для AppImage — публикация SHA256.
+- Linux: подпись `.deb` ключом проекта; для AppImage — публикация SHA256. Скрипт
+  `packaging/linux/package.sh` принимает `--no-sign`; подпись `.deb` — в релизной сборке.
 
 ## 6. Особенности платформ
 

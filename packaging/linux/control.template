@@ -1,0 +1,11 @@
+Package: gladplayer
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Dmitriy Gladskikh <gladskikhda@users.noreply.github.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libasound2
+Section: sound
+Priority: optional
+Description: Минималистичный аудиоплеер
+ GladPlayer — аудиоплеер с эквалайзером, плейлистом и спектром
+ (egui/wgpu), воспроизводящий MP3, FLAC, OGG, WAV, MP4/AAC.
