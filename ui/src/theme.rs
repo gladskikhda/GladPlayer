@@ -456,13 +456,22 @@ pub fn to_color32_alpha(color: Rgba, alpha: f32) -> egui::Color32 {
 }
 
 /// Визуальный стиль egui по теме.
+///
 pub fn visuals(theme: &Theme) -> egui::Visuals {
     let palette = theme.palette;
+    // База — парные `Visuals::dark/light`, а не `Default`: последний
+    // всегда тёмный. В light-теме он оставляет `text_alpha_from_coverage`
+    // от тёмного режима (`2c − c²`), и тёмный текст на светлом фоне
+    // выглядит жирным и без сглаживания.
+    let base = if theme.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     egui::Visuals {
-        dark_mode: theme.dark,
         panel_fill: to_color32(palette.surface),
         window_fill: to_color32(palette.surface),
-        ..Default::default()
+        ..base
     }
 }
 
