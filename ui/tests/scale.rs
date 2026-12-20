@@ -113,6 +113,8 @@ fn player_view() -> PlayerView<'static> {
         muted: false,
         spectrum: [0.5; player::SPECTRUM_BARS],
         energy_saving: false,
+        shuffle: false,
+        repeat: gladplayer_library::RepeatMode::Sequential,
     }
 }
 

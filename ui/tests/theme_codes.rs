@@ -1,7 +1,7 @@
 //! Разбор кодов настроек из конфигурации.
 
 use gladplayer_ui::Density;
-use gladplayer_ui::theme::ThemeMode;
+use gladplayer_ui::theme::{self, Theme, ThemeMode};
 
 #[test]
 fn theme_codes_are_parsed() {
@@ -47,4 +47,24 @@ fn density_code_round_trips() {
     for density in [Density::Dense, Density::Cozy, Density::Comfortable] {
         assert_eq!(Density::from_code(density.code()), Some(density));
     }
+}
+
+/// Светлая тема берёт светлую кривую сглаживания текста, а не тёмную.
+///
+/// `Visuals::default()` — всегда тёмный: в светлой теме он даёт
+/// `TwoCoverageMinusCoverageSq` и тёмный текст на светлом фоне выглядит
+/// жирным и без сглаживания.
+#[test]
+fn light_theme_uses_light_text_smoothing() {
+    let light = Theme::resolve(ThemeMode::Light, true);
+    let dark = Theme::resolve(ThemeMode::Dark, false);
+
+    assert_eq!(
+        theme::visuals(&light).text_alpha_from_coverage,
+        egui::epaint::AlphaFromCoverage::LIGHT_MODE_DEFAULT
+    );
+    assert_eq!(
+        theme::visuals(&dark).text_alpha_from_coverage,
+        egui::epaint::AlphaFromCoverage::DARK_MODE_DEFAULT
+    );
 }

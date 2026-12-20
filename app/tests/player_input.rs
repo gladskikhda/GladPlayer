@@ -162,6 +162,26 @@ fn click_player(
     }
 }
 
+/// Кнопка shuffle в окне проигрывателя (P-8).
+fn shuffle_button() -> egui::Pos2 {
+    egui::pos2(player::SHUFFLE_X, player::TRANSPORT_Y)
+}
+
+/// Кнопка repeat в окне проигрывателя (P-9).
+fn repeat_button() -> egui::Pos2 {
+    egui::pos2(player::REPEAT_X, player::TRANSPORT_Y)
+}
+
+/// Кнопка next в окне проигрывателя (P-14).
+fn next_button() -> egui::Pos2 {
+    egui::pos2(player::NEXT_X, player::TRANSPORT_Y)
+}
+
+/// Кнопка prev в окне проигрывателя (P-10).
+fn prev_button() -> egui::Pos2 {
+    egui::pos2(player::PREV_X, player::TRANSPORT_Y)
+}
+
 /// Кнопка stop в окне проигрывателя (P-13).
 fn stop_button() -> egui::Pos2 {
     egui::pos2(player::STOP_X, player::TRANSPORT_Y)
@@ -423,4 +443,105 @@ fn the_m_key_toggles_mute() {
 
     let guard = state.lock().expect("замок не отравлен");
     assert!(!guard.muted, "звук не включён обратно");
+}
+
+/// Клик по shuffle включает перемешивание и перестраивает порядок (P-8).
+#[test]
+fn clicking_shuffle_toggles_shuffle_and_restores_order() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+    let current = {
+        let mut guard = state.lock().expect("замок не отравлен");
+        for index in 0..10 {
+            guard
+                .playlist
+                .push(Path::new(&format!("/music/{index}.mp3")));
+        }
+        let current = guard.playlist.items()[0].id;
+        guard.playlist.set_current(current);
+        current
+    };
+
+    click_player(&ctx, &state, &client, shuffle_button());
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert!(guard.policy.shuffle, "перемешивание не включено");
+        assert_eq!(guard.playlist.order().len(), 10);
+        let position = guard.playlist.position_of(current).expect("трек в списке");
+        assert_ne!(
+            guard.playlist.order()[0],
+            position as u32,
+            "текущий трек не первый в перемешанном порядке"
+        );
+    }
+
+    click_player(&ctx, &state, &client, shuffle_button());
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert!(!guard.policy.shuffle, "перемешивание не выключено");
+        assert_eq!(guard.playlist.order(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+}
+
+/// Клик по repeat проходит выключен → все → один → выключен (P-9).
+#[test]
+fn clicking_repeat_cycles_the_repeat_mode() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+
+    click_player(&ctx, &state, &client, repeat_button());
+    assert_eq!(
+        state.lock().expect("замок не отравлен").policy.repeat,
+        RepeatMode::RepeatAll
+    );
+
+    click_player(&ctx, &state, &client, repeat_button());
+    assert_eq!(
+        state.lock().expect("замок не отравлен").policy.repeat,
+        RepeatMode::RepeatOne
+    );
+
+    click_player(&ctx, &state, &client, repeat_button());
+    assert_eq!(
+        state.lock().expect("замок не отравлен").policy.repeat,
+        RepeatMode::Sequential
+    );
+}
+
+/// Клик по next и prev переключает треки (P-10, P-14).
+#[test]
+fn clicking_next_and_prev_moves_between_tracks() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+    {
+        let mut guard = state.lock().expect("замок не отравлен");
+        for index in 0..3 {
+            guard
+                .playlist
+                .push(Path::new(&format!("/music/{index}.mp3")));
+        }
+        let first = guard.playlist.items()[0].id;
+        guard.playlist.set_current(first);
+    }
+
+    click_player(&ctx, &state, &client, next_button());
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert_eq!(
+            guard.playlist.current().map(|track| track.path.clone()),
+            Some(Path::new("/music/1.mp3").to_path_buf())
+        );
+    }
+
+    click_player(&ctx, &state, &client, prev_button());
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert_eq!(
+            guard.playlist.current().map(|track| track.path.clone()),
+            Some(Path::new("/music/0.mp3").to_path_buf())
+        );
+    }
 }

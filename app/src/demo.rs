@@ -40,6 +40,8 @@ pub fn player() -> PlayerView<'static> {
         muted: false,
         spectrum: spectrum(),
         energy_saving: false,
+        shuffle: false,
+        repeat: gladplayer_library::RepeatMode::Sequential,
     }
 }
 

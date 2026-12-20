@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use egui::{Align2, CornerRadius, Pos2, Rect, Vec2};
+use gladplayer_library::RepeatMode;
 
 use crate::i18n;
 use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
@@ -99,6 +100,12 @@ pub const VOLUME_TRACK_RIGHT: f32 = 408.0;
 pub const TRANSPORT_Y: f32 = 148.0;
 /// Радиус кнопки play.
 pub const PLAY_RADIUS: f32 = 14.0;
+/// Диаметр точки активного shuffle, px (P-8).
+pub const SHUFFLE_DOT_SIZE: f32 = 2.0;
+/// Смещение точки активного shuffle вниз от центра иконки, px.
+pub const SHUFFLE_DOT_Y: f32 = 9.0;
+/// Смещение «1» режима repeat-one от центра иконки, px (P-9).
+pub const REPEAT_ONE_OFFSET: f32 = 5.0;
 
 /// Данные окна проигрывателя.
 #[derive(Clone, Debug)]
@@ -128,6 +135,10 @@ pub struct PlayerView<'a> {
     pub spectrum: [f32; SPECTRUM_BARS],
     /// Режим энергосбережения: полоса рисует статичные столбики (P-4, D8).
     pub energy_saving: bool,
+    /// Включено ли перемешивание (P-8).
+    pub shuffle: bool,
+    /// Режим повтора (P-9).
+    pub repeat: RepeatMode,
 }
 
 /// Нарисовать окно проигрывателя.
@@ -300,20 +311,36 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
     let small = theme::icon::SMALL;
     let medium = theme::icon::MEDIUM;
 
-    icons::draw(
-        ui,
-        Icon::Shuffle,
-        Pos2::new(origin.x + SHUFFLE_X, y),
-        small,
-        theme::to_color32(palette.text_muted),
-    );
-    icons::draw(
-        ui,
-        Icon::Repeat,
-        Pos2::new(origin.x + REPEAT_X, y),
-        small,
-        theme::to_color32(palette.text_muted),
-    );
+    let shuffle_center = Pos2::new(origin.x + SHUFFLE_X, y);
+    let shuffle_color = if view.shuffle {
+        theme::to_color32(palette.accent)
+    } else {
+        theme::to_color32(palette.text_muted)
+    };
+    icons::draw(ui, Icon::Shuffle, shuffle_center, small, shuffle_color);
+    if view.shuffle {
+        ui.painter().circle_filled(
+            shuffle_center + Vec2::new(0.0, SHUFFLE_DOT_Y),
+            SHUFFLE_DOT_SIZE / 2.0,
+            shuffle_color,
+        );
+    }
+
+    let repeat_center = Pos2::new(origin.x + REPEAT_X, y);
+    let repeat_color = match view.repeat {
+        RepeatMode::Sequential => theme::to_color32(palette.text_muted),
+        RepeatMode::RepeatAll | RepeatMode::RepeatOne => theme::to_color32(palette.accent),
+    };
+    icons::draw(ui, Icon::Repeat, repeat_center, small, repeat_color);
+    if view.repeat == RepeatMode::RepeatOne {
+        ui.painter().text(
+            repeat_center + Vec2::splat(REPEAT_ONE_OFFSET),
+            Align2::CENTER_CENTER,
+            "1",
+            mono_font(TypeScale::mono_caption()),
+            repeat_color,
+        );
+    }
     icons::draw(
         ui,
         Icon::Prev,
