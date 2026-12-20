@@ -15,6 +15,8 @@ use crate::state::AppState;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -190,8 +192,8 @@ pub fn apply_action(client: &mut AudioClient, state: &mut AppState, action: Medi
     }
 }
 
-/// Платформенный слой без нативного бэкенда (macOS — до задачи 7).
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+/// Платформенный слой без нативного бэкенда (прочие ОС).
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod platform {
     use eframe::CreationContext;
 
@@ -236,6 +238,20 @@ mod platform {
     }
 }
 
+/// Платформенный слой macOS: MPRemoteCommandCenter (ADR-0027).
+#[cfg(target_os = "macos")]
+mod platform {
+    use eframe::CreationContext;
+
+    use super::MediaBackend;
+    use super::macos;
+
+    /// Запустить macOS-бэкенд медиауправления.
+    pub(super) fn start(cc: &CreationContext<'_>) -> Result<Box<dyn MediaBackend>, String> {
+        macos::start(&cc.egui_ctx)
+    }
+}
+
 /// Платформенный слой Linux: MPRIS (ADR-0027).
 #[cfg(target_os = "linux")]
 mod platform {
@@ -250,7 +266,10 @@ mod platform {
     }
 }
 
-#[cfg(all(test, not(any(target_os = "linux", target_os = "windows"))))]
+#[cfg(all(
+    test,
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
+))]
 mod tests {
     use super::*;
 
