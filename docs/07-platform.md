@@ -44,7 +44,9 @@
 lint      → fmt, clippy -D warnings, cargo-deny (лицензии, advisories)
 test      → матрица {windows, macos, ubuntu} × {debug, release}
 bench     → ubuntu, `cargo bench --workspace`, артефакт `bench-report.md` (пороги и вердикты); RSS/CPU — вручную по `docs/08-quality.md` §3.1
-package   → по тегу v*: сборка, подпись, публикация черновика релиза
+package   → по тегу v* и workflow_dispatch: матрица {windows, macos, ubuntu}
+            (`xtask package`, Linux — в контейнере ubuntu:20.04), артефакты ОС;
+            сводный джоб release-summary — `SHA256SUMS` и черновик релиза (на теге)
 ```
 
 Любой PR — зелёные `lint` и `test` на трёх ОС. Бенчмарки не блокируют, но регрессия
@@ -53,11 +55,13 @@ package   → по тегу v*: сборка, подпись, публикаци
 ## 5. Подпись
 
 - Windows: Authenticode (`signtool /fd SHA256` с timestamp), сертификат в секретах CI:
-  `WINDOWS_CERT_PFX` и `WINDOWS_CERT_PASSWORD`. Без секретов или с `-NoSign`/
-  `--no-sign` собирается неподписанный артефакт (решение 5), это пишется в лог.
+  `WINDOWS_CERT_PFX` (base64-кодированный `.pfx`, CI декодирует во временный файл)
+  и `WINDOWS_CERT_PASSWORD`. Без секретов или с `-NoSign`/`--no-sign` собирается
+  неподписанный артефакт (решение 5), это пишется в лог.
 - macOS: `codesign --force --deep --options runtime` с `APPLE_SIGN_IDENTITY`
-  (сертификат из `APPLE_CERT_P12`/`APPLE_CERT_PASSWORD` импортируется во временную
-  связку ключей), затем `xcrun notarytool submit --wait` + `xcrun stapler staple`
+  (сертификат из `APPLE_CERT_P12` — base64-кодированный `.p12`, CI декодирует во
+  временный файл, — и `APPLE_CERT_PASSWORD` импортируется во временную связку ключей),
+  затем `xcrun notarytool submit --wait` + `xcrun stapler staple`
   при `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`. Без секретов или с
   `--no-sign` собирается неподписанный артефакт (решение 5), это пишется в лог;
   частично заданные секреты — ошибка. Микрофон и прочие entitlements не нужны:

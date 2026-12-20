@@ -23,9 +23,9 @@
 | | Требования |
 |---|---|
 | Rust | Ставится через [rustup](https://rustup.rs/). Версия зафиксирована в `rust-toolchain.toml` (`1.100.1`) — `rustup` поставит её сама при первом `cargo build`. |
-| Windows | Visual Studio Build Tools 2022 (или Visual Studio 2022) с рабочей нагрузкой «Разработка классических приложений на C++». Release собирается со статическим CRT (`RUSTFLAGS=-C target-feature=+crt-static`), поэтому Microsoft Visual C++ Redistributable при запуске не нужен. Упаковка — `cargo run -p xtask -- package --no-sign`, скрипты и иконка — в `packaging/`. |
-| Linux | Пакеты `libasound2-dev` (ALSA), `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`. В runtime нужны системные библиотеки ALSA и графики: X11 или Wayland и Vulkan либо OpenGL ES (на чистой системе — `mesa-vulkan-drivers` или `libgl1-mesa-dri`). |
-| macOS | Xcode Command Line Tools. |
+| Windows | Visual Studio Build Tools 2022 (или Visual Studio 2022) с рабочей нагрузкой «Разработка классических приложений на C++». Release собирается со статическим CRT (`RUSTFLAGS=-C target-feature=+crt-static`), поэтому Microsoft Visual C++ Redistributable при запуске не нужен. Для упаковки (`.msi`/`.zip`) — WiX Toolset v3 и `signtool.exe` (Windows SDK) для подписи; запуск — `cargo run -p xtask -- package --no-sign`. |
+| Linux | Пакеты `libasound2-dev` (ALSA), `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`. В runtime нужны системные библиотеки ALSA и графики: X11 или Wayland и Vulkan либо OpenGL ES (на чистой системе — `mesa-vulkan-drivers` или `libgl1-mesa-dri`). Для упаковки (`.AppImage`/`.deb`) — `ubuntu:20.04` (glibc 2.31), `dpkg-dev`, `appimagetool`, `linuxdeploy`. |
+| macOS | Xcode Command Line Tools. Для universal-упаковки — `rustup target add aarch64-apple-darwin x86_64-apple-darwin`. |
 
 ### Собрать
 
@@ -53,9 +53,12 @@ $env:RUSTFLAGS='-C target-feature=+crt-static'
 cargo build --release -p gladplayer-app
 ```
 
-Релизные артефакты (`.msi`/`.zip`, `.dmg`, `.AppImage`/`.deb`) собираются
-командой `cargo run -p xtask -- package --no-sign`; скрипты упаковки и
-генератор иконки лежат в `packaging/`.
+Релизные артефакты (`.msi`/`.zip`, `.dmg`/`.app`, `.AppImage`/`.deb`) собираются
+командой `cargo run -p xtask -- package --no-sign`; скрипты упаковки, генератор
+иконки, переменные и секреты подписи описаны в `packaging/` (`packaging/README.md`).
+Артефакты складываются в `target/package`. В CI упаковка запускается на теге `v*` и
+по `workflow_dispatch`: матрица Windows/macOS/Linux, общий `SHA256SUMS` и черновик
+релиза на теге.
 
 ### Запустить
 
