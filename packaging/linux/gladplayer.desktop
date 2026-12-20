@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GladPlayer
+Comment=Минималистичный аудиоплеер
+Exec=gladplayer-app
+Icon=gladplayer
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/wav;audio/mp4;audio/aac;
+StartupWMClass=GladPlayer
