@@ -45,17 +45,21 @@ fn stack_order_is_player_eq_playlist() {
 }
 
 #[test]
-fn stack_gap_is_eight() {
+fn stack_windows_touch() {
     let layout = stack_layout(screen(), 1.0);
     let player = layout[0].1;
     let equalizer = layout[1].1;
     let playlist = layout[2].1;
 
-    assert_eq!(equalizer.y - (player.y + WindowKind::Player.size().y), 8.0);
+    assert_eq!(
+        equalizer.y - (player.y + WindowKind::Player.size().y),
+        theme::size::WINDOW_GAP
+    );
     assert_eq!(
         playlist.y - (equalizer.y + WindowKind::Equalizer.size().y),
-        8.0
+        theme::size::WINDOW_GAP
     );
+    assert_eq!(theme::size::WINDOW_GAP, 0.0, "окна встают вплотную");
 }
 
 #[test]
@@ -84,8 +88,8 @@ fn stack_is_on_the_physical_pixel_grid_at_fractional_scales() {
 fn unit_scale_keeps_existing_numbers() {
     let layout = stack_layout(screen(), 1.0);
 
-    assert_eq!(layout[0].1, pos2(1492.0, 404.0));
-    assert_eq!(layout[1].1, pos2(1492.0, 582.0));
+    assert_eq!(layout[0].1, pos2(1492.0, 420.0));
+    assert_eq!(layout[1].1, pos2(1492.0, 590.0));
     assert_eq!(layout[2].1, pos2(1492.0, 780.0));
 }
 
