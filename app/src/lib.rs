@@ -16,6 +16,7 @@ pub mod layout;
 pub mod library_client;
 pub mod media;
 pub mod native_dialog;
+pub mod raise;
 pub mod reveal;
 pub mod session;
 pub mod startup;

@@ -66,8 +66,9 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 
 [workspace.lints.rust]
-# Узкий unsafe разрешён только в медиа-бэкендах (ADR-0027):
-# `#[allow(unsafe_code)]` в `app/src/media/{windows,macos}.rs`.
+# Узкий unsafe разрешён только в медиа-бэкендах (ADR-0027) и в поднятии
+# группы окон (ADR-0029): `#[allow(unsafe_code)]` в
+# `app/src/media/{windows,macos}.rs` и `app/src/raise.rs`.
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
 missing_docs = "warn"

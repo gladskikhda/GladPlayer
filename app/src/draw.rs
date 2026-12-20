@@ -79,6 +79,7 @@ pub fn draw_window(
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
             crate::window::handle_window_drag(ctx, spec.kind, state, &outcome.drag);
+            crate::window::handle_group_raise(ctx, spec.kind, state);
             let now = Instant::now();
             {
                 let mut guard = lock(state);
@@ -982,6 +983,11 @@ fn apply_playlist_action(
                 // Идёт обход: на месте кнопки «+ ФАЙЛ/ПАПКА» — «Отмена» (§4.2).
                 state.start_scan();
             }
+            // Результат обхода забирает корневой проход (`pump_library`), а
+            // дроп пришёл в окно плейлиста — дочерний вьюпорт. Без
+            // пробуждения корня список обновился бы только после
+            // следующего события главного окна (`docs/05-playlist.md` §2).
+            ctx.request_repaint_of(ViewportId::ROOT);
             changed = true;
         }
         PlaylistAction::None => {}
@@ -2308,6 +2314,37 @@ mod tests {
         assert!(
             woke_root(&seen),
             "открытие окна ОС из окна плейлиста должно будить корневой вьюпорт"
+        );
+    }
+
+    /// Файлы, брошенные в окно плейлиста, отправляют обход из дочернего
+    /// вьюпорта. Результат обхода забирает корневой проход приложения,
+    /// поэтому дроп должен будить корневой вьюпорт — иначе список обновится
+    /// только после события главного окна (`docs/05-playlist.md` §2).
+    #[test]
+    fn dropped_files_wake_the_root_viewport() {
+        let ctx = egui::Context::default();
+        let seen = record_repaints(&ctx);
+        let mut state = AppState::default();
+        let (client, library) = clients();
+
+        let _ = ctx.run(playlist_input(), |ctx| {
+            apply_playlist_action(
+                ctx,
+                &mut state,
+                PlaylistAction::FilesDropped {
+                    paths: vec![PathBuf::from("/music")],
+                    index: None,
+                },
+                &data(),
+                &client,
+                &library,
+            );
+        });
+
+        assert!(
+            woke_root(&seen),
+            "дроп файлов в окне плейлиста должен будить корневой вьюпорт"
         );
     }
 

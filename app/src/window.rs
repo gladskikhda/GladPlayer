@@ -647,6 +647,60 @@ fn about_position(ctx: &egui::Context, supported: bool) -> Option<Pos2> {
     ))
 }
 
+/// Поднять прилипшую группу, когда окно получило фокус.
+///
+/// Прилипшие окна ведут себя как одно окно (`docs/02-ui-spec.md` §5):
+/// нажатие на любое из них поднимает всю группу на передний план. Смена
+/// фокуса приходит в каждый вьюпорт отдельно, поэтому предыдущее окно
+/// помнит состояние (`AppState::focused_window`).
+pub fn handle_group_raise(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
+    let focused = ctx.input(|input| input.viewport().focused.unwrap_or(false));
+    let raise = {
+        let mut guard = lock(state);
+        if focused {
+            if guard.focused_window == Some(kind) {
+                false
+            } else {
+                guard.focused_window = Some(kind);
+                true
+            }
+        } else {
+            if guard.focused_window == Some(kind) {
+                guard.focused_window = None;
+            }
+            false
+        }
+    };
+    if !raise {
+        return;
+    }
+    let group = {
+        let guard = lock(state);
+        let pp = ctx.pixels_per_point();
+        let area = draw::monitor_area(ctx);
+        let visible: Vec<WindowKind> = WindowKind::STACK
+            .iter()
+            .copied()
+            .filter(|candidate| window_visible(&guard, *candidate))
+            .collect();
+        let rects: Vec<(WindowKind, egui::Rect)> = current_positions(&guard.geometry, area, pp)
+            .into_iter()
+            .filter(|(candidate, _)| visible.contains(candidate))
+            .map(|(kind, position)| {
+                (
+                    kind,
+                    egui::Rect::from_min_size(
+                        position,
+                        layout::window_size(kind, &guard.geometry, pp),
+                    ),
+                )
+            })
+            .collect();
+        layout::attached_group(kind, &rects, theme::size::SNAP_DISTANCE)
+    };
+    crate::raise::raise_group(&group, kind);
+}
+
 /// Обработать перетаскивание окна за титул.
 ///
 /// Окно двигаем сами (`OuterPosition`), а не через `StartDrag`: так виден
