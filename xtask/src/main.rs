@@ -242,16 +242,12 @@ fn run_package(args: &[String]) -> ExitCode {
     };
     match package::run(&root, os, no_sign) {
         Ok(artifacts) => {
-            let entries: Vec<(String, PathBuf)> = artifacts
-                .iter()
-                .filter_map(|path| {
-                    let name = path.file_name()?.to_string_lossy().into_owned();
-                    Some((name, path.clone()))
-                })
-                .collect();
-            for (name, path) in &entries {
-                println!("{name}: {}", path.display());
+            for path in &artifacts {
+                if let Some(name) = path.file_name() {
+                    println!("{}: {}", name.to_string_lossy(), path.display());
+                }
             }
+            let entries = package::file_entries(&artifacts);
             match package::sha256sums(&entries) {
                 Ok(sums) => print!("{sums}"),
                 Err(error) => {

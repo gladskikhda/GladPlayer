@@ -69,6 +69,21 @@ pub fn sha256sums(entries: &[(String, PathBuf)]) -> Result<String, String> {
     Ok(output)
 }
 
+/// Записи для `SHA256SUMS`: только обычные файлы.
+///
+/// На macOS в перечень артефактов входит каталог `GladPlayer.app` — у него нет
+/// хеша файла, поэтому в суммы попадает только `.dmg`.
+pub fn file_entries(artifacts: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    artifacts
+        .iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((name, path.clone()))
+        })
+        .collect()
+}
+
 /// Путь к скрипту упаковки платформы.
 fn script_path(root: &Path, os: PackageOs) -> PathBuf {
     match os {
@@ -353,6 +368,21 @@ mod tests {
             text,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  abc.txt\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_entries_skip_directories() {
+        let dir = temp_dir("entries");
+        let file = dir.join("GladPlayer-0.1.0-x64.msi");
+        std::fs::write(&file, b"data").expect("файл записан");
+        let app = dir.join("GladPlayer.app");
+        std::fs::create_dir_all(&app).expect("каталог создан");
+
+        let entries = file_entries(&[app, file]);
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "GladPlayer-0.1.0-x64.msi");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
