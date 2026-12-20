@@ -33,6 +33,11 @@ windows = { version = "0.61.3", features = ["Media", "Foundation", "Win32_System
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "25.0", default-features = false, features = ["metal", "wgsl"] }
+# MPRemoteCommandCenter/MPNowPlayingInfoCenter (M5-2, ADR-0027): версии уже в
+# Cargo.lock транзитивно через rfd/egui; лицензии MIT/Apache-2.0.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSObject", "NSString", "NSValue"] }
+block2 = "0.6.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "25.0", default-features = false, features = ["vulkan", "gles", "wgsl"] }
