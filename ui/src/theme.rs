@@ -209,8 +209,8 @@ pub mod size {
     pub const PANEL_MENU_HEIGHT: f32 = 36.0;
     /// Высота титульной полосы окна.
     pub const WINDOW_TITLE_HEIGHT: f32 = 29.0;
-    /// Зазор между окнами при раскладке по умолчанию.
-    pub const WINDOW_GAP: f32 = 8.0;
+    /// Зазор между окнами: прилипшие окна встают вплотную, без просвета.
+    pub const WINDOW_GAP: f32 = 0.0;
     /// Расстояние прилипания к краям.
     pub const SNAP_DISTANCE: f32 = 8.0;
 
