@@ -766,6 +766,9 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
     // чистая функция `visible_range` (INV-10).
     let row_height = theme::size::list_row_height(state.density);
     let list_height = playlist_rows::list_height(ui.max_rect().height());
+    // Смена трека (окончание, «вперёд»/«назад», медиа-виджет): строка
+    // нового трека должна быть в окне и выделена (`docs/05-playlist.md` §4).
+    state.follow_current_track(row_height, list_height);
     let total_rows = state.playlist.visible().len();
     let content_height = total_rows as f32 * row_height;
     // Смещение держим в границах содержимого: список мог сократиться (фильтр,

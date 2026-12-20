@@ -310,6 +310,12 @@ pub struct AppState {
     /// Прокрутка — часть состояния интерфейса (INV-5): виджет сообщает о
     /// ней действием, а решение принимает приложение.
     pub playlist_scroll: f32,
+    /// Играющий трек, к которому список уже прокручен и выделен (INV-5).
+    ///
+    /// По смене трека список прокручивается к новой строке и выделяет её
+    /// (`docs/05-playlist.md` §4); поле не даёт повторной прокрутке
+    /// сбросить выделение, когда трек не менялся (`RepeatOne`).
+    pub followed_track: Option<TrackId>,
     /// Текст в поле поиска: значение поля — источник истины (INV-5).
     pub search_input: String,
     /// Момент последнего изменения текста поиска: по нему считается
@@ -420,6 +426,7 @@ impl Default for AppState {
             previous_position: Duration::ZERO,
             ended: false,
             playlist_scroll: 0.0,
+            followed_track: None,
             search_input: String::new(),
             search_changed_at: None,
             search_applied: None,
@@ -850,6 +857,58 @@ impl AppState {
     pub fn scroll_playlist(&mut self, delta: f32, content_height: f32, list_height: f32) {
         self.playlist_scroll -= delta;
         self.clamp_playlist_scroll(content_height, list_height);
+    }
+
+    /// Ждёт ли список перехода к новому играющему треку.
+    ///
+    /// Корневой проход спрашивает это, чтобы разбудить окно плейлиста: сама
+    /// прокрутка считается в кадре плейлиста по фактической высоте списка
+    /// (`follow_current_track`).
+    pub fn current_track_changed(&self) -> bool {
+        self.playlist
+            .current()
+            .map(|track| track.id)
+            .is_some_and(|id| self.followed_track != Some(id))
+    }
+
+    /// Проследить за сменой играющего трека: выделить и прокрутить к нему.
+    ///
+    /// Нужно при окончании трека, переходе «вперёд»/«назад», выборе из
+    /// медиа-виджета и двойном клике по строке (`docs/05-playlist.md` §4):
+    /// новая строка должна быть видна в окне и выделена. Трек, скрытый
+    /// активным фильтром, не выделяется: прокрутить к нему некуда, а
+    /// выделение скрытой строки сбило бы операции над видимым списком.
+    ///
+    /// `row_height` — высота строки, `list_height` — высота области списка,
+    /// px. `true` — состояние изменилось и нужен кадр.
+    pub fn follow_current_track(&mut self, row_height: f32, list_height: f32) -> bool {
+        let Some(id) = self.playlist.current().map(|track| track.id) else {
+            return false;
+        };
+        if self.followed_track == Some(id) {
+            return false;
+        }
+        self.followed_track = Some(id);
+        let Some(position) = self.visible_position(id) else {
+            return false;
+        };
+        self.playlist.select(id);
+        self.selection_anchor = Some(id);
+        if row_height > 0.0 && list_height > 0.0 {
+            let top = position as f32 * row_height;
+            let bottom = top + row_height;
+            let target = if top < self.playlist_scroll {
+                top
+            } else if bottom > self.playlist_scroll + list_height {
+                bottom - list_height
+            } else {
+                self.playlist_scroll
+            };
+            let content_height = self.playlist.visible().len() as f32 * row_height;
+            let max = (content_height - list_height).max(0.0);
+            self.playlist_scroll = target.clamp(0.0, max);
+        }
+        true
     }
 
     /// Ограничить смещение прокрутки полной высотой содержимого.
@@ -1474,6 +1533,89 @@ mod tests {
         state.clamp_playlist_scroll(300.0, 200.0);
 
         assert_eq!(state.playlist_scroll, 100.0, "смещение в границах списка");
+    }
+
+    /// Новый играющий трек ниже окна: список прокручивается к нему и
+    /// выделяет его (`docs/05-playlist.md` §4).
+    #[test]
+    fn a_new_current_track_scrolls_into_view_and_is_selected() {
+        let mut state = state_with_tracks(20);
+        let target = state.playlist.items()[15].id;
+        state.playlist.set_current(target);
+
+        assert!(state.current_track_changed(), "смена трека замечена");
+        let changed = state.follow_current_track(28.0, 280.0);
+
+        assert!(changed, "следование изменило состояние");
+        assert!(!state.current_track_changed(), "трек уже прослежен");
+        // Строка 15: 15*28=420..448, окно 280 — сдвиг 448-280=168.
+        assert_eq!(state.playlist_scroll, 168.0, "строка не попала в окно");
+        assert!(state.playlist.is_selected(target), "новый трек не выделен");
+        assert_eq!(state.selection_anchor, Some(target), "якорь не на треке");
+    }
+
+    /// Новый трек выше окна: прокрутка возвращает строку у верха.
+    #[test]
+    fn a_new_current_track_above_the_viewport_scrolls_up() {
+        let mut state = state_with_tracks(20);
+        state.playlist_scroll = 300.0;
+        let target = state.playlist.items()[2].id;
+        state.playlist.set_current(target);
+
+        let changed = state.follow_current_track(28.0, 280.0);
+
+        assert!(changed, "следование изменило состояние");
+        assert_eq!(state.playlist_scroll, 56.0, "строка не встала у верха");
+    }
+
+    /// Трек уже виден: прокрутка не дёргается, выделение обновляется.
+    #[test]
+    fn a_visible_current_track_is_selected_without_scrolling() {
+        let mut state = state_with_tracks(20);
+        let target = state.playlist.items()[2].id;
+        state.playlist.set_current(target);
+
+        let changed = state.follow_current_track(28.0, 280.0);
+
+        assert!(changed, "следование изменило состояние");
+        assert_eq!(state.playlist_scroll, 0.0, "видимая строка — без прокрутки");
+        assert!(state.playlist.is_selected(target), "трек не выделен");
+    }
+
+    /// Повтор того же трека (`RepeatOne`) не сбрасывает выделение и
+    /// прокрутку пользователя.
+    #[test]
+    fn repeat_one_does_not_reset_selection() {
+        let mut state = state_with_tracks(20);
+        let target = state.playlist.items()[10].id;
+        let other = state.playlist.items()[0].id;
+        state.playlist.set_current(target);
+        assert!(state.follow_current_track(28.0, 280.0));
+        state.playlist.select(other);
+        state.playlist_scroll = 0.0;
+
+        let changed = state.follow_current_track(28.0, 280.0);
+
+        assert!(!changed, "трек не сменился");
+        assert!(state.playlist.is_selected(other), "выделение сброшено");
+        assert_eq!(state.playlist_scroll, 0.0, "прокрутка сброшена");
+    }
+
+    /// Строка скрыта фильтром: прокрутить к ней некуда, выделение не трогаем.
+    #[test]
+    fn a_filtered_out_current_track_is_not_selected() {
+        let mut state = state_with_tracks(20);
+        let target = state.playlist.items()[15].id;
+        let shown = state.playlist.items()[19].id;
+        state.playlist.set_current(target);
+        state.playlist.select(shown);
+        state.set_search_input(query_for_last_track(20));
+        state.apply_pending_search();
+
+        let changed = state.follow_current_track(28.0, 280.0);
+
+        assert!(!changed, "скрытый трек не прокручивается");
+        assert!(state.playlist.is_selected(shown), "выделение не тронуто");
     }
 
     /// Плейлист с заданным числом треков: имена считаются от нуля.

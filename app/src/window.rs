@@ -557,6 +557,14 @@ impl App for PlayerApp {
             &self.client,
             &self.library,
         );
+        // Смена трека происходит и в корневом проходе (окончание трека,
+        // медиа-клавиши, кнопки плеера): окно плейлиста надо разбудить,
+        // чтобы оно прокрутилось к новой строке и выделило её
+        // (`docs/05-playlist.md` §4). Прокрутку считает кадр плейлиста по
+        // фактической высоте списка (`draw::playlist_data`).
+        if lock(&self.state).current_track_changed() {
+            request_playlist_repaint(ctx, &lock(&self.state));
+        }
         self.ensure_on_screen(ctx);
         track_geometry(ctx, WindowKind::Player, &self.state);
         self.save_if_needed(ctx);
