@@ -27,6 +27,7 @@ require_tool() {
 
 require_tool cargo 'установите Rust toolchain'
 require_tool lipo 'нужен Xcode Command Line Tools'
+require_tool strip 'нужен Xcode Command Line Tools'
 require_tool hdiutil 'нужен macOS'
 
 # Версия из [workspace.package] корневого Cargo.toml.
@@ -65,6 +66,8 @@ mkdir -p "$out_dir"
 app="$out_dir/GladPlayer.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
+strip -x "$arm_bin"
+strip -x "$x86_bin"
 lipo -create "$arm_bin" "$x86_bin" -output "$app/Contents/MacOS/gladplayer-app"
 chmod +x "$app/Contents/MacOS/gladplayer-app"
 lipo -info "$app/Contents/MacOS/gladplayer-app"
@@ -143,7 +146,7 @@ mkdir -p "$staging"
 cp -R "$app" "$staging/GladPlayer.app"
 ln -s /Applications "$staging/Applications"
 dmg="$out_dir/GladPlayer-$version-universal.dmg"
-hdiutil create -volname GladPlayer -srcfolder "$staging" -ov -format UDZO "$dmg"
+hdiutil create -volname GladPlayer -srcfolder "$staging" -ov -format UDZO -imagekey zlib-level=9 "$dmg"
 rm -rf "$staging"
 
 if [ "$signing" -eq 1 ]; then
