@@ -192,6 +192,17 @@ pub struct ContextMenu {
     pub pos: Pos2,
 }
 
+/// Активное перетаскивание окна за титул.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowDrag {
+    /// Какое окно тянут.
+    pub kind: WindowKind,
+    /// Глобальная позиция курсора на прошлом кадре перетаскивания.
+    pub last_cursor: Pos2,
+    /// `Alt` — двигать только это окно, без прилипания и группы.
+    pub detached: bool,
+}
+
 /// Состояние приложения.
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -219,10 +230,8 @@ pub struct AppState {
     pub playlist_restore: Option<WindowBox>,
     /// Признак несохранённой геометрии.
     pub dirty: bool,
-    /// Окно, которое сейчас тянут за титул (INV-5).
-    ///
-    /// Пока тянется главное окно, остальные окна сдвигаются вместе с ним.
-    pub drag: Option<WindowKind>,
+    /// Активное перетаскивание окна (INV-5).
+    pub drag: Option<WindowDrag>,
     /// Состояние транспорта: что делает движок сейчас.
     pub transport: Transport,
     /// Текущая позиция воспроизведения.

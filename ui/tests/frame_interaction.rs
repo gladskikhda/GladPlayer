@@ -48,13 +48,20 @@ fn release(harness: &mut Harness<'_>, pos: egui::Pos2) {
 /// Рамка в headless-окне, прямоугольник, который она заняла, и действие,
 /// запрошенное кнопками в последнем кадре.
 fn frame() -> (Harness<'static>, egui::Rect, Arc<Mutex<FrameAction>>) {
+    frame_with_native_drag(true)
+}
+
+/// Рамка с заданным режимом перетаскивания.
+fn frame_with_native_drag(native: bool) -> (Harness<'static>, egui::Rect, Arc<Mutex<FrameAction>>) {
     let captured: Arc<Mutex<Option<egui::Rect>>> = Arc::new(Mutex::new(None));
     let action: Arc<Mutex<FrameAction>> = Arc::new(Mutex::new(FrameAction::None));
     let sink = Arc::clone(&captured);
     let action_sink = Arc::clone(&action);
     let mut harness = Harness::new_ui(move |ui| {
         *sink.lock().expect("замок не отравлен") = Some(ui.max_rect());
-        let outcome = WindowFrame::new("Player").show(ui, &theme::DARK);
+        let outcome = WindowFrame::new("Player")
+            .with_native_drag(native)
+            .show(ui, &theme::DARK);
         *action_sink.lock().expect("замок не отравлен") = outcome.action;
     });
     harness.run();
@@ -120,6 +127,29 @@ fn title_bar_drag_requests_start_drag() {
             .iter()
             .any(|command| matches!(command, egui::ViewportCommand::StartDrag)),
         "перетаскивание за титул должно отправлять ViewportCommand::StartDrag"
+    );
+}
+
+/// Без нативного drag (три окна приложения) рамка не шлёт `StartDrag`:
+/// перетаскиванием управляет `app`.
+#[test]
+fn title_bar_without_native_drag_does_not_start_drag() {
+    let (mut harness, window, _action) = frame_with_native_drag(false);
+    let start = egui::pos2(window.left() + 120.0, title_bar_y(window));
+    let end = egui::pos2(window.left() + 240.0, window.top() + 75.0);
+
+    press(&mut harness, start);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(end));
+    harness.step();
+
+    assert!(
+        !commands(&harness)
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag)),
+        "без нативного drag команда StartDrag не отправляется"
     );
 }
 

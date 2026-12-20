@@ -75,6 +75,7 @@ pub fn draw_window(
             // в golden-снимках: один код на оба случая.
             let outcome = WindowFrame::new(i18n::t(spec.title_key))
                 .with_maximize(spec.kind == WindowKind::Playlist)
+                .with_native_drag(false)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
             crate::window::handle_window_drag(ctx, spec.kind, state, &outcome.drag);
