@@ -17,6 +17,10 @@ slate/
 `audio → store` (только чтение настроек). Обратных рёбер нет. `ui` не знает про `cpal`,
 `audio` не знает про `egui`.
 
+`xtask` — служебные команды `lint-tokens`, `lint-i18n`, `plan-check`, `fixtures`,
+`bench-start`, `bench-report` и `package` (запуск `packaging/<os>/package.*` текущей
+ОС и печать имён артефактов с SHA256).
+
 ## 2. Потоки
 
 ```

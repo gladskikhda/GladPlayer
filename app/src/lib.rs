@@ -11,6 +11,7 @@ pub mod draw;
 pub mod eq_input;
 pub mod eq_presets;
 pub mod fonts;
+pub mod icon;
 pub mod layout;
 pub mod library_client;
 pub mod media;

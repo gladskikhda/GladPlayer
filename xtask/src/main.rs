@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use xtask::{
-    bench_report, bench_start, fixtures, lint_i18n, lint_tokens, plan_check, workspace_root,
+    bench_report, bench_start, fixtures, lint_i18n, lint_tokens, package, plan_check,
+    workspace_root,
 };
 
 /// Команда `lint-tokens`: цвет вне `ui::theme` — нарушение INV-1.
@@ -219,6 +220,55 @@ fn run_bench_report(args: &[String]) -> ExitCode {
     }
 }
 
+/// Команда `package`: собрать релизные артефакты текущей ОС.
+fn run_package(args: &[String]) -> ExitCode {
+    let mut no_sign = false;
+    for arg in args {
+        match arg.as_str() {
+            "--no-sign" => no_sign = true,
+            other => {
+                eprintln!("package: неизвестный параметр: {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let root = workspace_root();
+    let os = match package::current_os() {
+        Ok(os) => os,
+        Err(error) => {
+            eprintln!("package: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match package::run(&root, os, no_sign) {
+        Ok(artifacts) => {
+            let entries: Vec<(String, PathBuf)> = artifacts
+                .iter()
+                .filter_map(|path| {
+                    let name = path.file_name()?.to_string_lossy().into_owned();
+                    Some((name, path.clone()))
+                })
+                .collect();
+            for (name, path) in &entries {
+                println!("{name}: {}", path.display());
+            }
+            match package::sha256sums(&entries) {
+                Ok(sums) => print!("{sums}"),
+                Err(error) => {
+                    eprintln!("package: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            println!("package: артефактов — {}", artifacts.len());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("package: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn usage() {
     println!("Использование: cargo run -p xtask -- <команда>");
     println!();
@@ -229,6 +279,7 @@ fn usage() {
     println!("  fixtures      собрать набор тестовых файлов в target/fixtures");
     println!("  bench-start   измерить холодный старт (медиана прогонов, порог 300 мс)");
     println!("  bench-report  сравнить метрики Criterion с бюджетами (--dir, --out)");
+    println!("  package       собрать релизные артефакты текущей ОС (--no-sign)");
 }
 
 fn main() -> ExitCode {
@@ -240,6 +291,7 @@ fn main() -> ExitCode {
         Some("fixtures") => fixtures(),
         Some("bench-start") => run_bench_start(&args[1..]),
         Some("bench-report") => run_bench_report(&args[1..]),
+        Some("package") => run_package(&args[1..]),
         Some("help" | "--help" | "-h") => {
             usage();
             ExitCode::SUCCESS

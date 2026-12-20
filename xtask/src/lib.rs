@@ -10,6 +10,7 @@ pub mod bench_start;
 pub mod fixtures;
 pub mod lint_i18n;
 pub mod lint_tokens;
+pub mod package;
 pub mod plan_check;
 
 /// Корень workspace: ближайший каталог вверх с секцией `[workspace]`.
