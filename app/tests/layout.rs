@@ -7,9 +7,9 @@ use std::ptr::NonNull;
 
 use egui::{Rect, Vec2, pos2};
 use gladplayer_app::layout::{
-    ResizeEdge, WindowGeometry, WindowKind, apply_window_position, display_supports_positions,
-    edge_at, edge_strips, positions, resize, saved_window_position, snap_position, stack_layout,
-    window_size,
+    ResizeEdge, WindowGeometry, WindowKind, apply_window_position, attached, attached_group,
+    display_supports_positions, edge_at, edge_strips, positions, resize, saved_window_position,
+    snap_group, stack_layout, window_size,
 };
 use gladplayer_store::Config;
 use gladplayer_ui::theme;
@@ -382,69 +382,136 @@ fn edge_strips_cover_all_three_edges() {
     );
 }
 
-/// Окно прилипает к краю другого окна, если оно ближе 8 px.
+/// Окно прилипло: выровнено по краю и стоит вплотную/с зазором не больше 8.
 #[test]
-fn a_window_snaps_to_the_edge_of_another_window() {
+fn attached_windows_are_aligned_and_close() {
     let player = Rect::from_min_size(pos2(100.0, 100.0), WindowKind::Player.size());
-    // Плейлист почти под плеером: зазор 3 px вместо 0.
-    let position = pos2(100.0, player.bottom() + 3.0);
+    let below = Rect::from_min_size(
+        pos2(100.0, player.bottom() + theme::size::WINDOW_GAP),
+        WindowKind::Equalizer.size(),
+    );
+    let shifted = below.translate(Vec2::new(5.0, 0.0));
+    let far = below.translate(Vec2::new(0.0, 30.0));
 
-    let snapped = snap_position(
-        position,
-        WindowKind::Playlist.size(),
-        &[player],
+    assert!(attached(player, below, theme::size::SNAP_DISTANCE));
+    assert!(!attached(player, shifted, theme::size::SNAP_DISTANCE));
+    assert!(!attached(player, far, theme::size::SNAP_DISTANCE));
+}
+
+/// Группа окон — связная компонента прилипших окон.
+#[test]
+fn attached_group_joins_only_stuck_windows() {
+    let stack = stack_layout(screen(), 1.0);
+    let rects: Vec<(WindowKind, Rect)> = stack
+        .iter()
+        .map(|(kind, position)| (*kind, Rect::from_min_size(*position, kind.size())))
+        .collect();
+
+    assert_eq!(
+        attached_group(WindowKind::Playlist, &rects, theme::size::SNAP_DISTANCE),
+        vec![
+            WindowKind::Player,
+            WindowKind::Equalizer,
+            WindowKind::Playlist
+        ]
+    );
+
+    // Плейлист отодвинут вниз дальше зазора — он отделяется от стопки.
+    let mut detached = rects;
+    let playlist = detached
+        .iter_mut()
+        .find(|(kind, _)| *kind == WindowKind::Playlist)
+        .expect("плейлист в раскладке");
+    playlist.1 = playlist.1.translate(Vec2::new(0.0, 40.0));
+    assert_eq!(
+        attached_group(WindowKind::Playlist, &detached, theme::size::SNAP_DISTANCE),
+        vec![WindowKind::Playlist]
+    );
+    assert_eq!(
+        attached_group(WindowKind::Player, &detached, theme::size::SNAP_DISTANCE),
+        vec![WindowKind::Player, WindowKind::Equalizer]
+    );
+}
+
+/// Нижнее окно притягивается к верхнему по краю и зазору 8 px.
+#[test]
+fn snap_group_aligns_the_lower_window_to_the_upper() {
+    let player_position = pos2(100.0, 100.0);
+    let player_size = WindowKind::Player.size();
+    let playlist_size = WindowKind::Playlist.size();
+    let player_bottom = 100.0 + player_size.y;
+    let desired = pos2(104.0, player_bottom + theme::size::WINDOW_GAP + 4.0);
+
+    let delta = snap_group(
+        &[(WindowKind::Playlist, desired, playlist_size)],
+        &[(WindowKind::Player, player_position, player_size)],
         screen(),
+        theme::size::WINDOW_GAP,
+        theme::size::SNAP_DISTANCE,
         theme::size::SNAP_DISTANCE,
         1.0,
     );
 
-    assert_eq!(snapped, pos2(100.0, player.bottom()));
+    assert_eq!(delta, Vec2::new(-4.0, -4.0));
 }
 
-/// Окно прилипает к краю экрана, но не дальше порога.
+/// Группа окон прилипает к рабочей области с отступом 8 px.
 #[test]
-fn a_window_snaps_to_the_screen_edge_only_within_the_threshold() {
+fn snap_group_keeps_the_screen_margin() {
     let size = WindowKind::Playlist.size();
     let position = pos2(3.0, screen().bottom() - size.y - 3.0);
 
-    let snapped = snap_position(
-        position,
-        size,
+    let delta = snap_group(
+        &[(WindowKind::Playlist, position, size)],
         &[],
         screen(),
+        theme::size::WINDOW_GAP,
+        theme::size::SNAP_DISTANCE,
         theme::size::SNAP_DISTANCE,
         1.0,
     );
-    assert_eq!(snapped, pos2(0.0, screen().bottom() - size.y));
 
-    let far = pos2(20.0, screen().bottom() - size.y - 20.0);
+    assert_eq!(delta, Vec2::new(5.0, -5.0));
+    let far = pos2(40.0, screen().bottom() - size.y - 40.0);
     assert_eq!(
-        snap_position(far, size, &[], screen(), theme::size::SNAP_DISTANCE, 1.0),
-        far
+        snap_group(
+            &[(WindowKind::Playlist, far, size)],
+            &[],
+            screen(),
+            theme::size::WINDOW_GAP,
+            theme::size::SNAP_DISTANCE,
+            theme::size::SNAP_DISTANCE,
+            1.0,
+        ),
+        Vec2::ZERO
     );
 }
 
-/// Результат прилипания лежит на физической пиксельной сетке.
+/// Прилипание на дробном масштабе остаётся на физической пиксельной сетке.
 #[test]
-fn snap_result_is_on_the_physical_pixel_grid() {
+fn snap_group_result_is_on_the_physical_pixel_grid() {
     let pp = 1.25;
     let geometry = WindowGeometry::default();
-    let other = Rect::from_min_size(
-        pos2(100.0, 100.0),
-        window_size(WindowKind::Player, &geometry, pp),
-    );
-    let position = pos2(102.5, other.bottom() + 2.0);
+    let player_position = pos2(800.0, 200.0);
+    let player_size = window_size(WindowKind::Player, &geometry, pp);
+    let playlist_size = window_size(WindowKind::Playlist, &geometry, pp);
+    let target_left = player_position.x;
+    let target_top = player_position.y + player_size.y + theme::size::WINDOW_GAP;
+    let desired = pos2(target_left + 2.4, target_top + 3.2);
 
-    let snapped = snap_position(
-        position,
-        window_size(WindowKind::Equalizer, &geometry, pp),
-        &[other],
+    let delta = snap_group(
+        &[(WindowKind::Playlist, desired, playlist_size)],
+        &[(WindowKind::Player, player_position, player_size)],
         screen(),
+        theme::size::WINDOW_GAP,
+        theme::size::SNAP_DISTANCE,
         theme::size::SNAP_DISTANCE,
         pp,
     );
+    let snapped = pos2(desired.x + delta.x, desired.y + delta.y);
 
     assert_on_grid(snapped.x, pp);
     assert_on_grid(snapped.y, pp);
-    assert_eq!(snapped.y, other.bottom());
+    assert!((snapped.x - target_left).abs() < 1e-3);
+    assert!((snapped.y - target_top).abs() < 1e-3);
 }

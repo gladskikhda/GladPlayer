@@ -223,47 +223,130 @@ pub fn positions(
         .collect()
 }
 
-/// Прилипание окна к другим окнам и краям экрана.
+/// Допуск выравнивания краёв, логические пиксели.
 ///
-/// Проверяются ближайшие совпадения краёв: левого/правого и
-/// верхнего/нижнего. Если окно ближе `threshold` к какой-либо линии, оно
-/// притягивается к ней; иначе позиция не меняется. Результат — на
-/// физической пиксельной сетке (`docs/02-ui-spec.md` §5).
-pub fn snap_position(
-    position: Pos2,
-    size: Vec2,
-    others: &[Rect],
-    area: Rect,
+/// После приведения к пиксельной сетке совпадающие края различаются не
+/// больше чем на округление; допуск отделяет «выровнено» от «чуть сдвинуто».
+const ALIGN_TOLERANCE: f32 = 0.5;
+
+/// Вертикальный промежуток между окнами: 0, если они пересекаются.
+fn vertical_gap(a: Rect, b: Rect) -> f32 {
+    if a.bottom() <= b.top() {
+        b.top() - a.bottom()
+    } else if b.bottom() <= a.top() {
+        a.top() - b.bottom()
+    } else {
+        0.0
+    }
+}
+
+/// Прилипло ли одно окно к другому по вертикали.
+///
+/// Прилипшие окна выровнены по левому или правому краю и стоят друг под
+/// другом с зазором не больше `threshold` (`docs/02-ui-spec.md` §5).
+pub fn attached(a: Rect, b: Rect, threshold: f32) -> bool {
+    let aligned = (a.left() - b.left()).abs() <= ALIGN_TOLERANCE
+        || (a.right() - b.right()).abs() <= ALIGN_TOLERANCE;
+    if !aligned {
+        return false;
+    }
+    let gap = vertical_gap(a, b);
+    gap >= -ALIGN_TOLERANCE && gap <= threshold + ALIGN_TOLERANCE
+}
+
+/// Связная группа прилипших окон, в которую входит `kind`.
+///
+/// Если окно не в списке видимых, возвращается только оно само.
+pub fn attached_group(
+    kind: WindowKind,
+    windows: &[(WindowKind, Rect)],
     threshold: f32,
-    pixels_per_point: f32,
-) -> Pos2 {
-    let snap_axis = |value: f32, extent: f32, targets: &[f32]| -> f32 {
-        let mut best: Option<(f32, f32)> = None;
-        for edge in targets {
-            for candidate in [*edge, *edge - extent] {
-                let distance = (candidate - value).abs();
-                if distance <= threshold
-                    && best.is_none_or(|(best_distance, _)| distance < best_distance)
-                {
-                    best = Some((distance, candidate));
-                }
+) -> Vec<WindowKind> {
+    if !windows.iter().any(|(candidate, _)| *candidate == kind) {
+        return vec![kind];
+    }
+    let mut members = vec![kind];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (candidate, rect) in windows {
+            if members.contains(candidate) {
+                continue;
+            }
+            let touches = windows.iter().any(|(member, member_rect)| {
+                members.contains(member) && attached(*member_rect, *rect, threshold)
+            });
+            if touches {
+                members.push(*candidate);
+                changed = true;
             }
         }
-        best.map_or(value, |(_, candidate)| {
-            snap_pixels(candidate, pixels_per_point)
-        })
+    }
+    // Порядок — как в стеке окон, а не порядок обхода.
+    WindowKind::STACK
+        .iter()
+        .copied()
+        .filter(|candidate| members.contains(candidate))
+        .collect()
+}
+
+/// Сдвиг для магнитного прилипания группы окон.
+///
+/// Окна группы двигаются вместе. Кандидаты прилипания: выравнивание по
+/// левому/правому краю другого окна, вертикальная стопка с зазором `gap` к
+/// нему и отступ `margin` от края рабочей области. Берётся ближайший
+/// кандидат в пределах `threshold` по каждой оси отдельно; иначе ось не
+/// меняется. Результат — на физической пиксельной сетке.
+pub fn snap_group(
+    members: &[(WindowKind, Pos2, Vec2)],
+    externals: &[(WindowKind, Pos2, Vec2)],
+    area: Rect,
+    gap: f32,
+    margin: f32,
+    threshold: f32,
+    pixels_per_point: f32,
+) -> Vec2 {
+    let Some(bounds) = members
+        .iter()
+        .map(|(_, position, size)| Rect::from_min_size(*position, *size))
+        .reduce(|a, b| a.union(b))
+    else {
+        return Vec2::ZERO;
     };
 
-    let mut x_targets = vec![area.left(), area.right()];
-    let mut y_targets = vec![area.top(), area.bottom()];
-    for other in others {
-        x_targets.extend([other.left(), other.right()]);
-        y_targets.extend([other.top(), other.bottom()]);
+    let mut x_deltas = vec![
+        area.left() + margin - bounds.left(),
+        area.right() - margin - bounds.right(),
+    ];
+    let mut y_deltas = vec![
+        area.top() + margin - bounds.top(),
+        area.bottom() - margin - bounds.bottom(),
+    ];
+
+    for (_, external_position, external_size) in externals {
+        let external = Rect::from_min_size(*external_position, *external_size);
+        for (_, member_position, member_size) in members {
+            let member = Rect::from_min_size(*member_position, *member_size);
+            x_deltas.push(external.left() - member.left());
+            x_deltas.push(external.right() - member.right());
+            y_deltas.push(external.bottom() + gap - member.top());
+            y_deltas.push(external.top() - gap - member.bottom());
+        }
     }
-    Pos2::new(
-        snap_axis(position.x, size.x, &x_targets),
-        snap_axis(position.y, size.y, &y_targets),
-    )
+
+    let nearest = |deltas: Vec<f32>| -> f32 {
+        deltas
+            .into_iter()
+            .filter(|delta| delta.abs() <= threshold)
+            .min_by(|a, b| {
+                a.abs()
+                    .partial_cmp(&b.abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map_or(0.0, |delta| snap_pixels(delta, pixels_per_point))
+    };
+
+    Vec2::new(nearest(x_deltas), nearest(y_deltas))
 }
 
 /// Край окна, за который тянут.

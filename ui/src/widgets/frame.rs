@@ -103,6 +103,7 @@ pub struct FrameOutcome {
 pub struct WindowFrame {
     title: String,
     show_maximize: bool,
+    native_drag: bool,
 }
 
 impl WindowFrame {
@@ -111,12 +112,22 @@ impl WindowFrame {
         Self {
             title: title.into(),
             show_maximize: false,
+            native_drag: true,
         }
     }
 
     /// Показывать ли кнопку «развернуть» (только у плейлиста).
     pub fn with_maximize(mut self, show: bool) -> Self {
         self.show_maximize = show;
+        self
+    }
+
+    /// Перетаскивает ли окно сама ОС (`ViewportCommand::StartDrag`).
+    ///
+    /// Для трёх окон приложения выключено: перетаскиванием и прилипанием
+    /// управляет `app` через `OuterPosition`.
+    pub fn with_native_drag(mut self, native: bool) -> Self {
+        self.native_drag = native;
         self
     }
 
@@ -166,7 +177,7 @@ impl WindowFrame {
             ui.id().with("title_bar"),
             Sense::click_and_drag(),
         );
-        if drag.drag_started() {
+        if self.native_drag && drag.drag_started() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         FrameOutcome { drag, action }
