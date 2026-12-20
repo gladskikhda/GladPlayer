@@ -232,6 +232,11 @@ pub struct AppState {
     pub dirty: bool,
     /// Активное перетаскивание окна (INV-5).
     pub drag: Option<WindowDrag>,
+    /// Окно, которое последним получило фокус (INV-5).
+    ///
+    /// По смене фокуса прилипшая группа поднимается на передний план
+    /// (`app/src/raise.rs`).
+    pub focused_window: Option<WindowKind>,
     /// Состояние транспорта: что делает движок сейчас.
     pub transport: Transport,
     /// Текущая позиция воспроизведения.
@@ -386,6 +391,7 @@ impl Default for AppState {
             playlist_restore: None,
             dirty: false,
             drag: None,
+            focused_window: None,
             transport: Transport::Stopped,
             position: Duration::ZERO,
             duration: None,

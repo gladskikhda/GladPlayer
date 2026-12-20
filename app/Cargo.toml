@@ -29,7 +29,9 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 wgpu = { version = "25.0", default-features = false, features = ["dx12", "wgsl"] }
 # SMTC (M5-2, ADR-0027): версия уже в Cargo.lock транзитивно через
 # accesskit_windows/cpal; включаются только фичи SMTC, лицензия MIT/Apache-2.0.
-windows = { version = "0.61.3", features = ["Media", "Foundation", "Win32_System_WinRT", "Win32_Foundation"] }
+# Поднятие группы прилипших окон (ADR-0029) — `Win32_UI_WindowsAndMessaging`
+# (`SetWindowPos`, `EnumWindows`); новых крейтов фича не добавляет.
+windows = { version = "0.61.3", features = ["Media", "Foundation", "Win32_System_WinRT", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "25.0", default-features = false, features = ["metal", "wgsl"] }
