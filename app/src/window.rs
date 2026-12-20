@@ -217,7 +217,8 @@ impl PlayerApp {
             )
         };
         let area = draw::monitor_area(ctx);
-        let positions = layout::positions(&geometry, area);
+        let pp = ctx.pixels_per_point();
+        let positions = layout::positions(&geometry, area, pp);
 
         for spec in [windows::EQUALIZER, windows::PLAYLIST] {
             let visible = match spec.kind {
@@ -235,7 +236,7 @@ impl PlayerApp {
                 .unwrap_or(Pos2::ZERO);
             let mut builder = ViewportBuilder::default()
                 .with_title(gladplayer_ui::i18n::t(spec.title_key))
-                .with_inner_size(layout::window_size(spec.kind, &geometry))
+                .with_inner_size(layout::window_size(spec.kind, &geometry, pp))
                 .with_decorations(false)
                 .with_resizable(spec.resizable)
                 .with_position(position);
@@ -251,9 +252,13 @@ impl PlayerApp {
             });
         }
         if show_about {
+            let about_size = egui::Vec2::new(
+                layout::round_up_pixels(about::WIDTH, pp),
+                layout::round_up_pixels(about::HEIGHT, pp),
+            );
             let mut builder = ViewportBuilder::default()
                 .with_title(i18n::t(windows::ABOUT_TITLE_KEY))
-                .with_inner_size(egui::Vec2::new(about::WIDTH, about::HEIGHT))
+                .with_inner_size(about_size)
                 .with_decorations(false)
                 .with_resizable(false);
             if !self.about_created {
@@ -300,7 +305,8 @@ impl PlayerApp {
                 return;
             }
         }
-        if let Some((_, position)) = layout::stack_layout(area).first() {
+        let pp = ctx.pixels_per_point();
+        if let Some((_, position)) = layout::stack_layout(area, pp).first() {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(*position));
         }
     }
@@ -581,25 +587,36 @@ pub fn sync_ui_config(config: &mut Config, state: &AppState) {
 
 /// Позиция окна «О программе»: по центру проигрывателя, в пределах экрана.
 fn about_position(ctx: &egui::Context) -> Option<Pos2> {
+    let pp = ctx.pixels_per_point();
     let player = ctx.input(|input| input.viewport().outer_rect)?;
     let area = draw::monitor_area(ctx);
-    let size = egui::Vec2::new(about::WIDTH, about::HEIGHT);
+    let size = egui::Vec2::new(
+        layout::round_up_pixels(about::WIDTH, pp),
+        layout::round_up_pixels(about::HEIGHT, pp),
+    );
     let centered = Pos2::new(
         player.center().x - size.x / 2.0,
         player.center().y - size.y / 2.0,
     );
     Some(Pos2::new(
-        centered
-            .x
-            .clamp(area.left(), (area.right() - size.x).max(area.left())),
-        centered
-            .y
-            .clamp(area.top(), (area.bottom() - size.y).max(area.top())),
+        layout::snap_pixels(
+            centered
+                .x
+                .clamp(area.left(), (area.right() - size.x).max(area.left())),
+            pp,
+        ),
+        layout::snap_pixels(
+            centered
+                .y
+                .clamp(area.top(), (area.bottom() - size.y).max(area.top())),
+            pp,
+        ),
     ))
 }
 
 /// Запомнить положение окна, если оно изменилось.
 fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
+    let pp = ctx.pixels_per_point();
     let (position, size) = ctx.input(|input| {
         let viewport = input.viewport();
         (
@@ -610,6 +627,16 @@ fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
     let Some(position) = position else {
         return;
     };
+    let position = Pos2::new(
+        layout::snap_pixels(position.x, pp),
+        layout::snap_pixels(position.y, pp),
+    );
+    let size = size.map(|size| {
+        egui::Vec2::new(
+            layout::round_up_pixels(size.x, pp),
+            layout::round_up_pixels(size.y, pp),
+        )
+    });
     let changed = {
         let mut state = lock(state);
         let changed = {

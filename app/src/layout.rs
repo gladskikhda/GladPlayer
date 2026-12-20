@@ -1,7 +1,9 @@
 //! Раскладка окон и ресайз: чистые функции без GUI (docs/02-ui-spec.md, §5).
 //!
 //! Все размеры — из токенов `ui::theme` (INV-2), координаты — логические
-//! пункты (ui points), как в `ViewportInfo::outer_rect`.
+//! пункты (ui points), как в `ViewportInfo::outer_rect`. На дробном
+//! масштабе (125/150/200 %) логические координаты приводятся к физической
+//! пиксельной сетке, иначе края окон и текст размываются.
 
 use egui::{Pos2, Rect, Vec2};
 use gladplayer_store::Config;
@@ -37,6 +39,26 @@ impl WindowKind {
             Self::Playlist => Vec2::new(theme::size::PLAYLIST_W, theme::size::PLAYLIST_H),
         }
     }
+}
+
+/// Привести координату к физической пиксельной сетке: ближайший пиксель.
+///
+/// При `pixels_per_point <= 0` значение не меняется.
+pub fn snap_pixels(value: f32, pixels_per_point: f32) -> f32 {
+    if pixels_per_point <= 0.0 {
+        return value;
+    }
+    (value * pixels_per_point).round() / pixels_per_point
+}
+
+/// Привести размер к физической пиксельной сетке вверх: целое число пикселей.
+///
+/// При `pixels_per_point <= 0` значение не меняется.
+pub fn round_up_pixels(value: f32, pixels_per_point: f32) -> f32 {
+    if pixels_per_point <= 0.0 {
+        return value;
+    }
+    (value * pixels_per_point).ceil() / pixels_per_point
 }
 
 /// Сохранённая геометрия окон.
@@ -84,40 +106,57 @@ fn position(x: Option<f32>, y: Option<f32>) -> Option<Pos2> {
 }
 
 /// Размер окна: у плейлиста — сохранённый, у остальных — из токенов.
-pub fn window_size(kind: WindowKind, geometry: &WindowGeometry) -> Vec2 {
-    match kind {
+///
+/// Размеры округляются вверх до целого физического пикселя, чтобы окно
+/// не стало меньше токена; размер плейлиста не ниже минимума.
+pub fn window_size(kind: WindowKind, geometry: &WindowGeometry, pixels_per_point: f32) -> Vec2 {
+    let size = match kind {
         WindowKind::Playlist => geometry.playlist_size.unwrap_or_else(|| kind.size()),
         _ => kind.size(),
-    }
+    };
+    let minimum = match kind {
+        WindowKind::Playlist => Vec2::new(theme::size::PLAYLIST_MIN_W, theme::size::PLAYLIST_MIN_H),
+        _ => size,
+    };
+    Vec2::new(
+        round_up_pixels(size.x.max(minimum.x), pixels_per_point),
+        round_up_pixels(size.y.max(minimum.y), pixels_per_point),
+    )
 }
 
 /// Позиции окон дефолтного стека: колонка в правом нижнем углу области.
 ///
 /// Зазор между окнами — `WINDOW_GAP`, отступ от края — `SNAP_DISTANCE`.
-pub fn stack_layout(area: Rect) -> Vec<(WindowKind, Pos2)> {
-    let gap = theme::size::WINDOW_GAP;
-    let margin = theme::size::SNAP_DISTANCE;
+/// Все координаты и шаги — на физической пиксельной сетке.
+pub fn stack_layout(area: Rect, pixels_per_point: f32) -> Vec<(WindowKind, Pos2)> {
+    let gap = snap_pixels(theme::size::WINDOW_GAP, pixels_per_point);
+    let margin = snap_pixels(theme::size::SNAP_DISTANCE, pixels_per_point);
     let height: f32 = WindowKind::STACK
         .iter()
-        .map(|kind| kind.size().y)
+        .map(|kind| round_up_pixels(kind.size().y, pixels_per_point))
         .sum::<f32>()
         + gap * (WindowKind::STACK.len() as f32 - 1.0);
-    let width = theme::size::PLAYER_W;
+    let width = round_up_pixels(theme::size::PLAYER_W, pixels_per_point);
 
-    let x = theme::snap(area.right() - width - margin);
-    let mut y = theme::snap(area.bottom() - height - margin);
+    let x = snap_pixels(area.right() - width - margin, pixels_per_point);
+    let mut y = snap_pixels(area.bottom() - height - margin, pixels_per_point);
 
     let mut layout = Vec::with_capacity(WindowKind::STACK.len());
     for kind in WindowKind::STACK {
         layout.push((kind, Pos2::new(x, y)));
-        y = theme::snap(y + kind.size().y + gap);
+        let step = round_up_pixels(kind.size().y, pixels_per_point) + gap;
+        y = snap_pixels(y + step, pixels_per_point);
     }
     layout
 }
 
 /// Позиции окон: сохранённые, если помещаются на экране, иначе — стек.
-pub fn positions(geometry: &WindowGeometry, area: Rect) -> Vec<(WindowKind, Pos2)> {
-    stack_layout(area)
+pub fn positions(
+    geometry: &WindowGeometry,
+    area: Rect,
+    pixels_per_point: f32,
+) -> Vec<(WindowKind, Pos2)> {
+    stack_layout(area, pixels_per_point)
         .into_iter()
         .map(|(kind, fallback)| {
             let saved = match kind {
@@ -125,12 +164,20 @@ pub fn positions(geometry: &WindowGeometry, area: Rect) -> Vec<(WindowKind, Pos2
                 WindowKind::Equalizer => geometry.equalizer,
                 WindowKind::Playlist => geometry.playlist,
             };
-            let size = window_size(kind, geometry);
+            let size = window_size(kind, geometry, pixels_per_point);
             let position = match saved {
-                Some(position) if area.contains_rect(Rect::from_min_size(position, size)) => {
-                    position
+                Some(position) => {
+                    let snapped = Pos2::new(
+                        snap_pixels(position.x, pixels_per_point),
+                        snap_pixels(position.y, pixels_per_point),
+                    );
+                    if area.contains_rect(Rect::from_min_size(snapped, size)) {
+                        snapped
+                    } else {
+                        fallback
+                    }
                 }
-                _ => fallback,
+                None => fallback,
             };
             (kind, position)
         })
@@ -216,11 +263,18 @@ pub fn edge_strips(window: Rect, thickness: f32) -> [(ResizeEdge, Rect); 3] {
 ///
 /// Координаты — в той же системе, что и прямоугольник окна: если окно
 /// задано в координатах вьюпорта, позиция на выходе тоже локальная.
-pub fn resize(window: Rect, edge: ResizeEdge, pointer: Pos2, minimum: Vec2) -> ResizeResult {
+/// Размер и позиция привязываются к физической пиксельной сетке.
+pub fn resize(
+    window: Rect,
+    edge: ResizeEdge,
+    pointer: Pos2,
+    minimum: Vec2,
+    pixels_per_point: f32,
+) -> ResizeResult {
     match edge {
         ResizeEdge::Right => ResizeResult {
             size: Vec2::new(
-                theme::snap((pointer.x - window.left()).max(minimum.x)),
+                snap_pixels((pointer.x - window.left()).max(minimum.x), pixels_per_point),
                 window.height(),
             ),
             position: None,
@@ -228,12 +282,15 @@ pub fn resize(window: Rect, edge: ResizeEdge, pointer: Pos2, minimum: Vec2) -> R
         ResizeEdge::Bottom => ResizeResult {
             size: Vec2::new(
                 window.width(),
-                theme::snap((pointer.y - window.top()).max(minimum.y)),
+                snap_pixels((pointer.y - window.top()).max(minimum.y), pixels_per_point),
             ),
             position: None,
         },
         ResizeEdge::Left => {
-            let width = theme::snap((window.right() - pointer.x).max(minimum.x));
+            let width = snap_pixels(
+                (window.right() - pointer.x).max(minimum.x),
+                pixels_per_point,
+            );
             ResizeResult {
                 size: Vec2::new(width, window.height()),
                 position: Some(Pos2::new(window.right() - width, window.top())),
