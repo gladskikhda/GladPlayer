@@ -20,6 +20,7 @@ use gladplayer_store::{Config, WindowConfig};
 use gladplayer_ui::i18n;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::about;
+use raw_window_handle::HasDisplayHandle;
 
 use crate::audio_client::{self, AudioClient};
 use crate::brand;
@@ -149,6 +150,9 @@ impl PlayerApp {
         let mut state = AppState::from_config_with_session(&config, saved.as_ref());
         state.apply_environment();
         state.system_dark = draw::system_dark(&cc.egui_ctx);
+        // Wayland не даёт позиционировать окна (docs/07-platform.md, §6).
+        let display = cc.display_handle().ok().map(|handle| handle.as_raw());
+        state.window_positions_supported = layout::display_supports_positions(display);
         // Пользовательские пресеты нужны до сверки выбранного имени из сессии.
         state.custom_presets = eq_presets::load_custom_presets();
         state.resolve_eq_preset();
@@ -207,13 +211,14 @@ impl PlayerApp {
     /// Скрытое окно не объявляется — egui закрывает его в конце прохода.
     /// Объявлять нужно каждый проход, иначе egui сочтёт вьюпорт неиспользованным.
     fn declare_children(&mut self, ctx: &egui::Context) {
-        let (show_eq, show_playlist, show_about, geometry) = {
+        let (show_eq, show_playlist, show_about, geometry, positions_supported) = {
             let state = lock(&self.state);
             (
                 state.show_eq,
                 state.show_playlist,
                 state.show_about,
                 state.geometry,
+                state.window_positions_supported,
             )
         };
         let area = draw::monitor_area(ctx);
@@ -234,12 +239,21 @@ impl PlayerApp {
                 .find(|(kind, _)| *kind == spec.kind)
                 .map(|(_, position)| *position)
                 .unwrap_or(Pos2::ZERO);
+            let saved = match spec.kind {
+                WindowKind::Player => geometry.player,
+                WindowKind::Equalizer => geometry.equalizer,
+                WindowKind::Playlist => geometry.playlist,
+            };
             let mut builder = ViewportBuilder::default()
                 .with_title(gladplayer_ui::i18n::t(spec.title_key))
                 .with_inner_size(layout::window_size(spec.kind, &geometry, pp))
                 .with_decorations(false)
-                .with_resizable(spec.resizable)
-                .with_position(position);
+                .with_resizable(spec.resizable);
+            if let Some(position) =
+                layout::apply_window_position(saved, position, positions_supported)
+            {
+                builder = builder.with_position(position);
+            }
             if let Some(minimum) = spec.minimum {
                 builder = builder.with_min_inner_size(minimum);
             }
@@ -262,7 +276,7 @@ impl PlayerApp {
                 .with_decorations(false)
                 .with_resizable(false);
             if !self.about_created {
-                if let Some(position) = about_position(ctx) {
+                if let Some(position) = about_position(ctx, positions_supported) {
                     builder = builder.with_position(position);
                 }
                 self.about_created = true;
@@ -291,6 +305,9 @@ impl PlayerApp {
             return;
         }
         self.position_checked = true;
+        if !lock(&self.state).window_positions_supported {
+            return;
+        }
         // Размер монитора неизвестен — позицию не проверяем и не меняем.
         if ctx.input(|input| input.viewport().monitor_size.is_none()) {
             return;
@@ -586,7 +603,10 @@ pub fn sync_ui_config(config: &mut Config, state: &AppState) {
 }
 
 /// Позиция окна «О программе»: по центру проигрывателя, в пределах экрана.
-fn about_position(ctx: &egui::Context) -> Option<Pos2> {
+fn about_position(ctx: &egui::Context, supported: bool) -> Option<Pos2> {
+    if !supported {
+        return None;
+    }
     let pp = ctx.pixels_per_point();
     let player = ctx.input(|input| input.viewport().outer_rect)?;
     let area = draw::monitor_area(ctx);
@@ -627,10 +647,6 @@ fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
     let Some(position) = position else {
         return;
     };
-    let position = Pos2::new(
-        layout::snap_pixels(position.x, pp),
-        layout::snap_pixels(position.y, pp),
-    );
     let size = size.map(|size| {
         egui::Vec2::new(
             layout::round_up_pixels(size.x, pp),
@@ -639,25 +655,9 @@ fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
     });
     let changed = {
         let mut state = lock(state);
-        let changed = {
-            let geometry = &mut state.geometry;
-            match kind {
-                WindowKind::Player => set_position(&mut geometry.player, position),
-                WindowKind::Equalizer => set_position(&mut geometry.equalizer, position),
-                WindowKind::Playlist => {
-                    let moved = set_position(&mut geometry.playlist, position);
-                    let resized = match (geometry.playlist_size, size) {
-                        (Some(current), Some(size)) => current != size,
-                        (None, Some(_)) => true,
-                        _ => false,
-                    };
-                    if resized {
-                        geometry.playlist_size = size;
-                    }
-                    moved || resized
-                }
-            }
-        };
+        let supported = state.window_positions_supported;
+        let changed =
+            track_geometry_update(&mut state.geometry, kind, position, size, supported, pp);
         if changed {
             state.dirty = true;
         }
@@ -665,6 +665,46 @@ fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
     };
     if changed {
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
+/// Обновить геометрию по текущему положению и размеру окна.
+///
+/// Позиция сохраняется только на платформах с позиционированием
+/// (`saved_window_position`); размер плейлиста сохраняется всегда.
+fn track_geometry_update(
+    geometry: &mut layout::WindowGeometry,
+    kind: WindowKind,
+    position: Pos2,
+    size: Option<egui::Vec2>,
+    supported: bool,
+    pixels_per_point: f32,
+) -> bool {
+    let position = layout::saved_window_position(position, supported, pixels_per_point);
+    match kind {
+        WindowKind::Player => match position {
+            Some(position) => set_position(&mut geometry.player, position),
+            None => false,
+        },
+        WindowKind::Equalizer => match position {
+            Some(position) => set_position(&mut geometry.equalizer, position),
+            None => false,
+        },
+        WindowKind::Playlist => {
+            let moved = match position {
+                Some(position) => set_position(&mut geometry.playlist, position),
+                None => false,
+            };
+            let resized = match (geometry.playlist_size, size) {
+                (Some(current), Some(size)) => current != size,
+                (None, Some(_)) => true,
+                _ => false,
+            };
+            if resized {
+                geometry.playlist_size = size;
+            }
+            moved || resized
+        }
     }
 }
 
@@ -751,5 +791,44 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, vec![state.eq]);
+    }
+
+    /// Wayland сохраняет размер плейлиста, но не позицию; X11 — и то, и другое.
+    #[test]
+    fn wayland_branch_keeps_size_and_skips_position() {
+        let mut geometry = layout::WindowGeometry {
+            playlist: Some(Pos2::new(100.0, 200.0)),
+            playlist_size: Some(egui::Vec2::new(420.0, 292.0)),
+            ..layout::WindowGeometry::default()
+        };
+        let size = Some(egui::Vec2::new(500.0, 400.0));
+
+        let changed = track_geometry_update(
+            &mut geometry,
+            WindowKind::Playlist,
+            Pos2::new(300.0, 400.0),
+            size,
+            false,
+            1.5,
+        );
+        assert!(changed, "размер плейлиста обновился");
+        assert_eq!(
+            geometry.playlist,
+            Some(Pos2::new(100.0, 200.0)),
+            "позиция на Wayland не перезаписывается"
+        );
+        assert_eq!(geometry.playlist_size, size);
+
+        let changed = track_geometry_update(
+            &mut geometry,
+            WindowKind::Playlist,
+            Pos2::new(300.0, 400.0),
+            size,
+            true,
+            1.5,
+        );
+        assert!(changed, "позиция обновилась");
+        assert_eq!(geometry.playlist, Some(Pos2::new(300.0, 400.0)));
+        assert_eq!(geometry.playlist_size, size);
     }
 }

@@ -9,6 +9,7 @@ use egui::{Pos2, Rect, Vec2};
 use gladplayer_store::Config;
 use gladplayer_ui::theme;
 use gladplayer_ui::widgets::frame::TITLE_HEIGHT;
+use raw_window_handle::RawDisplayHandle;
 
 /// Размер экрана, если система не сообщила размер монитора.
 ///
@@ -103,6 +104,44 @@ fn position(x: Option<f32>, y: Option<f32>) -> Option<Pos2> {
         (Some(x), Some(y)) => Some(Pos2::new(x, y)),
         _ => None,
     }
+}
+
+/// Поддерживает ли платформа позиционирование окон.
+///
+/// Wayland не даёт программе задать позицию окна: на нём позиции не
+/// применяются и не сохраняются (`docs/07-platform.md`, §6).
+pub fn display_supports_positions(display: Option<RawDisplayHandle>) -> bool {
+    !matches!(display, Some(RawDisplayHandle::Wayland(_)))
+}
+
+/// Позиция для `ViewportBuilder::with_position` с учётом платформы.
+///
+/// `saved` — сохранённая позиция окна (передаётся для решения на уровне
+/// вызывающего); на платформе с позиционированием возвращается вычисленная
+/// `position`, на Wayland — `None`.
+pub fn apply_window_position(
+    _saved: Option<Pos2>,
+    position: Pos2,
+    supported: bool,
+) -> Option<Pos2> {
+    supported.then_some(position)
+}
+
+/// Позиция для сохранения в геометрии с учётом платформы.
+///
+/// На Wayland позиция не сохраняется; на остальных платформах она
+/// привязывается к физической пиксельной сетке.
+pub fn saved_window_position(
+    position: Pos2,
+    supported: bool,
+    pixels_per_point: f32,
+) -> Option<Pos2> {
+    supported.then(|| {
+        Pos2::new(
+            snap_pixels(position.x, pixels_per_point),
+            snap_pixels(position.y, pixels_per_point),
+        )
+    })
 }
 
 /// Размер окна: у плейлиста — сохранённый, у остальных — из токенов.
