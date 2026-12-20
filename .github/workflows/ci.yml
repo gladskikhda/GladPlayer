@@ -38,6 +38,8 @@ jobs:
   test:
     name: test (${{ matrix.os }}, ${{ matrix.profile }})
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
     strategy:
       fail-fast: false
       matrix:

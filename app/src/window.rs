@@ -27,6 +27,7 @@ use crate::brand;
 use crate::draw::{self, draw_window};
 use crate::eq_presets::{self, PresetWriter};
 use crate::fonts;
+use crate::icon;
 use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::media::{self, MediaService};
@@ -248,7 +249,8 @@ impl PlayerApp {
                 .with_title(gladplayer_ui::i18n::t(spec.title_key))
                 .with_inner_size(layout::window_size(spec.kind, &geometry, pp))
                 .with_decorations(false)
-                .with_resizable(spec.resizable);
+                .with_resizable(spec.resizable)
+                .with_icon(icon::window_icon());
             if let Some(position) =
                 layout::apply_window_position(saved, position, positions_supported)
             {
@@ -274,7 +276,8 @@ impl PlayerApp {
                 .with_title(i18n::t(windows::ABOUT_TITLE_KEY))
                 .with_inner_size(about_size)
                 .with_decorations(false)
-                .with_resizable(false);
+                .with_resizable(false)
+                .with_icon(icon::window_icon());
             if !self.about_created {
                 if let Some(position) = about_position(ctx, positions_supported) {
                     builder = builder.with_position(position);
@@ -756,7 +759,8 @@ pub fn native_options(player: WindowConfig) -> NativeOptions {
         .with_title(brand::APP_NAME)
         .with_inner_size([theme::size::PLAYER_W, theme::size::PLAYER_H])
         .with_decorations(false)
-        .with_resizable(false);
+        .with_resizable(false)
+        .with_icon(icon::window_icon());
     if let (Some(x), Some(y)) = (player.x, player.y) {
         viewport = viewport.with_position(Pos2::new(x, y));
     }

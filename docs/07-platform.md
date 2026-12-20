@@ -14,7 +14,9 @@
 ## 2. Зависимости времени сборки
 
 - Rust stable, канал фиксируется в `rust-toolchain.toml`.
-- Windows: MSVC toolchain, статический CRT (`+crt-static`) — Visual C++ Redistributable не нужен.
+- Windows: MSVC toolchain, статический CRT — Visual C++ Redistributable не нужен. Флаг
+  `RUSTFLAGS=-C target-feature=+crt-static` задан в Windows-джобах CI и в
+  `packaging/windows/package.ps1` (в PowerShell: `$env:RUSTFLAGS='-C target-feature=+crt-static'`).
 - macOS: Xcode CLT; `MACOSX_DEPLOYMENT_TARGET=12.0`.
 - Linux: `libasound2-dev`, `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`; в runtime — только `libasound`.
   Оба пути (X11 и Wayland) тестируются, Wayland не должен требовать X11-фолбэка.
@@ -29,6 +31,10 @@
 | Все | `SHA256SUMS` | в релизе |
 
 Цель по размеру: ≤ 12 МБ на платформу (сжатый артефакт). Контроль в CI.
+
+Иконка — заглушка из `packaging/assets/make_icon.py` (`icon.png`, `icon.ico`,
+`icon.icns`, `icon.rgba`, `icons/hicolor/`); скрипты упаковки —
+`packaging/<os>/package.*`, вызов — `cargo run -p xtask -- package [--no-sign]`.
 
 ## 4. CI
 

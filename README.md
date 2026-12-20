@@ -23,7 +23,7 @@
 | | Требования |
 |---|---|
 | Rust | Ставится через [rustup](https://rustup.rs/). Версия зафиксирована в `rust-toolchain.toml` (`1.100.1`) — `rustup` поставит её сама при первом `cargo build`. |
-| Windows | Visual Studio Build Tools 2022 (или Visual Studio 2022) с рабочей нагрузкой «Разработка классических приложений на C++». **При запуске** нужен Microsoft Visual C++ Redistributable 2015–2022 (`vcruntime140.dll`): бинарь собирается с динамической CRT — это расходится с `docs/07-platform.md` §2, где обещан статический CRT, и будет исправлено в вехе M6. |
+| Windows | Visual Studio Build Tools 2022 (или Visual Studio 2022) с рабочей нагрузкой «Разработка классических приложений на C++». Release собирается со статическим CRT (`RUSTFLAGS=-C target-feature=+crt-static`), поэтому Microsoft Visual C++ Redistributable при запуске не нужен. Упаковка — `cargo run -p xtask -- package --no-sign`, скрипты и иконка — в `packaging/`. |
 | Linux | Пакеты `libasound2-dev` (ALSA), `libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`. В runtime нужны системные библиотеки ALSA и графики: X11 или Wayland и Vulkan либо OpenGL ES (на чистой системе — `mesa-vulkan-drivers` или `libgl1-mesa-dri`). |
 | macOS | Xcode Command Line Tools. |
 
@@ -44,6 +44,18 @@ cargo build --release -p gladplayer-app
 
 Отладочная сборка — `cargo build -p gladplayer-app`, она в разы быстрее, но
 аудио и прорисовка идут медленнее.
+
+На Windows release-сборка идёт со статическим CRT (так собирают CI и
+`packaging/windows/package.ps1`):
+
+```powershell
+$env:RUSTFLAGS='-C target-feature=+crt-static'
+cargo build --release -p gladplayer-app
+```
+
+Релизные артефакты (`.msi`/`.zip`, `.dmg`, `.AppImage`/`.deb`) собираются
+командой `cargo run -p xtask -- package --no-sign`; скрипты упаковки и
+генератор иконки лежат в `packaging/`.
 
 ### Запустить
 
@@ -200,7 +212,6 @@ show_playlist = true
 умолчаниям.
 
 **Приложение не запускается.** Проверьте в консоли сообщение: если нет
-`VCRUNTIME140.dll` — не установлен Visual C++ Redistributable; если нет
 `libasound.so.2` — не установлен ALSA; если ошибка про `wgpu` или Vulkan —
 не установлен драйвер графики.
 
