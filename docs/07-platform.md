@@ -26,7 +26,7 @@
 | Платформа | Формат | Примечание |
 |---|---|---|
 | Windows | `GladPlayer-<ver>-x64.msi` + `GladPlayer-<ver>-x64.zip` | MSI ставит в `ProgramFiles64Folder\GladPlayer`, ярлык в меню «Пуск», per-machine; portable — exe + LICENSE + README; статический CRT; без установщика зависимостей; UPX не применять |
-| macOS | `.dmg`, `.app` | universal binary; нотаризация обязательна |
+| macOS | `GladPlayer-<ver>-universal.dmg` + `GladPlayer.app` | universal binary (`arm64` + `x86_64`, `lipo`), `Info.plist` (`dev.gladskikh.gladplayer`, macOS 12+), иконка `Contents/Resources/AppIcon.icns`; DMG с ярлыком `Applications`; нотаризация обязательна при наличии секретов |
 | Linux | `.AppImage` + `.deb` | AppImage — основной; `.deb` — для дистрибутивов |
 | Все | `SHA256SUMS` | в релизе |
 
@@ -53,8 +53,13 @@ package   → по тегу v*: сборка, подпись, публикаци
 - Windows: Authenticode (`signtool /fd SHA256` с timestamp), сертификат в секретах CI:
   `WINDOWS_CERT_PFX` и `WINDOWS_CERT_PASSWORD`. Без секретов или с `-NoSign`/
   `--no-sign` собирается неподписанный артефакт (решение 5), это пишется в лог.
-- macOS: `codesign` с hardened runtime, `notarytool submit --wait`, затем `stapler`.
-  Микрофон и прочие entitlements не нужны: воспроизведение вывода разрешений не требует.
+- macOS: `codesign --force --deep --options runtime` с `APPLE_SIGN_IDENTITY`
+  (сертификат из `APPLE_CERT_P12`/`APPLE_CERT_PASSWORD` импортируется во временную
+  связку ключей), затем `xcrun notarytool submit --wait` + `xcrun stapler staple`
+  при `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`. Без секретов или с
+  `--no-sign` собирается неподписанный артефакт (решение 5), это пишется в лог;
+  частично заданные секреты — ошибка. Микрофон и прочие entitlements не нужны:
+  воспроизведение вывода разрешений не требует.
 - Linux: подпись `.deb` ключом проекта; для AppImage — публикация SHA256.
 
 ## 6. Особенности платформ
