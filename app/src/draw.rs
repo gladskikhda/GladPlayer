@@ -77,6 +77,7 @@ pub fn draw_window(
                 .with_maximize(spec.kind == WindowKind::Playlist)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
+            crate::window::handle_window_drag(ctx, spec.kind, state, &outcome.drag);
             let now = Instant::now();
             {
                 let mut guard = lock(state);

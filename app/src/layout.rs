@@ -223,6 +223,49 @@ pub fn positions(
         .collect()
 }
 
+/// Прилипание окна к другим окнам и краям экрана.
+///
+/// Проверяются ближайшие совпадения краёв: левого/правого и
+/// верхнего/нижнего. Если окно ближе `threshold` к какой-либо линии, оно
+/// притягивается к ней; иначе позиция не меняется. Результат — на
+/// физической пиксельной сетке (`docs/02-ui-spec.md` §5).
+pub fn snap_position(
+    position: Pos2,
+    size: Vec2,
+    others: &[Rect],
+    area: Rect,
+    threshold: f32,
+    pixels_per_point: f32,
+) -> Pos2 {
+    let snap_axis = |value: f32, extent: f32, targets: &[f32]| -> f32 {
+        let mut best: Option<(f32, f32)> = None;
+        for edge in targets {
+            for candidate in [*edge, *edge - extent] {
+                let distance = (candidate - value).abs();
+                if distance <= threshold
+                    && best.is_none_or(|(best_distance, _)| distance < best_distance)
+                {
+                    best = Some((distance, candidate));
+                }
+            }
+        }
+        best.map_or(value, |(_, candidate)| {
+            snap_pixels(candidate, pixels_per_point)
+        })
+    };
+
+    let mut x_targets = vec![area.left(), area.right()];
+    let mut y_targets = vec![area.top(), area.bottom()];
+    for other in others {
+        x_targets.extend([other.left(), other.right()]);
+        y_targets.extend([other.top(), other.bottom()]);
+    }
+    Pos2::new(
+        snap_axis(position.x, size.x, &x_targets),
+        snap_axis(position.y, size.y, &y_targets),
+    )
+}
+
 /// Край окна, за который тянут.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResizeEdge {

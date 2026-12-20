@@ -8,9 +8,11 @@ use std::ptr::NonNull;
 use egui::{Rect, Vec2, pos2};
 use gladplayer_app::layout::{
     ResizeEdge, WindowGeometry, WindowKind, apply_window_position, display_supports_positions,
-    edge_at, edge_strips, positions, resize, saved_window_position, stack_layout, window_size,
+    edge_at, edge_strips, positions, resize, saved_window_position, snap_position, stack_layout,
+    window_size,
 };
 use gladplayer_store::Config;
+use gladplayer_ui::theme;
 use raw_window_handle::{RawDisplayHandle, WaylandDisplayHandle, XlibDisplayHandle};
 
 /// Прямоугольник экрана 1920×1080.
@@ -378,4 +380,71 @@ fn edge_strips_cover_all_three_edges() {
         edges,
         vec![ResizeEdge::Left, ResizeEdge::Right, ResizeEdge::Bottom]
     );
+}
+
+/// Окно прилипает к краю другого окна, если оно ближе 8 px.
+#[test]
+fn a_window_snaps_to_the_edge_of_another_window() {
+    let player = Rect::from_min_size(pos2(100.0, 100.0), WindowKind::Player.size());
+    // Плейлист почти под плеером: зазор 3 px вместо 0.
+    let position = pos2(100.0, player.bottom() + 3.0);
+
+    let snapped = snap_position(
+        position,
+        WindowKind::Playlist.size(),
+        &[player],
+        screen(),
+        theme::size::SNAP_DISTANCE,
+        1.0,
+    );
+
+    assert_eq!(snapped, pos2(100.0, player.bottom()));
+}
+
+/// Окно прилипает к краю экрана, но не дальше порога.
+#[test]
+fn a_window_snaps_to_the_screen_edge_only_within_the_threshold() {
+    let size = WindowKind::Playlist.size();
+    let position = pos2(3.0, screen().bottom() - size.y - 3.0);
+
+    let snapped = snap_position(
+        position,
+        size,
+        &[],
+        screen(),
+        theme::size::SNAP_DISTANCE,
+        1.0,
+    );
+    assert_eq!(snapped, pos2(0.0, screen().bottom() - size.y));
+
+    let far = pos2(20.0, screen().bottom() - size.y - 20.0);
+    assert_eq!(
+        snap_position(far, size, &[], screen(), theme::size::SNAP_DISTANCE, 1.0),
+        far
+    );
+}
+
+/// Результат прилипания лежит на физической пиксельной сетке.
+#[test]
+fn snap_result_is_on_the_physical_pixel_grid() {
+    let pp = 1.25;
+    let geometry = WindowGeometry::default();
+    let other = Rect::from_min_size(
+        pos2(100.0, 100.0),
+        window_size(WindowKind::Player, &geometry, pp),
+    );
+    let position = pos2(102.5, other.bottom() + 2.0);
+
+    let snapped = snap_position(
+        position,
+        window_size(WindowKind::Equalizer, &geometry, pp),
+        &[other],
+        screen(),
+        theme::size::SNAP_DISTANCE,
+        pp,
+    );
+
+    assert_on_grid(snapped.x, pp);
+    assert_on_grid(snapped.y, pp);
+    assert_eq!(snapped.y, other.bottom());
 }

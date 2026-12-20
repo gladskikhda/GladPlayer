@@ -250,6 +250,9 @@ impl PlayerApp {
                 .with_inner_size(layout::window_size(spec.kind, &geometry, pp))
                 .with_decorations(false)
                 .with_resizable(spec.resizable)
+                // В панели задач и предпросмотре — только главное окно
+                // проигрывателя; дочерние окна живут как вспомогательные.
+                .with_taskbar(false)
                 .with_icon(icon::window_icon());
             if let Some(position) =
                 layout::apply_window_position(saved, position, positions_supported)
@@ -277,6 +280,7 @@ impl PlayerApp {
                 .with_inner_size(about_size)
                 .with_decorations(false)
                 .with_resizable(false)
+                .with_taskbar(false)
                 .with_icon(icon::window_icon());
             if !self.about_created {
                 if let Some(position) = about_position(ctx, positions_supported) {
@@ -637,6 +641,204 @@ fn about_position(ctx: &egui::Context, supported: bool) -> Option<Pos2> {
     ))
 }
 
+/// Обработать начало и конец перетаскивания окна за титул.
+///
+/// Во время перетаскивания плеера его дочерние окна двигаются следом
+/// (`track_geometry`), а после отпускания окно прилипает к краям других окон
+/// и экрана (`layout::snap_position`).
+pub fn handle_window_drag(
+    ctx: &egui::Context,
+    kind: WindowKind,
+    state: &SharedState,
+    drag: &egui::Response,
+) {
+    let pointer_down = ctx.input(|input| input.pointer.any_down());
+    let mut guard = lock(state);
+    if drag.drag_started() {
+        guard.drag = Some(kind);
+    }
+    if guard.drag != Some(kind) {
+        return;
+    }
+    if drag.drag_stopped() || !pointer_down {
+        finish_window_drag(ctx, &mut guard);
+    }
+}
+
+/// Закончить перетаскивание: притянуть окно к сетке прилипания и сдвинуть
+/// дочерние окна, если тянули плеер.
+fn finish_window_drag(ctx: &egui::Context, state: &mut AppState) {
+    let Some(kind) = state.drag.take() else {
+        return;
+    };
+    if !state.window_positions_supported {
+        return;
+    }
+    let pp = ctx.pixels_per_point();
+    let area = draw::monitor_area(ctx);
+    // ОС могла переставить окно за один проход (перетаскивание на Windows
+    // иногда целиком идёт без кадров приложения): синхронизируем позицию
+    // и сдвигаем дочерние окна на ту же дельту до прилипания.
+    let actual = ctx.input(|input| input.viewport().outer_rect.map(|rect| rect.min));
+    if let Some(actual) = actual {
+        let actual = Pos2::new(
+            layout::snap_pixels(actual.x, pp),
+            layout::snap_pixels(actual.y, pp),
+        );
+        if let Some(old) = geometry_position(&state.geometry, kind) {
+            let delta = actual - old;
+            if delta != egui::Vec2::ZERO {
+                if kind == WindowKind::Player {
+                    let positions = current_positions(&state.geometry, area, pp);
+                    for (candidate, position) in positions {
+                        if candidate != WindowKind::Player {
+                            set_geometry_position(state, candidate, position + delta);
+                        }
+                    }
+                }
+                set_geometry_position(state, kind, actual);
+                state.dirty = true;
+            }
+        }
+    }
+    let geometry = state.geometry;
+    let positions = current_positions(&geometry, area, pp);
+    let Some(current) = positions
+        .iter()
+        .find(|(candidate, _)| *candidate == kind)
+        .map(|(_, position)| *position)
+    else {
+        return;
+    };
+    let size = layout::window_size(kind, &geometry, pp);
+    // Плеер тянет за собой всю группу — к самому себе группа не прилипает.
+    let others: Vec<egui::Rect> = if kind == WindowKind::Player {
+        Vec::new()
+    } else {
+        positions
+            .iter()
+            .filter(|(candidate, _)| *candidate != kind)
+            .map(|(candidate, position)| {
+                egui::Rect::from_min_size(*position, layout::window_size(*candidate, &geometry, pp))
+            })
+            .collect()
+    };
+    // `Alt` — свободное перетаскивание без прилипания.
+    let snapped = if ctx.input(|input| input.modifiers.alt) {
+        current
+    } else {
+        layout::snap_position(current, size, &others, area, theme::size::SNAP_DISTANCE, pp)
+    };
+    let delta = snapped - current;
+    let mut changed = false;
+    for (candidate, position) in positions {
+        let moved = if candidate == kind || kind == WindowKind::Player {
+            position + delta
+        } else {
+            position
+        };
+        if candidate == kind || kind == WindowKind::Player {
+            changed |= set_geometry_position(state, candidate, moved);
+            // Команда уходит даже без изменения сохранённой геометрии: выше
+            // позиция могла быть обновлена до конца кадра, а окно ещё нет.
+            if window_visible(state, candidate) {
+                ctx.send_viewport_cmd_to(
+                    window_viewport_id(candidate),
+                    egui::ViewportCommand::OuterPosition(moved),
+                );
+            }
+        }
+    }
+    if changed {
+        state.dirty = true;
+    }
+}
+
+/// Сдвинуть дочерние окна вместе с перетаскиваемым плеером.
+fn shift_children(ctx: &egui::Context, state: &mut AppState, delta: egui::Vec2, pp: f32) {
+    let area = draw::monitor_area(ctx);
+    let positions = current_positions(&state.geometry, area, pp);
+    for (kind, position) in positions {
+        if kind == WindowKind::Player {
+            continue;
+        }
+        let moved = position + delta;
+        if set_geometry_position(state, kind, moved) && window_visible(state, kind) {
+            ctx.send_viewport_cmd_to(
+                window_viewport_id(kind),
+                egui::ViewportCommand::OuterPosition(moved),
+            );
+        }
+    }
+    state.dirty = true;
+}
+
+/// Текущие позиции всех окон: сохранённые или из дефолтного стека.
+///
+/// В отличие от `layout::positions`, сохранённая позиция не отбрасывается,
+/// если окно вышло за экран: во время перетаскивания это нормальное состояние.
+fn current_positions(
+    geometry: &layout::WindowGeometry,
+    area: egui::Rect,
+    pp: f32,
+) -> Vec<(WindowKind, Pos2)> {
+    let fallback = layout::stack_layout(area, pp);
+    WindowKind::STACK
+        .iter()
+        .map(|kind| {
+            let position = geometry_position(geometry, *kind).unwrap_or_else(|| {
+                fallback
+                    .iter()
+                    .find(|(candidate, _)| candidate == kind)
+                    .map_or(Pos2::ZERO, |(_, position)| *position)
+            });
+            (*kind, position)
+        })
+        .collect()
+}
+
+/// Позиция окна в сохранённой геометрии.
+fn geometry_position(geometry: &layout::WindowGeometry, kind: WindowKind) -> Option<Pos2> {
+    match kind {
+        WindowKind::Player => geometry.player,
+        WindowKind::Equalizer => geometry.equalizer,
+        WindowKind::Playlist => geometry.playlist,
+    }
+}
+
+/// Записать позицию окна в геометрию; `true`, если она изменилась.
+fn set_geometry_position(state: &mut AppState, kind: WindowKind, position: Pos2) -> bool {
+    let slot = match kind {
+        WindowKind::Player => &mut state.geometry.player,
+        WindowKind::Equalizer => &mut state.geometry.equalizer,
+        WindowKind::Playlist => &mut state.geometry.playlist,
+    };
+    if *slot == Some(position) {
+        false
+    } else {
+        *slot = Some(position);
+        true
+    }
+}
+
+/// Видимо ли окно сейчас.
+fn window_visible(state: &AppState, kind: WindowKind) -> bool {
+    match kind {
+        WindowKind::Player => true,
+        WindowKind::Equalizer => state.show_eq,
+        WindowKind::Playlist => state.show_playlist,
+    }
+}
+
+/// Идентификатор вьюпорта окна.
+fn window_viewport_id(kind: WindowKind) -> ViewportId {
+    match kind {
+        WindowKind::Player => ViewportId::ROOT,
+        WindowKind::Equalizer => windows::EQUALIZER.viewport_id(),
+        WindowKind::Playlist => windows::PLAYLIST.viewport_id(),
+    }
+}
+
 /// Запомнить положение окна, если оно изменилось.
 fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
     let pp = ctx.pixels_per_point();
@@ -657,14 +859,42 @@ fn track_geometry(ctx: &egui::Context, kind: WindowKind, state: &SharedState) {
         )
     });
     let changed = {
-        let mut state = lock(state);
-        let supported = state.window_positions_supported;
-        let changed =
-            track_geometry_update(&mut state.geometry, kind, position, size, supported, pp);
-        if changed {
-            state.dirty = true;
+        let mut guard = lock(state);
+        let supported = guard.window_positions_supported;
+        let dragging_player = supported && guard.drag == Some(WindowKind::Player);
+        if dragging_player && kind != WindowKind::Player {
+            // Позицию дочерних окон ведёт перетаскивание плеера: их
+            // устаревший outer_rect не должен перезаписать сдвиг, пока
+            // команда `OuterPosition` ещё в пути. Размер плейлиста
+            // сохраняется отдельно.
+            if kind == WindowKind::Playlist
+                && let Some(size) = size
+                && guard.geometry.playlist_size != Some(size)
+            {
+                guard.geometry.playlist_size = Some(size);
+                guard.dirty = true;
+                true
+            } else {
+                false
+            }
+        } else {
+            let old_position = geometry_position(&guard.geometry, kind);
+            let changed =
+                track_geometry_update(&mut guard.geometry, kind, position, size, supported, pp);
+            if changed {
+                guard.dirty = true;
+                if kind == WindowKind::Player
+                    && dragging_player
+                    && let (Some(old), Some(new)) = (old_position, guard.geometry.player)
+                {
+                    let delta = new - old;
+                    if delta != egui::Vec2::ZERO {
+                        shift_children(ctx, &mut guard, delta, pp);
+                    }
+                }
+            }
+            changed
         }
-        changed
     };
     if changed {
         ctx.request_repaint_of(ViewportId::ROOT);

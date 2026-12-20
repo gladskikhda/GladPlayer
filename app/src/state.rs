@@ -31,7 +31,7 @@ use crate::eq_presets::{
     CustomPreset, FLAT_PRESET, PresetNameError, builtin_presets, find_builtin, preset_values,
     remove_custom_preset, upsert_custom_preset, validate_preset_name, values_match,
 };
-use crate::layout::WindowGeometry;
+use crate::layout::{WindowGeometry, WindowKind};
 use crate::native_dialog::NativeDialog;
 use crate::tooltip::TooltipState;
 
@@ -219,6 +219,10 @@ pub struct AppState {
     pub playlist_restore: Option<WindowBox>,
     /// Признак несохранённой геометрии.
     pub dirty: bool,
+    /// Окно, которое сейчас тянут за титул (INV-5).
+    ///
+    /// Пока тянется главное окно, остальные окна сдвигаются вместе с ним.
+    pub drag: Option<WindowKind>,
     /// Состояние транспорта: что делает движок сейчас.
     pub transport: Transport,
     /// Текущая позиция воспроизведения.
@@ -372,6 +376,7 @@ impl Default for AppState {
             window_positions_supported: true,
             playlist_restore: None,
             dirty: false,
+            drag: None,
             transport: Transport::Stopped,
             position: Duration::ZERO,
             duration: None,
