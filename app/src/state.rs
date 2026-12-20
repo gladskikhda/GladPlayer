@@ -213,6 +213,8 @@ pub struct AppState {
     pub energy_saving: bool,
     /// Геометрия окон: позиции и размер плейлиста.
     pub geometry: WindowGeometry,
+    /// Поддерживает ли платформа позиционирование окон (Wayland — нет).
+    pub window_positions_supported: bool,
     /// Геометрия плейлиста до разворачивания — нужна, чтобы восстановить.
     pub playlist_restore: Option<WindowBox>,
     /// Признак несохранённой геометрии.
@@ -367,6 +369,7 @@ impl Default for AppState {
             language: Language::Ru,
             energy_saving: false,
             geometry: WindowGeometry::default(),
+            window_positions_supported: true,
             playlist_restore: None,
             dirty: false,
             transport: Transport::Stopped,

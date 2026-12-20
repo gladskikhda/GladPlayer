@@ -2,12 +2,16 @@
 //!
 //! Функции чистые — GUI не нужен, тест работает в CI на всех трёх ОС.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use egui::{Rect, Vec2, pos2};
 use gladplayer_app::layout::{
-    ResizeEdge, WindowGeometry, WindowKind, edge_at, edge_strips, positions, resize, stack_layout,
-    window_size,
+    ResizeEdge, WindowGeometry, WindowKind, apply_window_position, display_supports_positions,
+    edge_at, edge_strips, positions, resize, saved_window_position, stack_layout, window_size,
 };
 use gladplayer_store::Config;
+use raw_window_handle::{RawDisplayHandle, WaylandDisplayHandle, XlibDisplayHandle};
 
 /// Прямоугольник экрана 1920×1080.
 fn screen() -> Rect {
@@ -93,6 +97,39 @@ fn saved_position_is_kept_when_visible() {
     let layout = positions(&geometry, screen(), 1.0);
 
     assert_eq!(layout[0].1, pos2(100.0, 200.0));
+}
+
+#[test]
+fn wayland_does_not_support_positions() {
+    let wayland =
+        RawDisplayHandle::Wayland(WaylandDisplayHandle::new(NonNull::<c_void>::dangling()));
+    assert!(!display_supports_positions(Some(wayland)));
+    let xlib = RawDisplayHandle::Xlib(XlibDisplayHandle::new(
+        Some(NonNull::<c_void>::dangling()),
+        0,
+    ));
+    assert!(display_supports_positions(Some(xlib)));
+    assert!(display_supports_positions(None));
+}
+
+#[test]
+fn position_is_not_applied_on_wayland() {
+    let saved = Some(pos2(100.0, 200.0));
+    let position = pos2(10.0, 20.0);
+
+    assert_eq!(apply_window_position(saved, position, false), None);
+    assert_eq!(apply_window_position(saved, position, true), Some(position));
+}
+
+#[test]
+fn position_is_not_saved_on_wayland() {
+    let pp = 1.5;
+    let position = pos2(100.3, 200.7);
+
+    assert_eq!(saved_window_position(position, false, pp), None);
+    let saved = saved_window_position(position, true, pp).expect("позиция сохраняется");
+    assert_on_grid(saved.x, pp);
+    assert_on_grid(saved.y, pp);
 }
 
 #[test]

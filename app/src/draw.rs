@@ -1505,9 +1505,10 @@ fn toggle_maximize(ctx: &egui::Context, state: &SharedState) {
         layout::round_up_pixels((area.height() - margin * 2.0).max(minimum.y), pp),
     );
 
-    let (position, size) = {
+    let (position, size, supported) = {
         let mut state = lock(state);
-        match state.playlist_restore.take() {
+        let supported = state.window_positions_supported;
+        let (position, size) = match state.playlist_restore.take() {
             Some(saved) => (saved.position, saved.size),
             None => {
                 let current = ctx.input(|input| {
@@ -1528,10 +1529,13 @@ fn toggle_maximize(ctx: &egui::Context, state: &SharedState) {
                     maximized,
                 )
             }
-        }
+        };
+        (position, size, supported)
     };
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
+    if supported {
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
+    }
 }
 
 /// Закрытие окна средствами ОС (Alt+F4) — то же, что крестик.
