@@ -466,6 +466,39 @@ impl Playlist {
         self.order = result;
     }
 
+    /// Перемешать порядок воспроизведения (Фишер—Йетс).
+    ///
+    /// Первый элемент не может быть текущим треком: иначе перемешивание
+    /// выглядело бы как «ничего не изменилось» (`docs/05-playlist.md` §6).
+    /// `seed` передаётся снаружи, чтобы тесты были детерминированными.
+    pub fn shuffle_order(&mut self, seed: u64) {
+        let count = self.items.len();
+        let mut order: Vec<u32> = (0..count as u32).collect();
+        let mut state = seed | 1;
+        for index in (1..count).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let swap = (state % (index as u64 + 1)) as usize;
+            order.swap(index, swap);
+        }
+        if let Some(current) = self.current_index()
+            && count > 1
+            && order.first() == Some(&(current as u32))
+        {
+            order.swap(0, 1);
+        }
+        self.order = order;
+    }
+
+    /// Вернуть прямой порядок воспроизведения: как в списке.
+    ///
+    /// Выключение перемешивания возвращает последовательный обход
+    /// (`docs/05-playlist.md` §6).
+    pub fn reset_order(&mut self) {
+        self.order = (0..self.items.len() as u32).collect();
+    }
+
     /// Применить поисковый запрос и пересчитать видимый срез.
     ///
     /// Пустой запрос — фильтр выключен: срез снова совпадает со всем
@@ -973,5 +1006,43 @@ mod tests {
         playlist.set_order(&[7, 1, 1, 0]);
 
         assert_eq!(playlist.order(), &[1, 0, 2]);
+    }
+
+    #[test]
+    fn shuffle_order_is_a_permutation_and_not_the_current_first() {
+        let mut playlist = playlist(10);
+        playlist.set_current(playlist.items()[0].id);
+
+        playlist.shuffle_order(42);
+
+        let mut order = playlist.order().to_vec();
+        order.sort_unstable();
+        assert_eq!(order, (0..10).collect::<Vec<u32>>());
+        assert_ne!(
+            playlist.order()[0],
+            0,
+            "первый элемент перемешанного порядка — не текущий трек"
+        );
+    }
+
+    #[test]
+    fn a_second_shuffle_gives_a_new_order() {
+        let mut playlist = playlist(10);
+        playlist.shuffle_order(1);
+        let first = playlist.order().to_vec();
+
+        playlist.shuffle_order(2);
+
+        assert_ne!(playlist.order(), first.as_slice());
+    }
+
+    #[test]
+    fn reset_order_returns_the_list_order() {
+        let mut playlist = playlist(3);
+        playlist.order = vec![2, 0, 1];
+
+        playlist.reset_order();
+
+        assert_eq!(playlist.order(), &[0, 1, 2]);
     }
 }

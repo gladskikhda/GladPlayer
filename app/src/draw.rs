@@ -1179,6 +1179,10 @@ struct PlayerContent<'a> {
     spectrum: [f32; player::SPECTRUM_BARS],
     /// Режим энергосбережения: статичная полоса спектра.
     energy_saving: bool,
+    /// Включено ли перемешивание (P-8).
+    shuffle: bool,
+    /// Режим повтора (P-9).
+    repeat: gladplayer_library::RepeatMode,
     /// Ошибка как ключ и подробность: перевод при отрисовке (D5).
     error: Option<&'a AppError>,
 }
@@ -1198,6 +1202,8 @@ impl PlayerContent<'_> {
             muted: self.muted,
             spectrum: self.spectrum,
             energy_saving: self.energy_saving,
+            shuffle: self.shuffle,
+            repeat: self.repeat,
         }
     }
 }
@@ -1231,6 +1237,8 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
         muted: state.muted,
         spectrum: state.spectrum,
         energy_saving: state.energy_saving,
+        shuffle: state.policy.shuffle,
+        repeat: state.policy.repeat,
         error,
     }
 }
@@ -1296,6 +1304,58 @@ fn draw_session_banner(ui: &egui::Ui, palette: &theme::Palette, state: &AppState
 /// Обработать клики и колесо в окне проигрывателя.
 fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioClient) {
     let origin = player_origin(ui);
+
+    // Shuffle: переключает режим перемешивания (P-8).
+    let shuffle = Rect::from_center_size(
+        origin + Vec2::new(player::SHUFFLE_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(theme::icon::INDICATOR),
+    );
+    if ui
+        .interact(
+            shuffle,
+            ui.id().with("player.shuffle"),
+            egui::Sense::click(),
+        )
+        .clicked()
+    {
+        audio_client::toggle_shuffle(client, state);
+    }
+
+    // Repeat: цикл выключен → все → один (P-9).
+    let repeat = Rect::from_center_size(
+        origin + Vec2::new(player::REPEAT_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(theme::icon::INDICATOR),
+    );
+    if ui
+        .interact(repeat, ui.id().with("player.repeat"), egui::Sense::click())
+        .clicked()
+    {
+        audio_client::cycle_repeat(client, state);
+    }
+
+    // Кнопка prev: предыдущий трек (P-10).
+    let prev = Rect::from_center_size(
+        origin + Vec2::new(player::PREV_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(theme::icon::INDICATOR),
+    );
+    if ui
+        .interact(prev, ui.id().with("player.prev"), egui::Sense::click())
+        .clicked()
+    {
+        let _ = audio_client::skip_previous(client, state);
+    }
+
+    // Кнопка next: следующий трек (P-14).
+    let next = Rect::from_center_size(
+        origin + Vec2::new(player::NEXT_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
+        Vec2::splat(theme::icon::INDICATOR),
+    );
+    if ui
+        .interact(next, ui.id().with("player.next"), egui::Sense::click())
+        .clicked()
+    {
+        let _ = audio_client::skip_next(client, state);
+    }
 
     // Кнопка play/pause: круг радиуса 14 в точке (PLAY_X, TRANSPORT_Y).
     let play = Rect::from_center_size(

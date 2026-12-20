@@ -19,7 +19,7 @@ use crate::state::{AppError, AppState};
 use gladplayer_audio::engine::Engine;
 use gladplayer_audio::event::{AudioError, EndReason, Event, Transport};
 use gladplayer_audio::{Command, SPECTRUM_BINS, TrackSource};
-use gladplayer_library::TrackId;
+use gladplayer_library::{RepeatMode, TrackId};
 
 /// Допуск отчёта о позиции после перемотки.
 ///
@@ -311,6 +311,36 @@ pub fn stop_playback(client: &mut AudioClient, state: &mut AppState) {
     state.seek_target = None;
     state.track_switched = false;
     state.ended = false;
+}
+
+/// Переключить перемешивание.
+///
+/// Включение перемешивает порядок воспроизведения, выключение возвращает
+/// последовательный обход (`docs/05-playlist.md` §6). Prefetch пересчитывается:
+/// движок не должен готовить трек по прежнему порядку.
+pub fn toggle_shuffle(client: &mut AudioClient, state: &mut AppState) {
+    state.policy.shuffle = !state.policy.shuffle;
+    if state.policy.shuffle {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos() as u64);
+        state.playlist.shuffle_order(seed);
+    } else {
+        state.playlist.reset_order();
+    }
+    prefetch_next(client, state);
+}
+
+/// Переключить режим повтора: выключен → все → один → выключен.
+///
+/// Prefetch пересчитывается: при `RepeatOne` движок готовит тот же трек.
+pub fn cycle_repeat(client: &mut AudioClient, state: &mut AppState) {
+    state.policy.repeat = match state.policy.repeat {
+        RepeatMode::Sequential => RepeatMode::RepeatAll,
+        RepeatMode::RepeatAll => RepeatMode::RepeatOne,
+        RepeatMode::RepeatOne => RepeatMode::Sequential,
+    };
+    prefetch_next(client, state);
 }
 
 /// Перейти к следующему треку: очередь «играть следующим», затем порядок списка.

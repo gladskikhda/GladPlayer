@@ -81,6 +81,8 @@ fn player_view(playing: bool) -> PlayerView<'static> {
         muted: false,
         spectrum,
         energy_saving: false,
+        shuffle: false,
+        repeat: gladplayer_library::RepeatMode::Sequential,
     }
 }
 
@@ -98,6 +100,8 @@ fn player_view_empty() -> PlayerView<'static> {
         muted: false,
         spectrum: [0.0_f32; 48],
         energy_saving: false,
+        shuffle: false,
+        repeat: gladplayer_library::RepeatMode::Sequential,
     }
 }
 
