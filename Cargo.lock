@@ -1573,10 +1573,12 @@ dependencies = [
  "gladplayer-library",
  "gladplayer-store",
  "gladplayer-ui",
+ "raw-window-handle",
  "rfd",
  "tracing",
  "tracing-subscriber",
  "wgpu",
+ "windows 0.61.3",
  "winit",
  "zbus",
 ]
