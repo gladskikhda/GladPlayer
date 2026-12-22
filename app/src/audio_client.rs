@@ -325,6 +325,9 @@ pub fn stop_playback(client: &mut AudioClient, state: &mut AppState) {
 /// движок не должен готовить трек по прежнему порядку.
 pub fn toggle_shuffle(client: &mut AudioClient, state: &mut AppState) {
     state.policy.shuffle = !state.policy.shuffle;
+    // Правила воспроизведения сохраняются в конфигурации (M5-R8,
+    // docs/06-persistence.md, §3).
+    state.dirty = true;
     if state.policy.shuffle {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -345,6 +348,9 @@ pub fn cycle_repeat(client: &mut AudioClient, state: &mut AppState) {
         RepeatMode::RepeatAll => RepeatMode::RepeatOne,
         RepeatMode::RepeatOne => RepeatMode::Sequential,
     };
+    // Правила воспроизведения сохраняются в конфигурации (M5-R8,
+    // docs/06-persistence.md, §3).
+    state.dirty = true;
     prefetch_next(client, state);
 }
 
@@ -1279,6 +1285,24 @@ mod tests {
             sent_loads(&client),
             vec![TrackSource::Path("/music/two.mp3".into())]
         );
+    }
+
+    /// Тогглы правил воспроизведения помечают состояние несохранённым:
+    /// конфигурация перезаписывается при ближайшей записи (M5-R8,
+    /// docs/06-persistence.md, §3).
+    #[test]
+    fn playback_toggles_mark_the_state_dirty() {
+        let mut state = state_with_playlist(&["/music/one.mp3"]);
+        let mut client = AudioClient::new_null();
+
+        assert!(!state.dirty);
+
+        toggle_shuffle(&mut client, &mut state);
+        assert!(state.dirty, "toggle_shuffle: состояние помечено");
+        state.dirty = false;
+
+        cycle_repeat(&mut client, &mut state);
+        assert!(state.dirty, "cycle_repeat: состояние помечено");
     }
 
     /// На последнем треке в конце списка `skip_next` ничего не меняет.

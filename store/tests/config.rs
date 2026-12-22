@@ -29,6 +29,8 @@ fn missing_file_yields_defaults() {
     assert!(config.ui.show_eq);
     assert!(config.ui.show_playlist);
     assert!(!config.ui.energy_saving);
+    assert!(!config.playback.shuffle);
+    assert_eq!(config.playback.repeat, "off");
     assert_eq!(config.windows.player.x, None);
 }
 
@@ -62,6 +64,56 @@ fn round_trip_preserves_values() {
     assert_eq!(loaded.windows.player.x, Some(1180.0));
     assert_eq!(loaded.windows.player.y, Some(640.0));
     assert_eq!(loaded.windows.playlist.h, Some(292.0));
+}
+
+/// Правила воспроизведения переживают round-trip, а ручной комментарий
+/// сохраняется (M5-R8, docs/06-persistence.md, §3).
+#[test]
+fn playback_round_trips() {
+    let dir = temp_dir("playback_round_trips");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "# ручной комментарий
+[playback]
+shuffle = true
+repeat = \"one\"
+",
+    )
+    .expect("файл записывается");
+
+    let config = Config::load(&path).expect("конфиг читается");
+    assert!(config.playback.shuffle);
+    assert_eq!(config.playback.repeat, "one");
+    config.save(&path).expect("конфиг записывается");
+
+    let text = fs::read_to_string(&path).expect("файл читается");
+    assert!(text.contains("# ручной комментарий"));
+    assert!(text.contains("repeat = \"one\""));
+    let loaded = Config::load(&path).expect("конфиг читается повторно");
+    assert!(loaded.playback.shuffle);
+    assert_eq!(loaded.playback.repeat, "one");
+}
+
+/// Неизвестное значение повтора читается как выключенный: файл не
+/// отбрасывается целиком.
+#[test]
+fn unknown_repeat_value_reads_as_off() {
+    let dir = temp_dir("unknown_repeat_value_reads_as_off");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "[playback]
+shuffle = true
+repeat = \"иногда\"
+",
+    )
+    .expect("файл записывается");
+
+    let config = Config::load(&path).expect("конфиг читается");
+
+    assert!(config.playback.shuffle);
+    assert_eq!(config.playback.repeat, "off");
 }
 
 #[test]

@@ -34,7 +34,9 @@ use crate::media::{self, MediaService};
 use crate::native_dialog;
 use crate::session::{self, SaveOutcome, SaveSchedule, SessionWriter, Signature};
 use crate::startup::StartupProbe;
-use crate::state::{AppError, AppState, SharedState, WindowDrag, decay_spectrum, lock};
+use crate::state::{
+    AppError, AppState, SharedState, WindowDrag, decay_spectrum, lock, repeat_code,
+};
 use crate::windows;
 
 /// Как часто сохраняется геометрия.
@@ -404,6 +406,7 @@ impl PlayerApp {
         let geometry = {
             let state = lock(&self.state);
             sync_ui_config(&mut self.config, &state);
+            sync_playback_config(&mut self.config, &state);
             state.geometry
         };
         self.config.windows.player = window_config(geometry.player, None, None);
@@ -678,6 +681,13 @@ pub fn sync_ui_config(config: &mut Config, state: &AppState) {
     config.ui.show_playlist = state.show_playlist;
     config.ui.energy_saving = state.energy_saving;
     config.ui.language = state.language.code().to_owned();
+}
+
+/// Перенести правила воспроизведения в конфигурацию
+/// (docs/06-persistence.md, §3, M5-R8).
+pub fn sync_playback_config(config: &mut Config, state: &AppState) {
+    config.playback.shuffle = state.policy.shuffle;
+    config.playback.repeat = repeat_code(state.policy.repeat).to_owned();
 }
 
 /// Позиция окна «О программе»: по центру проигрывателя, в пределах экрана.
