@@ -369,6 +369,31 @@ AC: глифы кнопок — пути Lucide (ADR-0030, ISC), встроен�
 перебазированы. Иконки — по `docs/01-design-system.md` §6.
 Зона кода: `ui/src/widgets/icons.rs`, `ui/tests/icons.rs`, `design/make_mockup.py`.
 
+Продолжение проверки (22.12.2026, после M5-R1…M5-R3): между шапкой и спектром
+осталась пустая полоса, у спектра лишняя подложка, у повтора нет точки активного
+состояния — задачи M5-R4…M5-R6.
+
+**M5-R4 — вертикальная компоновка без пустот.**
+AC: полоса спектра — `y 138..164` (зазор от шапки 16 px), seek — `y 176`,
+время и длительность — `y 188`, транспорт — `y 220`; высота окна
+проигрывателя — 420 × 250 (токен `playerHeight`). Раскладка — по
+`docs/02-ui-spec.md` §2 (P-4…P-15), макет — `design/mockup_*.png`.
+Зона кода: `ui/src/widgets/player.rs`, `ui/src/theme.rs`, `design/tokens.json`,
+`ui/tests/player_geometry.rs`, `app/tests/layout.rs`, `design/make_mockup.py`.
+
+**M5-R5 — спектр без подложки.**
+AC: фон `surfaceSunken` у полосы спектра убран — столбики прямо на `surface`
+на всей ширине `x 12..408`, без внутренних отступов; при энергосбережении —
+48 столбиков высотой 3 `textMuted`. Раскладка — по `docs/02-ui-spec.md` §2 (P-4).
+Зона кода: `ui/src/widgets/player.rs`, `ui/tests/player_geometry.rs`,
+`design/make_mockup.py`.
+
+**M5-R6 — точка активного повтора.**
+AC: в обоих активных режимах повтора (`repeat-all`, `repeat-one`) под глифом
+точка 2 px `accent`, как у shuffle; «1» в центре у `repeat-one` сохраняется.
+Раскладка — по `docs/02-ui-spec.md` §2 (P-9).
+Зона кода: `ui/src/widgets/player.rs`, `design/make_mockup.py`.
+
 ---
 
 ## M6. Релиз 1.0 (2 дня)

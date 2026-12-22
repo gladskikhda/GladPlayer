@@ -470,33 +470,34 @@ def draw_player(cv, c, x, y, w, h):
     i_eq(cv, x + 396, y + 54, 9, c["text_primary"])
     i_list(cv, x + 396, y + 90, 9, c["text_primary"])
 
-    # spectrum strip
+    # spectrum strip: подложки нет — столбики прямо на surface (M5-R5)
     bx0, bx1 = x + 12, x + w - 12
-    by0, by1 = y + 168, y + 194
-    cv.rect((bx0, by0, bx1, by1), fill=c["surface_sunken"], r=3)
+    by1 = y + 164
     n = 48
-    inner = (bx1 - bx0) - 8
+    inner = bx1 - bx0
     bw = 4.0
     gap = (inner - n * bw) / (n - 1)
     for i in range(n):
         v = abs(math.sin(i * 0.55)) * 0.55 + abs(math.sin(i * 0.19 + 1.2)) * 0.45
         v = min(1.0, v * 0.92)
         bh = 3 + v * 15
-        xx = bx0 + 4 + i * (bw + gap)
-        col = c["accent"] if v > 0.62 else blend(c["accent"], c["surface_sunken"], 0.45)
-        cv.rect((xx, by1 - 3 - bh, xx + bw, by1 - 3), fill=col, r=1)
+        xx = bx0 + i * (bw + gap)
+        col = c["accent"] if v > 0.62 else blend(c["accent"], c["surface"], 0.45)
+        cv.rect((xx, by1 - bh, xx + bw, by1), fill=col, r=1)
 
     # seek
-    sy = y + 206
+    sy = y + 176
     slider(cv, c, x + 12, x + w - 12, sy, 0.42)
-    cv.text((x + 12, y + 218), "1:42", font("mono", 12), c["text_secondary"], "lm")
-    cv.text((x + w - 12, y + 218), "4:07", font("mono", 12), c["text_muted"], "rm")
+    cv.text((x + 12, y + 188), "1:42", font("mono", 12), c["text_secondary"], "lm")
+    cv.text((x + w - 12, y + 188), "4:07", font("mono", 12), c["text_muted"], "rm")
 
     # transport: единый блок из шести кнопок, круг play/pause — на оси окна
     # (x 210), громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
-    my = y + 250
+    my = y + 220
     i_shuffle(cv, x + 96, my, 9, c["text_muted"])
     i_repeat(cv, x + 134, my, 9, c["accent"])
+    # Точка активного повтора — как у shuffle (M5-R6)
+    cv.circle(x + 134, my + 10, 1, fill=c["accent"])
     i_prev(cv, x + 172, my, 12, c["text_secondary"])
     cv.circle(x + 210, my, 20, fill=c["accent"])
     i_play(cv, x + 210, my, 12, c["on_accent"])
@@ -614,7 +615,7 @@ def draw_playlist(cv, c, x, y, w, h):
 
 def build(c, path):
     pad = 24
-    PW, PH = 420, 280
+    PW, PH = 420, 250  # M5-R4: высота окна 250
     EW, EH = 420, 190
     LW, LH = 420, 292
     gap = 8
