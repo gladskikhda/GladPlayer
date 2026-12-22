@@ -472,7 +472,7 @@ def draw_player(cv, c, x, y, w, h):
 
     # spectrum strip: подложки нет — столбики прямо на surface (M5-R5)
     bx0, bx1 = x + 12, x + w - 12
-    by1 = y + 164
+    by1 = y + 161
     n = 48
     inner = bx1 - bx0
     bw = 4.0
@@ -486,14 +486,14 @@ def draw_player(cv, c, x, y, w, h):
         cv.rect((xx, by1 - bh, xx + bw, by1), fill=col, r=1)
 
     # seek
-    sy = y + 176
+    sy = y + 173
     slider(cv, c, x + 12, x + w - 12, sy, 0.42)
-    cv.text((x + 12, y + 188), "1:42", font("mono", 12), c["text_secondary"], "lm")
-    cv.text((x + w - 12, y + 188), "4:07", font("mono", 12), c["text_muted"], "rm")
+    cv.text((x + 12, y + 185), "1:42", font("mono", 12), c["text_secondary"], "lm")
+    cv.text((x + w - 12, y + 185), "4:07", font("mono", 12), c["text_muted"], "rm")
 
     # transport: единый блок из шести кнопок, круг play/pause — на оси окна
     # (x 210), громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
-    my = y + 220
+    my = y + 217
     i_shuffle(cv, x + 96, my, 9, c["text_muted"])
     i_repeat(cv, x + 134, my, 9, c["accent"])
     # Точка активного повтора — как у shuffle (M5-R6)
