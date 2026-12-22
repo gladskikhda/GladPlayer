@@ -17,7 +17,7 @@ use gladplayer_ui::widgets::player;
 #[test]
 fn window_size_matches_spec() {
     assert_eq!(player::WIDTH, 420.0, "ширина проигрывателя");
-    assert_eq!(player::HEIGHT, 280.0, "высота проигрывателя");
+    assert_eq!(player::HEIGHT, 250.0, "высота проигрывателя");
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn cover_matches_metadata_block_height() {
 fn spectrum_matches_spec() {
     assert_eq!(player::SPECTRUM_LEFT, 12.0, "левая граница спектра");
     assert_eq!(player::SPECTRUM_RIGHT, 408.0, "правая граница спектра");
-    assert_eq!(player::SPECTRUM_TOP, 168.0, "верхняя граница спектра");
-    assert_eq!(player::SPECTRUM_BOTTOM, 194.0, "нижняя граница спектра");
+    assert_eq!(player::SPECTRUM_TOP, 138.0, "верхняя граница спектра");
+    assert_eq!(player::SPECTRUM_BOTTOM, 164.0, "нижняя граница спектра");
     assert_eq!(player::SPECTRUM_BARS, 48, "число столбиков спектра");
     assert_eq!(player::SPECTRUM_BAR_RADIUS, 1, "радиус столбика спектра");
 }
@@ -72,11 +72,11 @@ fn spectrum_matches_spec() {
 fn seek_and_times_match_spec() {
     assert_eq!(player::SEEK_LEFT, 12.0, "левая граница seek");
     assert_eq!(player::SEEK_RIGHT, 408.0, "правая граница seek");
-    assert_eq!(player::SEEK_Y, 206.0, "центр seek");
+    assert_eq!(player::SEEK_Y, 176.0, "центр seek");
     assert_eq!(player::TIME_X, 12.0, "x времени проигрывания");
-    assert_eq!(player::TIME_Y, 218.0, "центр времени проигрывания");
+    assert_eq!(player::TIME_Y, 188.0, "центр времени проигрывания");
     assert_eq!(player::DURATION_X, 408.0, "x длительности");
-    assert_eq!(player::DURATION_Y, 218.0, "центр длительности");
+    assert_eq!(player::DURATION_Y, 188.0, "центр длительности");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn transport_matches_spec() {
         408.0,
         "правая граница громкости"
     );
-    assert_eq!(player::TRANSPORT_Y, 250.0, "линия транспорта");
+    assert_eq!(player::TRANSPORT_Y, 220.0, "линия транспорта");
     assert_eq!(player::PLAY_RADIUS, 20.0, "радиус кнопки play");
     assert_eq!(player::TRANSPORT_SMALL_ICON, 18.0, "иконки shuffle/repeat");
     assert_eq!(player::TRANSPORT_ICON, 24.0, "иконки остального транспорта");
@@ -158,7 +158,7 @@ fn view() -> player::PlayerView<'static> {
 
 /// Отрисовать окно проигрывателя: прямоугольник окна и нарисованные фигуры.
 ///
-/// Окно рисуется в харнессе размером ровно в проигрыватель (420×280), поэтому
+/// Окно рисуется в харнессе размером ровно в проигрыватель (420×250), поэтому
 /// `ui.max_rect()` — это и есть окно, а координаты фигур считаются от его
 /// верхнего левого угла.
 fn draw_player() -> (egui::Rect, Vec<egui::Shape>) {

@@ -88,7 +88,7 @@ fn stack_is_on_the_physical_pixel_grid_at_fractional_scales() {
 fn unit_scale_keeps_existing_numbers() {
     let layout = stack_layout(screen(), 1.0);
 
-    assert_eq!(layout[0].1, pos2(1492.0, 310.0));
+    assert_eq!(layout[0].1, pos2(1492.0, 340.0));
     assert_eq!(layout[1].1, pos2(1492.0, 590.0));
     assert_eq!(layout[2].1, pos2(1492.0, 780.0));
 }
@@ -344,10 +344,10 @@ fn window_size_rounds_up_to_whole_physical_pixels() {
     assert_on_grid(player.x, pp);
     assert_on_grid(player.y, pp);
     assert_eq!(player.x, 420.0);
-    assert!(player.y >= 280.0);
+    assert!(player.y >= 250.0);
     let physical_height = player.y * pp;
     assert!(
-        physical_height.round() >= 280.0 * pp,
+        physical_height.round() >= 250.0 * pp,
         "размер округляется вверх, а не вниз"
     );
     assert_eq!(physical_height.ceil(), physical_height.round());

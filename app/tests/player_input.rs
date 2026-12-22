@@ -109,7 +109,7 @@ fn null_library() -> Arc<Mutex<LibraryClient>> {
     Arc::new(Mutex::new(LibraryClient::new_null()))
 }
 
-/// Экран окна проигрывателя: 420×280 (`docs/02-ui-spec.md`, §2).
+/// Экран окна проигрывателя: 420×250 (`docs/02-ui-spec.md`, §2).
 fn player_screen() -> egui::Rect {
     egui::Rect::from_min_size(
         egui::Pos2::ZERO,
