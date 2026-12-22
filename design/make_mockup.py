@@ -258,15 +258,16 @@ def slider(cv, c, x0, x1, y, pos, h=3):
 
 def draw_player(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ПЛЕЕР")
-    # cover placeholder (app logo)
-    cv.rect((x + 12, y + 36, x + 132, y + 156), fill=c["surface_sunken"], r=3)
-    cv.circle(x + 72, y + 96, 30, fill=c["surface"])
-    i_play(cv, x + 72, y + 96, 16, c["accent"])
+    # cover placeholder (app logo): обложка по высоте блока метаданных
+    # (M5-R2, docs/02-ui-spec.md §2, P-16…P-20)
+    cv.rect((x + 12, y + 42, x + 92, y + 122), fill=c["surface_sunken"], r=3)
+    cv.circle(x + 52, y + 82, 20, fill=c["surface"])
+    i_play(cv, x + 52, y + 82, 11, c["accent"])
     # now playing
-    cv.text((x + 144, y + 50), "Sultans of Swing", font("bold", 16), c["text_primary"], "lm")
-    cv.text((x + 144, y + 76), "Dire Straits", font("regular", 14), c["text_secondary"], "lm")
-    cv.text((x + 144, y + 102), "Alchemy Live", font("regular", 14), c["text_secondary"], "lm")
-    cv.text((x + 144, y + 128), "FLAC, 44.1 kHz, 320 kbps, Stereo", font("regular", 12), c["text_secondary"], "lm")
+    cv.text((x + 104, y + 50), "Sultans of Swing", font("bold", 16), c["text_primary"], "lm")
+    cv.text((x + 104, y + 72), "Dire Straits", font("regular", 14), c["text_secondary"], "lm")
+    cv.text((x + 104, y + 94), "Alchemy Live", font("regular", 14), c["text_secondary"], "lm")
+    cv.text((x + 104, y + 116), "FLAC, 44.1 kHz, 320 kbps, Stereo", font("regular", 12), c["text_secondary"], "lm")
     # panel buttons
     i_eq(cv, x + 396, y + 54, 9, c["text_primary"])
     i_list(cv, x + 396, y + 90, 9, c["text_primary"])
