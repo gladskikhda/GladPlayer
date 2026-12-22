@@ -186,6 +186,11 @@ LUCIDE = {
                             "M16 18v4"], []),
     "list": (["M8 6h13", "M8 12h13", "M8 18h13"],
              [(3, 6, 1, True), (3, 12, 1, True), (3, 18, 1, True)]),
+    "plus": (["M5 12h14", "M12 5v14"], []),
+    "minus": (["M5 12h14"], []),
+    "x": (["M18 6 6 18", "m6 6 12 12"], []),
+    "list-checks": (["m3 17 2 2 4-4", "m3 7 2 2 4-4",
+                     "M13 6h8", "M13 12h8", "M13 18h8"], []),
 }
 
 
@@ -420,6 +425,18 @@ def i_list(cv, cx, cy, s, col):
     lucide(cv, cx, cy, s, col, "list")
 
 
+def i_plus(cv, cx, cy, s, col):
+    lucide(cv, cx, cy, s, col, "plus")
+
+
+def i_minus(cv, cx, cy, s, col):
+    lucide(cv, cx, cy, s, col, "minus")
+
+
+def i_select_all(cv, cx, cy, s, col):
+    lucide(cv, cx, cy, s, col, "list-checks")
+
+
 # ---------------------------------------------------------------- chrome
 
 def frame(cv, c, x, y, w, h, title):
@@ -554,63 +571,52 @@ def draw_eq(cv, c, x, y, w, h):
 
 
 PLAYLIST_ROWS = [
-    ("01", "Private Investigations", "6:46"),
-    ("02", "Sultans of Swing", "5:47"),
-    ("03", "Down to the Waterline", "4:10"),
-    ("04", "Romeo and Juliet", "6:00"),
-    ("05", "Tunnel of Love", "8:11"),
-    ("06", "Telegraph Road", "14:20"),
-    ("07", "Brothers in Arms", "6:59"),
+    ("01", "Dire Straits", "Private Investigations", "6:46", "Alchemy Live"),
+    ("02", "Dire Straits", "Sultans of Swing", "5:47", "Communiqué"),
+    ("03", "Dire Straits", "Down to the Waterline", "4:10", "Dire Straits"),
+    ("04", "Dire Straits", "Romeo and Juliet", "6:00", "Alchemy Live"),
+    ("05", "Dire Straits", "Tunnel of Love", "8:11", "Alchemy Live"),
 ]
 
 
 def draw_playlist(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ПЛЕЙЛИСТ")
-    # search + counter
-    cv.rect((x + 12, y + 37, x + 192, y + 61), fill=c["surface_sunken"], r=3)
-    i_search(cv, x + 24, y + 49, 6, c["text_muted"])
-    cv.text((x + 36, y + 49), "Поиск", font("regular", 12), c["text_muted"], "lm")
-    cv.text((x + w - 12, y + 49), "128 треков · 8:42:19", font("mono", 11), c["text_muted"], "rm")
-
-    # header
-    hy = y + 74
-    cv.text((x + 12, hy), "#", font("bold", 11), c["text_muted"], "lm", tracking=0.6)
-    cv.text((x + 48, hy), "НАЗВАНИЕ", font("bold", 11), c["text_muted"], "lm", tracking=0.6)
-    cv.text((x + w - 12, hy), "ДЛИТ.", font("bold", 11), c["text_muted"], "rm", tracking=0.6)
-    cv.line([(x + 12, y + 86), (x + w - 12, y + 86)], c["divider"], 1)
-
-    # rows
-    ry = y + 88
-    for i, (num, title, dur) in enumerate(PLAYLIST_ROWS):
-        cy = ry + i * 24 + 12
+    # Строки: шапки нет — список начинается сразу под титульной полосой
+    # (M5-R10, docs/02-ui-spec.md §4, L-1). Строка двухстрочная: строка 1 —
+    # номер, «Исполнитель — Название», длительность у правого края; строка 2 —
+    # альбом. Высота строки 36 (плотно), центры строк 1/2 — 11 и 26 от верха.
+    ry = y + 31
+    row_h = 36
+    for i, (num, artist, title, dur, album) in enumerate(PLAYLIST_ROWS):
+        top = ry + i * row_h
+        cy1, cy2, cy = top + 11, top + 26, top + row_h / 2
         if i == 1:
-            cv.rect((x + 6, cy - 10, x + w - 6, cy + 10), fill=c["selected"], r=3)
+            cv.rect((x + 6, top + 2, x + w - 6, top + row_h - 2), fill=c["selected"], r=3)
             cv.rect((x + 6, cy - 7, x + 8, cy + 7), fill=c["accent"], r=1)
-            num_col, title_col = c["text_primary"], c["text_primary"]
+            num_col, line1_col = c["text_primary"], c["text_primary"]
         else:
-            num_col, title_col = c["text_muted"], c["text_secondary"]
-        cv.text((x + 30, cy), num, font("mono", 11), num_col, "rm")
-        if i == 6:
-            cv.text((x + 48, cy), title, font("regular", 13), c["text_muted"], "lm")
-            cv.text((x + w - 14, cy), "нет файла", font("regular", 11), c["attention"], "rm")
+            num_col, line1_col = c["text_muted"], c["text_secondary"]
+        cv.text((x + 30, cy1), num, font("mono", 11), num_col, "rm")
+        cv.text((x + 48, cy1), f"{artist} — {title}", font("regular", 13), line1_col, "lm")
+        cv.text((x + 48, cy2), album, font("regular", 12), c["text_muted"], "lm")
+        if i == 4:
+            cv.text((x + w - 14, cy1), "нет файла", font("regular", 11), c["attention"], "rm")
         else:
-            cv.text((x + 48, cy), title, font("regular", 13), title_col, "lm")
-            cv.text((x + w - 14, cy), dur, font("mono", 11), c["text_muted"], "rm")
+            cv.text((x + w - 14, cy1), dur, font("mono", 11), c["text_muted"], "rm")
 
-    # footer
-    fy = y + h - 30
-    cv.line([(x + 12, fy - 6), (x + w - 12, fy - 6)], c["divider"], 1)
-    for label, bx, bw in (
-        ("+ ФАЙЛ/ПАПКА", x + 12, 116),
-        ("− ФАЙЛ", x + 134, 62),
-        ("ВСЕ", x + 202, 44),
-    ):
-        cv.rect((bx, fy, bx + bw, fy + 20), outline=c["border"], r=3)
-        cv.text((bx + bw / 2, fy + 10), label, font("bold", 11), c["text_secondary"], "mm", tracking=0.6)
+    # Подвал: разделитель, счётчик над ним по центру, поиск и значки
+    # «добавить / удалить / выделить всё» (L-2…L-5).
+    cv.line([(x + 12, y + h - 50), (x + w - 12, y + h - 50)], c["divider"], 1)
+    cv.text((x + w / 2, y + h - 40), "128 треков · 8:42:19", font("mono", 11), c["text_muted"], "mm")
 
-    cv.text((x + w - 40, fy + 10), "1:42 / 4:07", font("mono", 11), c["text_muted"], "rm")
-    cv.circle(x + w - 20, fy + 10, 10, fill=c["accent"])
-    i_play(cv, x + w - 20, fy + 10, 5.5, c["on_accent"])
+    fy = y + h - 32
+    fmid = y + h - 20
+    cv.rect((x + 12, fy, x + 192, fy + 24), fill=c["surface_sunken"], r=3)
+    i_search(cv, x + 24, fmid, 6, c["text_muted"])
+    cv.text((x + 36, fmid), "Поиск", font("regular", 12), c["text_muted"], "lm")
+    i_plus(cv, x + w - 80, fmid, 8, c["text_secondary"])
+    i_minus(cv, x + w - 52, fmid, 8, c["text_secondary"])
+    i_select_all(cv, x + w - 24, fmid, 8, c["text_secondary"])
 
 
 def build(c, path):
