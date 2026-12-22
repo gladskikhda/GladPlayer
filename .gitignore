@@ -26,3 +26,6 @@ __pycache__/
 /ui/tests/snapshots/*.new.png
 /ui/tests/snapshots/*.diff.png
 /ui/tests/snapshots/*.old.png
+
+# Локальный каталог агента ZCode (снимки сессий)
+.zcode/
