@@ -24,27 +24,33 @@ pub const HEIGHT: f32 = theme::size::PLAYER_H;
 /// Обложка: левая граница.
 pub const COVER_LEFT: f32 = 12.0;
 /// Обложка: верхняя граница.
-pub const COVER_TOP: f32 = 36.0;
+pub const COVER_TOP: f32 = 42.0;
 /// Сторона обложки, px.
-pub const COVER_SIZE: f32 = 120.0;
+///
+/// Обложка совпадает с блоком метаданных P-17…P-20 по верхней и нижней
+/// границе (`y 42..122`, шаг строк 22 px) — M5-R2.
+pub const COVER_SIZE: f32 = 80.0;
 /// Название трека: x.
-pub const TRACK_TITLE_X: f32 = 144.0;
+///
+/// Отступ от правого края обложки — `spacingMedium` 12 px
+/// (`12 + 80 + 12 = 104`).
+pub const TRACK_TITLE_X: f32 = 104.0;
 /// Название трека: центр по вертикали.
 pub const TRACK_TITLE_Y: f32 = 50.0;
 /// Название трека и метаданные: предельная ширина.
-pub const TRACK_TITLE_MAX_W: f32 = 228.0;
+pub const TRACK_TITLE_MAX_W: f32 = 268.0;
 /// Исполнитель: x.
-pub const ARTIST_X: f32 = 144.0;
+pub const ARTIST_X: f32 = TRACK_TITLE_X;
 /// Исполнитель: центр по вертикали.
-pub const ARTIST_Y: f32 = 76.0;
+pub const ARTIST_Y: f32 = 72.0;
 /// Альбом: x.
-pub const ALBUM_X: f32 = 144.0;
+pub const ALBUM_X: f32 = TRACK_TITLE_X;
 /// Альбом: центр по вертикали.
-pub const ALBUM_Y: f32 = 102.0;
+pub const ALBUM_Y: f32 = 94.0;
 /// Параметры файла: x.
-pub const PARAMS_X: f32 = 144.0;
+pub const PARAMS_X: f32 = TRACK_TITLE_X;
 /// Параметры файла: центр по вертикали.
-pub const PARAMS_Y: f32 = 128.0;
+pub const PARAMS_Y: f32 = 116.0;
 /// Кнопки панелей (эквалайзер, плейлист): центр по горизонтали.
 pub const PANEL_BUTTON_X: f32 = 396.0;
 /// Кнопка эквалайзера: центр по вертикали.

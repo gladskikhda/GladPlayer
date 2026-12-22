@@ -148,8 +148,9 @@ footnote, mono_footnote, body_small, body, subheading, heading3, heading2, headi
 Ползунки — радиус = половине высоты (капсула).
 
 Толщины обводки: `strokeHairline` 1 — разделители, рамки;
-`strokeGlyph` 1.2 — штрихи иконок и шевронов. Других толщин нет: обводка — часть
-дизайн-системы, а не значение виджета.
+`strokeGlyph` 1.2 — шевроны и прочие штрихи вне набора иконок. Штрих иконок —
+производная их сетки, `size / 12` (§6, ADR-0030), а не значение виджета. Других
+толщин нет: обводка — часть дизайн-системы, а не значение виджета.
 
 Имена токенов в этом разделе расходятся по стилю, поэтому карта одна на весь
 раздел: в документе — `radiusTiny`, `radiusSmall`, `controlRadius`, `radius`,
@@ -178,10 +179,15 @@ CONTROL, PANEL, DIALOG}` и `ui::theme::stroke::{HAIRLINE, GLYPH}`.
 Размеры: `iconSizeSmall` 12 (инлайн-стрелки, иконка поиска), `iconSizeMedium` 16 (транспорт, тулбар),
 `iconSizeLarge` 18 (панельные кнопки), `iconSizeIndicator` 24 (индикатор состояния).
 
-Иконки — векторные, рисуются путями в `ui::widgets::icons`, без внешних SVG-ассетов: набор из
-~20 глифов (play, pause, stop, prev, next, shuffle, repeat, volume, search, plus, minus,
-close, minimize, maximize, chevron, eq, list, clock, warning, folder). Толщина штриха —
-`strokeGlyph` 1.2 px, торцы прямые (круглых наконечников egui 0.32 не поддерживает). Иконки наследуют цвет текста: `textSecondary`
+Иконки — векторные, рисуются путями в `ui::widgets::icons`, без внешних SVG-ассетов и крейтов:
+геометрия глифов взята из открытого набора **Lucide** (лицензия ISC, ADR-0030), пути на сетке
+24×24 встроены в код константами и масштабируются под размер иконки. Набор — те же ~20 глифов
+(play, pause, stop, prev, next, shuffle, repeat, volume, search, plus, minus,
+close, minimize, maximize, chevron, eq, list, clock, warning, folder). Штрих масштабируется
+вместе с сеткой — 2 единицы на 24, то есть `size / 12`: 1.0 px при `iconSizeSmall` 12, 1.33
+при 16, 1.5 при `iconSizeLarge` 18, 2.0 при `iconSizeIndicator` 24 (ADR-0030); токен
+`strokeGlyph` 1.2 остаётся толщиной прочих штрихов и шевронов вне набора иконок. Наконечники
+прямые (круглых egui 0.32 не поддерживает). Иконки наследуют цвет текста: `textSecondary`
 в покое, `textPrimary` при наведении, `accent` при активном состоянии.
 
 Эмодзи в интерфейсе запрещены: они рендерятся по-разному на трёх ОС и ломают сетку.

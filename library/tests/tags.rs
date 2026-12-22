@@ -77,6 +77,35 @@ fn write_tags(path: &Path) {
         .expect("теги записаны");
 }
 
+/// PNG-обложка заданного размера, закодированная в память.
+fn png_cover(width: u32, height: u32) -> Vec<u8> {
+    let image = image::DynamicImage::new_rgb8(width, height);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("PNG собран");
+    bytes.into_inner()
+}
+
+/// Записать теги с обложкой в файл средствами `lofty` (ID3v2 в WAV).
+fn write_tags_with_cover(path: &Path, png: &[u8]) {
+    use lofty::config::WriteOptions;
+    use lofty::file::{AudioFile, TaggedFileExt};
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::tag::{Tag, TagType};
+
+    let mut file = lofty::read_from_path(path).expect("файл читается");
+    let mut tag = Tag::new(TagType::Id3v2);
+    let picture = Picture::unchecked(png.to_vec())
+        .pic_type(PictureType::CoverFront)
+        .mime_type(MimeType::Png)
+        .build();
+    tag.push_picture(picture);
+    file.insert_tag(tag);
+    file.save_to_path(path, WriteOptions::default())
+        .expect("теги с обложкой записаны");
+}
+
 #[test]
 fn reads_tags_from_file() {
     let path = temp_path("with-tags.wav");
@@ -107,6 +136,42 @@ fn a_file_without_cover_reports_no_cover() {
     let cover = LoftyReader.read_cover(&path).expect("чтение обложки");
 
     assert!(cover.is_none(), "во встроенном теге картинки нет");
+
+    std::fs::remove_file(&path).expect("временный файл удалён");
+}
+
+/// Крупная обложка уменьшается до текстурного размера (M5-R1): egui без
+/// мипмапов при сжатии в разы даёт пикселизацию, поэтому ресайз делает
+/// io-пул ещё при чтении тегов.
+#[test]
+fn big_cover_is_downscaled_to_texture_size() {
+    let path = temp_path("cover-big.wav");
+    write_tone(&path);
+    write_tags_with_cover(&path, &png_cover(640, 400));
+
+    let cover = LoftyReader
+        .read_cover(&path)
+        .expect("чтение обложки")
+        .expect("обложка есть");
+
+    assert_eq!((cover.width, cover.height), (256, 160), "640×400 → 256×160");
+
+    std::fs::remove_file(&path).expect("временный файл удалён");
+}
+
+/// Мелкая обложка остаётся как есть: апскейл только мылит картинку.
+#[test]
+fn small_cover_keeps_its_size() {
+    let path = temp_path("cover-small.wav");
+    write_tone(&path);
+    write_tags_with_cover(&path, &png_cover(96, 96));
+
+    let cover = LoftyReader
+        .read_cover(&path)
+        .expect("чтение обложки")
+        .expect("обложка есть");
+
+    assert_eq!((cover.width, cover.height), (96, 96));
 
     std::fs::remove_file(&path).expect("временный файл удалён");
 }
