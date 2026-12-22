@@ -157,69 +157,267 @@ class CV:
 
 # ---------------------------------------------------------------- icons
 
+# Геометрия глифов — набор Lucide (lucide.dev, лицензия ISC, ревизия
+# 0.525.0; ADR-0030): те же пути на сетке 24×24, что и в
+# `ui/src/widgets/icons.rs`. Штрих масштабируется с сеткой — 2 единицы на
+# 24; в вызовах `s` означает половину размера глифа, поэтому штрих `s / 6`.
+#
+# Разбор путей — минимальный, под команды набора Lucide:
+# `M m L l H h V v A a C c Q q Z z`; дуги и кривые семплируются в ломаные.
+
+LUCIDE = {
+    "play": (["M6 3 20 12 6 21z"], []),
+    "pause": (["M6 4h4v16H6z", "M14 4h4v16h-4z"], []),
+    "square": (["M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"], []),
+    "skip-back": (["M19 20 9 12 19 4z", "M5 19V5"], []),
+    "skip-forward": (["M5 4 15 12 5 20z", "M19 5v14"], []),
+    "shuffle": (["m18 14 4 4-4 4", "m18 2 4 4-4 4",
+                 "M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22",
+                 "M2 6h1.972a4 4 0 0 1 3.6 2.2",
+                 "M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"], []),
+    "repeat": (["m17 2 4 4-4 4", "M3 11v-1a4 4 0 0 1 4-4h14",
+                "m7 22-4-4 4-4", "M21 13v1a4 4 0 0 1-4 4H3"], []),
+    "volume-2": (["M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+                  "M16 9a5 5 0 0 1 0 6",
+                  "M19.364 18.364a9 9 0 0 0 0-12.728"], []),
+    "search": (["m21 21-4.34-4.34"], [(11, 11, 8, False)]),
+    "sliders-horizontal": (["M21 4H14", "M10 4H3", "M21 12H12", "M8 12H3",
+                            "M21 20H16", "M12 20H3", "M14 2v4", "M8 10v4",
+                            "M16 18v4"], []),
+    "list": (["M8 6h13", "M8 12h13", "M8 18h13"],
+             [(3, 6, 1, True), (3, 12, 1, True), (3, 18, 1, True)]),
+}
+
+
+def _path_tokens(d):
+    tokens = []
+    i = 0
+    while i < len(d):
+        ch = d[i]
+        if ch in "MmLlHhVvAaCcqZz":
+            tokens.append(("cmd", ch))
+            i += 1
+        elif ch in " ,\n\t":
+            i += 1
+        elif ch in "+-." or ch.isdigit():
+            start = i
+            if ch in "+-":
+                i += 1
+            while i < len(d) and d[i].isdigit():
+                i += 1
+            if i < len(d) and d[i] == ".":
+                i += 1
+                while i < len(d) and d[i].isdigit():
+                    i += 1
+            tokens.append(("num", float(d[start:i])))
+        else:
+            i += 1
+    return tokens
+
+
+def _arc_points(p0, rx, ry, rot, large, sweep, p1):
+    # Концевая параметризация эллиптической дуги (приложение F.6.5 SVG).
+    if rx <= 0 or ry <= 0 or (abs(p0[0] - p1[0]) < 1e-9 and abs(p0[1] - p1[1]) < 1e-9):
+        return [p1]
+    phi = math.radians(rot)
+    sp, cp = math.sin(phi), math.cos(phi)
+    dx, dy = (p0[0] - p1[0]) / 2.0, (p0[1] - p1[1]) / 2.0
+    x1 = cp * dx + sp * dy
+    y1 = -sp * dx + cp * dy
+    lam = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry)
+    if lam > 1.0:
+        r = math.sqrt(lam)
+        rx, ry = rx * r, ry * r
+    denom = rx * rx * y1 * y1 + ry * ry * x1 * x1
+    if denom <= 0.0:
+        return [p1]
+    coef = math.sqrt(max(0.0, (rx * rx * ry * ry - denom) / denom))
+    coef = -coef if large == sweep else coef
+    cxp, cyp = coef * rx * y1 / ry, -coef * ry * x1 / rx
+    cx = cp * cxp - sp * cyp + (p0[0] + p1[0]) / 2.0
+    cy = sp * cxp + cp * cyp + (p0[1] + p1[1]) / 2.0
+    theta = math.atan2((y1 - cyp) / ry, (x1 - cxp) / rx)
+    delta = math.atan2((-y1 - cyp) / ry, (-x1 - cxp) / rx) - theta
+    if sweep >= 0.5 and delta < 0.0:
+        delta += 2 * math.pi
+    if sweep < 0.5 and delta > 0.0:
+        delta -= 2 * math.pi
+    steps = max(2, math.ceil(abs(delta) / math.radians(5)))
+    points = []
+    for step in range(1, steps + 1):
+        t = theta + delta * step / steps
+        points.append((cx + rx * math.cos(t) * cp - ry * math.sin(t) * sp,
+                       cy + rx * math.cos(t) * sp + ry * math.sin(t) * cp))
+    return points
+
+
+def _parse_path(d):
+    tokens = _path_tokens(d)
+    out, cur = [], []
+    closed = False
+    cx = cy = sx = sy = 0.0
+    cmd = ""
+    i = 0
+
+    def num():
+        nonlocal i
+        if i < len(tokens) and tokens[i][0] == "num":
+            value = tokens[i][1]
+            i += 1
+            return value
+        return None
+
+    def pair():
+        x, y = num(), num()
+        return (x, y) if x is not None and y is not None else None
+
+    while i < len(tokens):
+        kind = tokens[i][0]
+        if kind == "cmd":
+            cmd = tokens[i][1]
+            i += 1
+            continue
+        rel = cmd.islower()
+        if cmd in ("M", "m"):
+            p = pair()
+            if p is None:
+                break
+            x, y = p
+            if cur:
+                out.append((cur, closed))
+                cur, closed = [], False
+            cx, cy = (cx + x, cy + y) if rel else (x, y)
+            sx, sy = cx, cy
+            cur.append((cx, cy))
+            cmd = "l" if rel else "L"
+        elif cmd in ("L", "l"):
+            p = pair()
+            if p is None:
+                break
+            x, y = p
+            cx, cy = (cx + x, cy + y) if rel else (x, y)
+            cur.append((cx, cy))
+        elif cmd in ("H", "h"):
+            x = num()
+            if x is None:
+                break
+            cx = cx + x if rel else x
+            cur.append((cx, cy))
+        elif cmd in ("V", "v"):
+            y = num()
+            if y is None:
+                break
+            cy = cy + y if rel else y
+            cur.append((cx, cy))
+        elif cmd in ("C", "c"):
+            p, q, r = pair(), pair(), pair()
+            if p is None or q is None or r is None:
+                break
+            p1 = (cx + p[0], cy + p[1]) if rel else p
+            p2 = (cx + q[0], cy + q[1]) if rel else q
+            p3 = (cx + r[0], cy + r[1]) if rel else r
+            for step in range(1, 17):
+                t = step / 16.0
+                a = (1 - t) ** 3
+                b = 3 * (1 - t) ** 2 * t
+                c = 3 * (1 - t) * t * t
+                dd = t ** 3
+                cur.append((a * cx + b * p1[0] + c * p2[0] + dd * p3[0],
+                            a * cy + b * p1[1] + c * p2[1] + dd * p3[1]))
+            cx, cy = p3
+        elif cmd in ("Q", "q"):
+            p, r = pair(), pair()
+            if p is None or r is None:
+                break
+            p1 = (cx + p[0], cy + p[1]) if rel else p
+            p2 = (cx + r[0], cy + r[1]) if rel else r
+            for step in range(1, 13):
+                t = step / 12.0
+                a = (1 - t) ** 2
+                b = 2 * (1 - t) * t
+                c = t * t
+                cur.append((a * cx + b * p1[0] + c * p2[0],
+                            a * cy + b * p1[1] + c * p2[1]))
+            cx, cy = p2
+        elif cmd in ("A", "a"):
+            p, rot, large, sweep, r = pair(), num(), num(), num(), pair()
+            if p is None or None in (rot, large, sweep) or r is None:
+                break
+            p1 = (cx + r[0], cy + r[1]) if rel else r
+            cur.extend(_arc_points((cx, cy), p[0], p[1], rot, large, sweep, p1))
+            cx, cy = p1
+        elif cmd in ("Z", "z"):
+            if cur:
+                out.append((cur, True))
+                cur, closed = [], False
+            cx, cy = sx, sy
+            i += 1
+        else:
+            i += 1
+    if cur:
+        out.append((cur, closed))
+    return out
+
+
+def lucide(cv, cx, cy, s, col, name):
+    paths, circles = LUCIDE[name]
+    k = s / 12.0
+    w = s / 6.0
+    for d in paths:
+        for points, closed in _parse_path(d):
+            pts = [(cx + (x - 12) * k, cy + (y - 12) * k) for x, y in points]
+            if closed:
+                pts.append(pts[0])
+            cv.line(pts, col, w)
+    for gx, gy, r, filled in circles:
+        if filled:
+            cv.circle(cx + (gx - 12) * k, cy + (gy - 12) * k, r * k, fill=col)
+        else:
+            cv.circle(cx + (gx - 12) * k, cy + (gy - 12) * k, r * k, outline=col, w=w)
+
+
 def i_play(cv, cx, cy, s, col):
-    cv.poly([(cx - s * 0.32, cy - s * 0.55), (cx - s * 0.32, cy + s * 0.55), (cx + s * 0.6, cy)], col)
+    lucide(cv, cx, cy, s, col, "play")
 
 
 def i_pause(cv, cx, cy, s, col):
-    cv.rect((cx - s * 0.42, cy - s * 0.55, cx - s * 0.12, cy + s * 0.55), fill=col)
-    cv.rect((cx + s * 0.12, cy - s * 0.55, cx + s * 0.42, cy + s * 0.55), fill=col)
+    lucide(cv, cx, cy, s, col, "pause")
 
 
 def i_stop(cv, cx, cy, s, col):
-    cv.rect((cx - s * 0.5, cy - s * 0.5, cx + s * 0.5, cy + s * 0.5), fill=col)
+    lucide(cv, cx, cy, s, col, "square")
 
 
 def i_prev(cv, cx, cy, s, col):
-    cv.rect((cx - s * 0.62, cy - s * 0.55, cx - s * 0.45, cy + s * 0.55), fill=col)
-    cv.poly([(cx + s * 0.5, cy - s * 0.55), (cx + s * 0.5, cy + s * 0.55), (cx - s * 0.4, cy)], col)
+    lucide(cv, cx, cy, s, col, "skip-back")
 
 
 def i_next(cv, cx, cy, s, col):
-    cv.rect((cx + s * 0.45, cy - s * 0.55, cx + s * 0.62, cy + s * 0.55), fill=col)
-    cv.poly([(cx - s * 0.5, cy - s * 0.55), (cx - s * 0.5, cy + s * 0.55), (cx + s * 0.4, cy)], col)
+    lucide(cv, cx, cy, s, col, "skip-forward")
 
 
 def i_shuffle(cv, cx, cy, s, col):
-    cv.line([(cx - s, cy - s * 0.55), (cx - s * 0.4, cy - s * 0.55), (cx + s * 0.3, cy + s * 0.55), (cx + s * 0.6, cy + s * 0.55)], col, 1.2)
-    cv.poly([(cx + s * 0.55, cy + s * 0.15), (cx + s * 1.0, cy + s * 0.55), (cx + s * 0.55, cy + s * 0.95)], col)
-    cv.line([(cx - s, cy + s * 0.55), (cx - s * 0.4, cy + s * 0.55), (cx + s * 0.3, cy - s * 0.55), (cx + s * 0.6, cy - s * 0.55)], col, 1.2)
-    cv.poly([(cx + s * 0.55, cy - s * 0.95), (cx + s * 1.0, cy - s * 0.55), (cx + s * 0.55, cy - s * 0.15)], col)
+    lucide(cv, cx, cy, s, col, "shuffle")
 
 
 def i_repeat(cv, cx, cy, s, col):
-    cv.line([(cx - s * 0.75, cy + s * 0.15), (cx - s * 0.75, cy - s * 0.15),
-             (cx - s * 0.40, cy - s * 0.50), (cx + s * 0.65, cy - s * 0.50)], col, 1.2)
-    cv.poly([(cx + s * 0.55, cy - s * 0.85), (cx + s * 1.00, cy - s * 0.50),
-             (cx + s * 0.55, cy - s * 0.15)], col)
-    cv.line([(cx + s * 0.75, cy - s * 0.15), (cx + s * 0.75, cy + s * 0.15),
-             (cx + s * 0.40, cy + s * 0.50), (cx - s * 0.65, cy + s * 0.50)], col, 1.2)
-    cv.poly([(cx - s * 0.55, cy + s * 0.15), (cx - s * 1.00, cy + s * 0.50),
-             (cx - s * 0.55, cy + s * 0.85)], col)
+    lucide(cv, cx, cy, s, col, "repeat")
 
 
 def i_volume(cv, cx, cy, s, col):
-    cv.poly([(cx - s * 0.85, cy - s * 0.28), (cx - s * 0.45, cy - s * 0.28), (cx + s * 0.1, cy - s * 0.75),
-             (cx + s * 0.1, cy + s * 0.75), (cx - s * 0.45, cy + s * 0.28), (cx - s * 0.85, cy + s * 0.28)], col)
-    cv.arc((cx - s * 0.6, cy - s * 0.62, cx + s * 0.85, cy + s * 0.62), -55, 55, col, 1.2)
+    lucide(cv, cx, cy, s, col, "volume-2")
 
 
 def i_search(cv, cx, cy, s, col):
-    cv.circle(cx - s * 0.15, cy - s * 0.15, s * 0.5, outline=col, w=1.2)
-    cv.line([(cx + s * 0.22, cy + s * 0.22), (cx + s * 0.7, cy + s * 0.7)], col, 1.2)
+    lucide(cv, cx, cy, s, col, "search")
 
 
 def i_eq(cv, cx, cy, s, col):
-    for x, knob in ((-0.55, -0.20), (0.0, 0.25), (0.55, -0.35)):
-        cv.line([(cx + x * s, cy - s * 0.6), (cx + x * s, cy + s * 0.6)], col, 1.2)
-        cv.line([(cx + (x - 0.18) * s, cy + knob * s),
-                 (cx + (x + 0.18) * s, cy + knob * s)], col, 1.2)
+    lucide(cv, cx, cy, s, col, "sliders-horizontal")
 
 
 def i_list(cv, cx, cy, s, col):
-    for y in (-0.45, 0.0, 0.45):
-        cv.circle(cx - 0.75 * s, cy + y * s, 0.09 * s, fill=col)
-        cv.line([(cx - 0.45 * s, cy + y * s), (cx + 0.75 * s, cy + y * s)], col, 1.2)
+    lucide(cv, cx, cy, s, col, "list")
 
 
 # ---------------------------------------------------------------- chrome
