@@ -38,8 +38,9 @@ use crate::tooltip::TooltipState;
 /// Общее состояние трёх окон.
 pub type SharedState = Arc<Mutex<AppState>>;
 
-/// Громкость по умолчанию — как в макете (`docs/02-ui-spec.md`, P-15).
-pub const DEFAULT_VOLUME: f32 = 0.68;
+/// Громкость по умолчанию — как в макете (`docs/02-ui-spec.md`, P-15);
+/// значение живёт в store рядом с секцией `[playback]` (M5-R9).
+pub use gladplayer_store::config::DEFAULT_VOLUME;
 
 /// Интервал кадра спектра, секунды (≈ 30 Гц).
 const SPECTRUM_FRAME_SECS: f32 = 0.033;
@@ -250,6 +251,12 @@ pub struct AppState {
     ///
     /// Флаг ставит клик по иконке динамика и клавиша `M`.
     pub muted: bool,
+    /// Быстрый FFT-ресемплер вместо качественного sinc (M5-R9,
+    /// `docs/04-audio.md`, §3). Применяется к следующим открываемым трекам.
+    pub resampler_fast: bool,
+    /// Gapless-обрезка по LAME-заголовку (M5-R9, `docs/04-audio.md`, §2).
+    /// Применяется к следующим открываемым трекам.
+    pub gapless: bool,
     /// Эквалайзер: включение, preamp и десять полос.
     pub eq: EqBands,
     /// Полоса эквалайзера в фокусе клавиатуры: 0 — preamp, 1..=10 — полосы.
@@ -411,6 +418,8 @@ impl Default for AppState {
             duration: None,
             volume: DEFAULT_VOLUME,
             muted: false,
+            resampler_fast: false,
+            gapless: true,
             eq: EqBands::default(),
             eq_focus: None,
             tooltip: None,
@@ -507,13 +516,16 @@ impl AppState {
             language: Language::from_code(&config.ui.language),
             energy_saving: config.ui.energy_saving,
             geometry: WindowGeometry::from_config(config),
-            // Правила воспроизведения переживают перезапуск (M5-R8,
+            // Правила воспроизведения переживают перезапуск (M5-R8, M5-R9,
             // docs/06-persistence.md, §3). Порядок воспроизведения — из
             // сессии: перемешанный порядок сохранён в ней как есть.
+            volume: config.playback.volume,
             policy: PlaybackPolicy {
                 repeat: repeat_from_code(&config.playback.repeat),
                 shuffle: config.playback.shuffle,
             },
+            resampler_fast: config.playback.resampler == "fast",
+            gapless: config.playback.gapless,
             ..Self::default()
         };
         if let Some(session) = session {
@@ -1430,25 +1442,34 @@ mod tests {
     }
 
     /// Конфигурация переносит правила воспроизведения в состояние (M5-R8,
-    /// docs/06-persistence.md, §3): shuffle и режим повтора переживают
-    /// перезапуск.
+    /// M5-R9, docs/06-persistence.md, §3): громкость, shuffle, режим повтора,
+    /// ресемплер и gapless переживают перезапуск.
     #[test]
     fn from_config_carries_playback_policy() {
         let mut config = gladplayer_store::Config::default();
+        config.playback.volume = 0.35;
         config.playback.shuffle = true;
         config.playback.repeat = "one".to_owned();
+        config.playback.resampler = "fast".to_owned();
+        config.playback.gapless = false;
 
         let state = AppState::from_config(&config);
 
+        assert_eq!(state.volume, 0.35);
         assert!(state.policy.shuffle);
         assert_eq!(state.policy.repeat, RepeatMode::RepeatOne);
+        assert!(state.resampler_fast);
+        assert!(!state.gapless);
 
         let fresh = AppState::from_config(&gladplayer_store::Config::default());
+        assert_eq!(fresh.volume, 0.68, "громкость по умолчанию — как в макете");
         assert!(
             !fresh.policy.shuffle,
             "по умолчанию перемешивание выключено"
         );
         assert_eq!(fresh.policy.repeat, RepeatMode::Sequential);
+        assert!(!fresh.resampler_fast, "по умолчанию качественный ресемплер");
+        assert!(fresh.gapless, "по умолчанию gapless включён");
     }
 
     /// Теги прочитаны: трек наполняется и становится `Ok`.

@@ -501,6 +501,8 @@ pub fn set_volume(client: &mut AudioClient, state: &mut AppState, delta: f32) {
 pub fn set_volume_to(client: &mut AudioClient, state: &mut AppState, value: f32) {
     state.volume = value.clamp(0.0, 1.0);
     state.muted = false;
+    // Громкость хранится в конфигурации (M5-R9, docs/06-persistence.md, §3).
+    state.dirty = true;
     apply_volume(client, state);
 }
 
@@ -1303,6 +1305,10 @@ mod tests {
 
         cycle_repeat(&mut client, &mut state);
         assert!(state.dirty, "cycle_repeat: состояние помечено");
+        state.dirty = false;
+
+        set_volume_to(&mut client, &mut state, 0.5);
+        assert!(state.dirty, "set_volume_to: состояние помечено");
     }
 
     /// На последнем треке в конце списка `skip_next` ничего не меняет.

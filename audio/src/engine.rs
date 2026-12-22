@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 
 use crate::command::Command;
-use crate::decode::{SilenceDecoder, SymphoniaDecoder, TrackDecoder};
+use crate::decode::{DecodeOptions, SilenceDecoder, SymphoniaDecoder, TrackDecoder};
 use crate::eq::processor::EqProcessor;
 use crate::eq::{EqBands, EqShared, EqValues};
 use crate::event::{AudioError, EndReason, Event, Transport};
@@ -86,6 +86,15 @@ struct Channels {
     running: Arc<AtomicBool>,
     /// Параметры эквалайзера: одна ручка на движок (`docs/04-audio.md`, §7).
     eq: Arc<EqShared>,
+    /// Правила воспроизведения для следующих треков (M5-R9): быстрый
+    /// FFT-ресемплер вместо качественного sinc. Пишет движок по команде
+    /// `SetResampler`, читает декодер-поток при открытии трека. Атомики,
+    /// а не канал: правило переживает смену устройства вместе с каналами,
+    /// а колбэк их не касается (INV-3).
+    resampler_fast: Arc<AtomicBool>,
+    /// Gapless-обрезка для следующих треков (M5-R9): включена по умолчанию
+    /// (`docs/04-audio.md`, §2).
+    gapless: Arc<AtomicBool>,
 }
 
 /// Движок аудио.
@@ -123,6 +132,8 @@ impl Engine {
             track_position_us: Arc::new(AtomicU64::new(0)),
             running: Arc::new(AtomicBool::new(true)),
             eq: Arc::new(EqShared::new()),
+            resampler_fast: Arc::new(AtomicBool::new(false)),
+            gapless: Arc::new(AtomicBool::new(true)),
         };
         let (decoder, decoder_stop) = spawn_decoder(backend, &channels)?;
         Ok(Self {
@@ -148,6 +159,17 @@ impl Engine {
                 self.current_source = Some(source.clone());
                 self.current_position = position;
                 self.send_to_decoder(Command::Load { source, position })
+            }
+            // Правила воспроизведения публикуются прямо в каналы: их читает
+            // декодер-поток при открытии трека, а не колбэк (INV-3). Как и
+            // правило, они переживают смену устройства вместе с каналами.
+            Command::SetResampler { fast } => {
+                self.channels.resampler_fast.store(fast, Ordering::Release);
+                Ok(())
+            }
+            Command::SetGapless { enabled } => {
+                self.channels.gapless.store(enabled, Ordering::Release);
+                Ok(())
             }
             other => self.send_to_decoder(other),
         }
@@ -459,6 +481,8 @@ fn decoder_context(channels: &Channels, stop: Arc<AtomicBool>) -> DecoderContext
         position_us: Arc::clone(&channels.position_us),
         track_position_us: Arc::clone(&channels.track_position_us),
         eq: Arc::clone(&channels.eq),
+        resampler_fast: Arc::clone(&channels.resampler_fast),
+        gapless: Arc::clone(&channels.gapless),
     }
 }
 
@@ -480,6 +504,9 @@ struct DecoderContext {
     track_position_us: Arc<AtomicU64>,
     /// Параметры эквалайзера: ручка движка, читает колбэк.
     eq: Arc<EqShared>,
+    /// Правила воспроизведения для следующих треков (M5-R9): ручки каналов.
+    resampler_fast: Arc<AtomicBool>,
+    gapless: Arc<AtomicBool>,
 }
 
 /// Состояние декодер-потока.
@@ -566,6 +593,10 @@ struct Shared {
     prefill_flush_gen: Arc<AtomicU64>,
     /// Поколение выполненного сброса кольца pre-roll.
     prefill_flushed_gen: Arc<AtomicU64>,
+    /// Правила воспроизведения для следующих треков (M5-R9): те же атомики,
+    /// что и в каналах — публикует движок, читает декодер при открытии.
+    resampler_fast: Arc<AtomicBool>,
+    gapless: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -659,6 +690,8 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         position_us,
         track_position_us,
         eq,
+        resampler_fast,
+        gapless,
     } = context;
     // Частота потока — частота устройства (`docs/04-audio.md`, §4).
     let sample_rate = match backend.output_sample_rate() {
@@ -703,6 +736,10 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         prefill_flush_gen: Arc::new(AtomicU64::new(0)),
         prefill_flushed_gen: Arc::new(AtomicU64::new(0)),
         active: Arc::new(AtomicUsize::new(0)),
+        // Правила воспроизведения: те же атомики каналов — публикует движок,
+        // декодер читает при открытии трека (M5-R9).
+        resampler_fast: Arc::clone(&resampler_fast),
+        gapless: Arc::clone(&gapless),
     };
     // Сколько кадров декодировано и записано в кольцо.
     let decoded = AtomicU64::new(0);
@@ -1475,8 +1512,12 @@ fn apply(
     events_in: &Receiver<Event>,
 ) {
     match command {
+        // Правила воспроизведения публикуются в каналы движком
+        // (`Engine::send`) и до декодер-потока не доходят: декодер читает
+        // их при открытии трека из `shared` (M5-R9).
+        Command::SetResampler { .. } | Command::SetGapless { .. } => {}
         Command::Load { source, position } => {
-            let mut decoder = match open_decoder(&source, shared.output_rate) {
+            let mut decoder = match open_decoder(&source, shared.output_rate, shared) {
                 Ok(decoder) => decoder,
                 Err(err) => {
                     send_event(events, events_in, Event::Error(err));
@@ -1657,7 +1698,7 @@ fn apply(
             shared.ready[1 - active].store(false, Ordering::Relaxed);
         }
         Command::Prefetch { source } => {
-            let decoder = match open_decoder(&source, shared.output_rate) {
+            let decoder = match open_decoder(&source, shared.output_rate, shared) {
                 Ok(decoder) => decoder,
                 Err(err) => {
                     // Файл не читается: приложение должно узнать об этом
@@ -1745,13 +1786,24 @@ fn send_event(events: &Sender<Event>, events_in: &Receiver<Event>, event: Event)
 fn open_decoder(
     source: &TrackSource,
     output_rate: u32,
+    shared: &Shared,
 ) -> Result<Box<dyn TrackDecoder>, AudioError> {
+    // Правила воспроизведения (M5-R9): читаются при открытии, играющий
+    // трек задним числом не пересоздаётся.
+    let options = DecodeOptions {
+        gapless: shared.gapless.load(Ordering::Acquire),
+        resampler_fast: shared.resampler_fast.load(Ordering::Acquire),
+    };
     match source {
         TrackSource::Silent { duration } => Ok(Box::new(SilenceDecoder::new(
             *duration,
             DEFAULT_SAMPLE_RATE,
         ))),
-        TrackSource::Path(path) => Ok(Box::new(SymphoniaDecoder::open(path, output_rate)?)),
+        TrackSource::Path(path) => Ok(Box::new(SymphoniaDecoder::open_with(
+            path,
+            output_rate,
+            options,
+        )?)),
     }
 }
 
@@ -1960,6 +2012,8 @@ mod rt_profile {
             prefill_flush_gen: Arc::new(AtomicU64::new(0)),
             prefill_flushed_gen: Arc::new(AtomicU64::new(0)),
             active: Arc::new(AtomicUsize::new(0)),
+            resampler_fast: Arc::new(AtomicBool::new(false)),
+            gapless: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -2277,6 +2331,8 @@ mod transition {
             prefill_flush_gen: Arc::new(AtomicU64::new(0)),
             prefill_flushed_gen: Arc::new(AtomicU64::new(0)),
             active: Arc::new(AtomicUsize::new(0)),
+            resampler_fast: Arc::new(AtomicBool::new(false)),
+            gapless: Arc::new(AtomicBool::new(true)),
         }
     }
 

@@ -5,7 +5,7 @@ use gladplayer_audio::decode::resample::Resampler;
 
 #[test]
 fn equal_rates_bypass_resampler() {
-    let resampler = Resampler::new(48_000, 48_000, 2).expect("ресемплер создан");
+    let resampler = Resampler::new(48_000, 48_000, 2, false).expect("ресемплер создан");
     assert!(
         resampler.is_none(),
         "при равных частотах ресемплер не нужен"
@@ -14,7 +14,7 @@ fn equal_rates_bypass_resampler() {
 
 #[test]
 fn resampling_keeps_same_number_of_frames() {
-    let mut resampler = Resampler::new(44_100, 48_000, 2)
+    let mut resampler = Resampler::new(44_100, 48_000, 2, false)
         .expect("ресемплер создан")
         .expect("при разных частотах ресемплер нужен");
     let input = vec![0.1_f32; 44_100 * 2];
@@ -34,7 +34,7 @@ fn flush_works_when_input_is_multiple_of_chunk() {
     // 67 072 кадра = 262 × 256: число кадров кратно размеру чанка, поэтому
     // хвоста не остаётся. `rubato` отклоняет пустой вход, значит `flush()`
     // обязан отработать без ошибки.
-    let mut resampler = Resampler::new(44_100, 48_000, 2)
+    let mut resampler = Resampler::new(44_100, 48_000, 2, false)
         .expect("ресемплер создан")
         .expect("при разных частотах ресемплер нужен");
     let input = vec![0.1_f32; 67_072 * 2];
@@ -57,7 +57,7 @@ fn flush_returns_exactly_expected_frames() {
         for remainder in 247..=255_usize {
             for chunks in [0_usize, 1, 2] {
                 let frames = chunks * 256 + remainder;
-                let mut resampler = Resampler::new(input_rate, output_rate, 2)
+                let mut resampler = Resampler::new(input_rate, output_rate, 2, false)
                     .expect("ресемплер создан")
                     .expect("при разных частотах ресемплер нужен");
                 let input = vec![0.1_f32; frames * 2];
@@ -80,7 +80,7 @@ fn flush_returns_exactly_expected_frames() {
 #[test]
 fn flush_keeps_the_last_frame() {
     let frames = 255_usize;
-    let mut resampler = Resampler::new(44_100, 48_000, 2)
+    let mut resampler = Resampler::new(44_100, 48_000, 2, false)
         .expect("ресемплер создан")
         .expect("при разных частотах ресемплер нужен");
     let mut input = vec![0.0_f32; frames * 2];
@@ -102,7 +102,7 @@ fn flush_keeps_the_last_frame() {
 
 #[test]
 fn zero_channels_are_rejected() {
-    let error = Resampler::new(44_100, 48_000, 0).expect_err("нулевые каналы отклонены");
+    let error = Resampler::new(44_100, 48_000, 0, false).expect_err("нулевые каналы отклонены");
     assert!(
         matches!(&error, AudioError::Resample(message) if message.contains("каналов")),
         "ожидалась ошибка «нет каналов», получено {error:?}"
@@ -111,7 +111,7 @@ fn zero_channels_are_rejected() {
 
 #[test]
 fn zero_rate_is_rejected() {
-    let error = Resampler::new(0, 48_000, 2).expect_err("нулевая частота отклонена");
+    let error = Resampler::new(0, 48_000, 2, false).expect_err("нулевая частота отклонена");
     assert!(
         matches!(&error, AudioError::Resample(message) if message.contains("нулю")),
         "ожидалась ошибка «частота равна нулю», получено {error:?}"

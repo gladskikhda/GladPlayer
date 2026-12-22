@@ -11,6 +11,9 @@ use toml_edit::{DocumentMut, Item, Key, Table, value};
 /// Версия схемы, которую понимает бинарь.
 pub const SCHEMA_VERSION: u32 = 2;
 
+/// Громкость по умолчанию (docs/02-ui-spec.md, §2, P-15: заполнение 0.68).
+pub const DEFAULT_VOLUME: f32 = 0.68;
+
 /// Ошибка чтения или записи конфигурации.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -126,22 +129,30 @@ pub struct WindowsConfig {
 
 /// Настройки воспроизведения: секция `[playback]` (docs/06-persistence.md, §3).
 ///
-/// Секция добавлена аддитивно (M5-R8): файл без ключей читается со значениями
-/// по умолчанию, комментарии и неизвестные ключи сохраняются. Громкость,
-/// ресемплер и gapless из §3 — вне этой задачи.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Секция добавлена аддитивно (M5-R8, M5-R9): файл без ключей читается со
+/// значениями по умолчанию, комментарии и неизвестные ключи сохраняются.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlaybackConfig {
+    /// Громкость 0.0…1.0, линейная шкала UI (docs/02-ui-spec.md, §2, P-15).
+    pub volume: f32,
     /// Перемешивание включено.
     pub shuffle: bool,
     /// Режим повтора: `off` / `all` / `one`.
     pub repeat: String,
+    /// Режим ресемплера: `quality` / `fast` (ADR-0017).
+    pub resampler: String,
+    /// Gapless-обрезка по LAME-заголовку (`docs/04-audio.md`, §2).
+    pub gapless: bool,
 }
 
 impl Default for PlaybackConfig {
     fn default() -> Self {
         Self {
+            volume: DEFAULT_VOLUME,
             shuffle: false,
             repeat: "off".to_owned(),
+            resampler: "quality".to_owned(),
+            gapless: true,
         }
     }
 }
@@ -251,8 +262,11 @@ impl Config {
         ui["show_playlist"] = value(self.ui.show_playlist);
         ui["energy_saving"] = value(self.ui.energy_saving);
         let playback = section_mut(document.as_table_mut(), "playback");
+        playback["volume"] = number(self.playback.volume);
         playback["shuffle"] = value(self.playback.shuffle);
         playback["repeat"] = value(self.playback.repeat.clone());
+        playback["resampler"] = value(self.playback.resampler.clone());
+        playback["gapless"] = value(self.playback.gapless);
         patch_window(document, "player", self.windows.player);
         patch_window(document, "equalizer", self.windows.equalizer);
         patch_window(document, "playlist", self.windows.playlist);
@@ -285,6 +299,13 @@ impl Config {
             }
         }
         if let Some(playback) = document.get("playback").and_then(Item::as_table_like) {
+            // Громкость вне 0.0…1.0 и не-число — значение по умолчанию: файл
+            // читается, а не отбрасывается целиком (docs/06-persistence.md, §6).
+            if let Some(volume) = playback.get("volume").and_then(number_of) {
+                if volume.is_finite() {
+                    config.playback.volume = volume.clamp(0.0, 1.0);
+                }
+            }
             if let Some(shuffle) = playback.get("shuffle").and_then(Item::as_bool) {
                 config.playback.shuffle = shuffle;
             }
@@ -294,6 +315,15 @@ impl Config {
                 if matches!(repeat, "off" | "all" | "one") {
                     config.playback.repeat = repeat.to_owned();
                 }
+            }
+            if let Some(resampler) = playback.get("resampler").and_then(Item::as_str) {
+                // Неизвестный режим — качественный ресемплер (ADR-0017).
+                if matches!(resampler, "quality" | "fast") {
+                    config.playback.resampler = resampler.to_owned();
+                }
+            }
+            if let Some(gapless) = playback.get("gapless").and_then(Item::as_bool) {
+                config.playback.gapless = gapless;
             }
         }
         config.windows = WindowsConfig {
