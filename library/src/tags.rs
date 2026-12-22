@@ -146,13 +146,40 @@ impl TagReader for LoftyReader {
         let Ok(decoded) = image::load_from_memory(bytes) else {
             return Ok(None);
         };
-        let rgba = decoded.to_rgba8();
+        let rgba = cover_rgba(decoded);
         Ok(Some(CoverImage {
             width: rgba.width(),
             height: rgba.height(),
             rgba: rgba.into_raw(),
         }))
     }
+}
+
+/// Предельная сторона текстуры обложки, px.
+///
+/// Текстура показывается в квадрат обложки P-16 (≤ 120 px); сторона 256
+/// покрывает масштаб интерфейса до 2.0 и неквадратные пропорции.
+const COVER_MAX_SIDE: u32 = 256;
+
+/// RGBA обложки, уменьшенная до текстурного размера.
+///
+/// В тегах бывают обложки 1280×1280, а рисуются они в квадрат ~120 px
+/// (P-16). GPU-сэмплер egui мипмапов не строит: линейное сжатие в десять
+/// раз даёт пикселизацию и лесенку (M5-R1), поэтому изображение уменьшается
+/// сразу в io-пуле — UI-поток диск не ждёт (INV-4). Мелкие обложки не
+/// растягиваются.
+fn cover_rgba(decoded: image::DynamicImage) -> image::RgbaImage {
+    let (width, height) = (decoded.width(), decoded.height());
+    let longest = width.max(height);
+    let scaled = if longest <= COVER_MAX_SIDE {
+        decoded
+    } else {
+        let scale = COVER_MAX_SIDE as f32 / longest as f32;
+        let new_width = ((width as f32 * scale) as u32).max(1);
+        let new_height = ((height as f32 * scale) as u32).max(1);
+        decoded.resize_exact(new_width, new_height, image::imageops::FilterType::Lanczos3)
+    };
+    scaled.to_rgba8()
 }
 
 /// Теги файла: сначала основной, потом остальные.
