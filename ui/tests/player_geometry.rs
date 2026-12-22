@@ -17,7 +17,7 @@ use gladplayer_ui::widgets::player;
 #[test]
 fn window_size_matches_spec() {
     assert_eq!(player::WIDTH, 420.0, "ширина проигрывателя");
-    assert_eq!(player::HEIGHT, 280.0, "высота проигрывателя");
+    assert_eq!(player::HEIGHT, 250.0, "высота проигрывателя");
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn cover_matches_metadata_block_height() {
 fn spectrum_matches_spec() {
     assert_eq!(player::SPECTRUM_LEFT, 12.0, "левая граница спектра");
     assert_eq!(player::SPECTRUM_RIGHT, 408.0, "правая граница спектра");
-    assert_eq!(player::SPECTRUM_TOP, 168.0, "верхняя граница спектра");
-    assert_eq!(player::SPECTRUM_BOTTOM, 194.0, "нижняя граница спектра");
+    assert_eq!(player::SPECTRUM_TOP, 138.0, "верхняя граница спектра");
+    assert_eq!(player::SPECTRUM_BOTTOM, 164.0, "нижняя граница спектра");
     assert_eq!(player::SPECTRUM_BARS, 48, "число столбиков спектра");
     assert_eq!(player::SPECTRUM_BAR_RADIUS, 1, "радиус столбика спектра");
 }
@@ -72,11 +72,11 @@ fn spectrum_matches_spec() {
 fn seek_and_times_match_spec() {
     assert_eq!(player::SEEK_LEFT, 12.0, "левая граница seek");
     assert_eq!(player::SEEK_RIGHT, 408.0, "правая граница seek");
-    assert_eq!(player::SEEK_Y, 206.0, "центр seek");
+    assert_eq!(player::SEEK_Y, 176.0, "центр seek");
     assert_eq!(player::TIME_X, 12.0, "x времени проигрывания");
-    assert_eq!(player::TIME_Y, 218.0, "центр времени проигрывания");
+    assert_eq!(player::TIME_Y, 188.0, "центр времени проигрывания");
     assert_eq!(player::DURATION_X, 408.0, "x длительности");
-    assert_eq!(player::DURATION_Y, 218.0, "центр длительности");
+    assert_eq!(player::DURATION_Y, 188.0, "центр длительности");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn transport_matches_spec() {
         408.0,
         "правая граница громкости"
     );
-    assert_eq!(player::TRANSPORT_Y, 250.0, "линия транспорта");
+    assert_eq!(player::TRANSPORT_Y, 220.0, "линия транспорта");
     assert_eq!(player::PLAY_RADIUS, 20.0, "радиус кнопки play");
     assert_eq!(player::TRANSPORT_SMALL_ICON, 18.0, "иконки shuffle/repeat");
     assert_eq!(player::TRANSPORT_ICON, 24.0, "иконки остального транспорта");
@@ -158,7 +158,7 @@ fn view() -> player::PlayerView<'static> {
 
 /// Отрисовать окно проигрывателя: прямоугольник окна и нарисованные фигуры.
 ///
-/// Окно рисуется в харнессе размером ровно в проигрыватель (420×280), поэтому
+/// Окно рисуется в харнессе размером ровно в проигрыватель (420×250), поэтому
 /// `ui.max_rect()` — это и есть окно, а координаты фигур считаются от его
 /// верхнего левого угла.
 fn draw_player() -> (egui::Rect, Vec<egui::Shape>) {
@@ -219,44 +219,30 @@ fn rects_filled(shapes: &[egui::Shape], fill: egui::Color32) -> Vec<egui::Rect> 
         .collect()
 }
 
-/// C22: фон полосы спектра должен лежать в координатах окна (`y 76…102`).
-///
-/// Константы раскладки такой сдвиг не показывают: они остаются верными,
-/// а содержимое уезжает на 29 px выше — на титульную полосу.
+/// Круги, залитые заданным цветом токена палитры: центр и радиус.
+fn circles_filled(shapes: &[egui::Shape], fill: egui::Color32) -> Vec<(egui::Pos2, f32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.fill == fill => {
+                Some((circle.center, circle.radius))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Подложки у полосы спектра нет (M5-R5): столбики стоят прямо на `surface`,
+/// поэтому `surfaceSunken`-прямоугольника шириной в полосу быть не должно.
 #[test]
-fn spectrum_background_is_at_spec_position() {
-    let (window, shapes) = draw_player();
+fn spectrum_has_no_backing() {
+    let (_window, shapes) = draw_player();
     let fill = theme::to_color32(theme::DARK.surface_sunken);
     let width = player::SPECTRUM_RIGHT - player::SPECTRUM_LEFT;
-    let background = rects_filled(&shapes, fill)
+    let backing = rects_filled(&shapes, fill)
         .into_iter()
-        .find(|rect| (rect.width() - width).abs() < 0.01)
-        .expect("фон полосы спектра не найден");
-
-    let top = background.top() - window.min.y;
-    let bottom = background.bottom() - window.min.y;
-    let left = background.left() - window.min.x;
-    let right = background.right() - window.min.x;
-    assert!(
-        (top - player::SPECTRUM_TOP).abs() < 0.01,
-        "верх фона полосы спектра: ожидалось {}, получено {top}",
-        player::SPECTRUM_TOP
-    );
-    assert!(
-        (bottom - player::SPECTRUM_BOTTOM).abs() < 0.01,
-        "низ фона полосы спектра: ожидалось {}, получено {bottom}",
-        player::SPECTRUM_BOTTOM
-    );
-    assert!(
-        (left - player::SPECTRUM_LEFT).abs() < 0.01,
-        "левая граница фона полосы спектра: ожидалось {}, получено {left}",
-        player::SPECTRUM_LEFT
-    );
-    assert!(
-        (right - player::SPECTRUM_RIGHT).abs() < 0.01,
-        "правая граница фона полосы спектра: ожидалось {}, получено {right}",
-        player::SPECTRUM_RIGHT
-    );
+        .any(|rect| (rect.width() - width).abs() < 0.01);
+    assert!(!backing, "у полосы спектра осталась подложка");
 }
 
 /// C22: дорожка seek должна лежать в координатах окна (центр `y 114`).
@@ -358,6 +344,50 @@ fn repeat_one_digit_is_centered_in_the_button() {
     );
 }
 
+/// Точка активного состояния стоит под глифом повтора в обоих режимах —
+/// как у shuffle (P-9, M5-R6); в выключенном состоянии точки нет.
+#[test]
+fn active_repeat_shows_the_status_dot() {
+    let dot_fill = theme::to_color32(theme::DARK.accent);
+    for repeat in [
+        gladplayer_library::RepeatMode::RepeatAll,
+        gladplayer_library::RepeatMode::RepeatOne,
+    ] {
+        let mut view = view();
+        view.repeat = repeat;
+        let (window, shapes) = draw_player_with(view);
+        let expected = egui::Pos2::new(
+            window.min.x + player::REPEAT_X,
+            window.min.y + player::TRANSPORT_Y + player::ACTIVE_DOT_Y,
+        );
+        let dot = circles_filled(&shapes, dot_fill)
+            .into_iter()
+            .find(|(center, radius)| {
+                (*center - expected).length() < 0.5
+                    && (*radius - player::ACTIVE_DOT_SIZE / 2.0).abs() < 0.01
+            });
+        assert!(
+            dot.is_some(),
+            "точка под глифом повтора не найдена: {repeat:?}"
+        );
+    }
+
+    let mut view = view();
+    view.repeat = gladplayer_library::RepeatMode::Sequential;
+    let (window, shapes) = draw_player_with(view);
+    let expected = egui::Pos2::new(
+        window.min.x + player::REPEAT_X,
+        window.min.y + player::TRANSPORT_Y + player::ACTIVE_DOT_Y,
+    );
+    let dot = circles_filled(&shapes, dot_fill)
+        .into_iter()
+        .any(|(center, radius)| {
+            (center - expected).length() < 0.5
+                && (radius - player::ACTIVE_DOT_SIZE / 2.0).abs() < 0.01
+        });
+    assert!(!dot, "у выключенного повтора не должно быть точки");
+}
+
 /// Обложка (или логотип) занимает квадрат в левой части шапки.
 #[test]
 fn cover_is_at_spec_position() {
@@ -398,7 +428,7 @@ fn energy_saving_draws_static_muted_bars() {
     let bottom = window.min.y + player::SPECTRUM_BOTTOM;
     for bar in bars {
         assert!(
-            (bar.height() - player::SPECTRUM_BASELINE).abs() < 0.01,
+            (bar.height() - player::SPECTRUM_BAR_MIN).abs() < 0.01,
             "высота столбика {}",
             bar.height()
         );

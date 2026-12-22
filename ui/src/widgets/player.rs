@@ -62,19 +62,22 @@ pub const SPECTRUM_LEFT: f32 = 12.0;
 /// Полоса спектра: правая граница.
 pub const SPECTRUM_RIGHT: f32 = 408.0;
 /// Полоса спектра: верхняя граница.
-pub const SPECTRUM_TOP: f32 = 168.0;
+///
+/// Зазор от блока метаданных (низ обложки `y 122`) — `spacingLarge` 16 px;
+/// вертикаль без пустот — M5-R4.
+pub const SPECTRUM_TOP: f32 = 138.0;
 /// Полоса спектра: нижняя граница.
-pub const SPECTRUM_BOTTOM: f32 = 194.0;
+pub const SPECTRUM_BOTTOM: f32 = 164.0;
 /// Число столбиков спектра.
 pub const SPECTRUM_BARS: usize = 48;
 /// Ширина столбика спектра.
 pub const SPECTRUM_BAR_W: f32 = 4.0;
-/// Отступ полосы спектра от края дорожки, px.
-pub const SPECTRUM_PAD: f32 = theme::space::SMALL;
-/// Внутренняя ширина полосы спектра, px.
-pub const SPECTRUM_INNER_W: f32 = theme::space::BASE;
-/// Высота базовой линии столбиков, px.
-pub const SPECTRUM_BASELINE: f32 = theme::radius::CONTROL;
+/// Базовая высота столбика, px.
+///
+/// Минимум обычных столбиков и высота статичных столбиков энергосбережения
+/// (P-4: «48 столбиков высотой 3»); без подложки столбики стоят на нижней
+/// границе полосы (M5-R5).
+pub const SPECTRUM_BAR_MIN: f32 = 3.0;
 /// Максимальная высота столбика, px.
 pub const SPECTRUM_MAX_H: f32 = 15.0;
 /// Радиус столбика спектра, px.
@@ -84,15 +87,15 @@ pub const SEEK_LEFT: f32 = 12.0;
 /// Seek: правая граница.
 pub const SEEK_RIGHT: f32 = 408.0;
 /// Seek: центр по вертикали.
-pub const SEEK_Y: f32 = 206.0;
+pub const SEEK_Y: f32 = 176.0;
 /// Время проигрывания: x.
 pub const TIME_X: f32 = 12.0;
 /// Время проигрывания: центр по вертикали.
-pub const TIME_Y: f32 = 218.0;
+pub const TIME_Y: f32 = 188.0;
 /// Длительность: x по правому краю.
 pub const DURATION_X: f32 = 408.0;
 /// Длительность: центр по вертикали.
-pub const DURATION_Y: f32 = 218.0;
+pub const DURATION_Y: f32 = 188.0;
 /// Shuffle: центр по горизонтали.
 ///
 /// Транспорт — блок из шести кнопок с шагом 38 px. Круг play/pause стоит на
@@ -116,17 +119,17 @@ pub const VOLUME_TRACK_LEFT: f32 = 336.0;
 /// Дорожка громкости: правая граница.
 pub const VOLUME_TRACK_RIGHT: f32 = 408.0;
 /// Линия транспорта: центр по вертикали.
-pub const TRANSPORT_Y: f32 = 250.0;
+pub const TRANSPORT_Y: f32 = 220.0;
 /// Радиус кнопки play.
 pub const PLAY_RADIUS: f32 = 20.0;
 /// Размер иконок shuffle и repeat.
 pub const TRANSPORT_SMALL_ICON: f32 = theme::icon::LARGE;
 /// Размер иконок остального транспорта.
 pub const TRANSPORT_ICON: f32 = theme::icon::INDICATOR;
-/// Диаметр точки активного shuffle, px (P-8).
-pub const SHUFFLE_DOT_SIZE: f32 = 2.0;
-/// Смещение точки активного shuffle вниз от центра иконки, px.
-pub const SHUFFLE_DOT_Y: f32 = 10.0;
+/// Диаметр точки активного состояния, px (P-8, P-9: shuffle и repeat).
+pub const ACTIVE_DOT_SIZE: f32 = 2.0;
+/// Смещение точки активного состояния вниз от центра иконки, px.
+pub const ACTIVE_DOT_Y: f32 = 10.0;
 
 /// Сторона логотипа-заглушки, px: соответствует `packaging/assets/icon.rgba`.
 const LOGO_SIZE: usize = 64;
@@ -391,35 +394,28 @@ fn draw_spectrum(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Po
         origin + Vec2::new(SPECTRUM_LEFT, SPECTRUM_TOP - theme::TITLE_BAR_H),
         origin + Vec2::new(SPECTRUM_RIGHT, SPECTRUM_BOTTOM - theme::TITLE_BAR_H),
     );
-    // Фон полосы — `surface_sunken` с радиусом 3 (эталон
-    // `design/make_mockup.py:251`, спецификация P-4 «фон `surfaceSunken`»).
-    // Без фона полупрозрачные низкие столбики смешиваются с `surface` окна
-    // вместо `surface_sunken`, и полоса выглядит другой.
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(theme::radius::CONTROL as u8),
-        theme::to_color32(palette.surface_sunken),
-    );
-    let inner = rect.width() - SPECTRUM_INNER_W;
-    let gap = (inner - SPECTRUM_BARS as f32 * SPECTRUM_BAR_W) / (SPECTRUM_BARS as f32 - 1.0);
-    let baseline = rect.bottom() - SPECTRUM_BASELINE;
+    // Подложки нет (M5-R5): столбики стоят прямо на `surface` окна, на всей
+    // ширине полосы, без внутренних отступов. Полупрозрачные низкие столбики
+    // смешиваются с `surface`.
+    let gap = (rect.width() - SPECTRUM_BARS as f32 * SPECTRUM_BAR_W) / (SPECTRUM_BARS as f32 - 1.0);
+    let baseline = rect.bottom();
     for (index, value) in view.spectrum.iter().enumerate() {
         let (height, color) = if view.energy_saving {
             // Энергосбережение (P-4, D8): статичные столбики базовой высоты
             // цветом `text_muted`; значения спектра из движка не используются.
-            (SPECTRUM_BASELINE, theme::to_color32(palette.text_muted))
+            (SPECTRUM_BAR_MIN, theme::to_color32(palette.text_muted))
         } else {
             let value = value.clamp(0.0, 1.0);
             let color = if value > 0.62 {
                 theme::to_color32(palette.accent)
             } else {
-                // Низкие столбики — 55 % `accent` на фоне (спецификация P-4);
+                // Низкие столбики — 55 % `accent` (спецификация P-4);
                 // `to_color32_alpha` трактует долю как долю самого цвета.
                 theme::to_color32_alpha(palette.accent, 0.55)
             };
-            (SPECTRUM_BASELINE + value * SPECTRUM_MAX_H, color)
+            (SPECTRUM_BAR_MIN + value * SPECTRUM_MAX_H, color)
         };
-        let x = rect.left() + SPECTRUM_PAD + index as f32 * (SPECTRUM_BAR_W + gap);
+        let x = rect.left() + index as f32 * (SPECTRUM_BAR_W + gap);
         let bar = Rect::from_min_max(
             Pos2::new(x, baseline - height),
             Pos2::new(x + SPECTRUM_BAR_W, baseline),
@@ -486,8 +482,8 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
     icons::draw(ui, Icon::Shuffle, shuffle_center, small, shuffle_color);
     if view.shuffle {
         ui.painter().circle_filled(
-            shuffle_center + Vec2::new(0.0, SHUFFLE_DOT_Y),
-            SHUFFLE_DOT_SIZE / 2.0,
+            shuffle_center + Vec2::new(0.0, ACTIVE_DOT_Y),
+            ACTIVE_DOT_SIZE / 2.0,
             shuffle_color,
         );
     }
@@ -498,6 +494,15 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
         RepeatMode::RepeatAll | RepeatMode::RepeatOne => theme::to_color32(palette.accent),
     };
     icons::draw(ui, Icon::Repeat, repeat_center, small, repeat_color);
+    // Точка активного состояния — в обоих режимах повтора, как у shuffle
+    // (P-9, M5-R6); «1» в центре у `repeat-one` сохраняется.
+    if view.repeat != RepeatMode::Sequential {
+        ui.painter().circle_filled(
+            repeat_center + Vec2::new(0.0, ACTIVE_DOT_Y),
+            ACTIVE_DOT_SIZE / 2.0,
+            repeat_color,
+        );
+    }
     if view.repeat == RepeatMode::RepeatOne {
         let painter = ui.painter();
         let galley = painter.layout_no_wrap(

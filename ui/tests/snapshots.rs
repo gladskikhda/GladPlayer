@@ -297,7 +297,7 @@ fn windows_match_golden_snapshots() {
         snapshot(
             &format!("player_empty_{suffix}"),
             dark,
-            Vec2::new(420.0, 280.0),
+            Vec2::new(420.0, 250.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.player.title")).show(ui, palette);
                 player::draw(ui, palette, &player_view_empty());
@@ -306,7 +306,7 @@ fn windows_match_golden_snapshots() {
         snapshot(
             &format!("player_playing_{suffix}"),
             dark,
-            Vec2::new(420.0, 280.0),
+            Vec2::new(420.0, 250.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.player.title")).show(ui, palette);
                 player::draw(ui, palette, &player_view(true));
