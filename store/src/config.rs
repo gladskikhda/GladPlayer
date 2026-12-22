@@ -124,6 +124,28 @@ pub struct WindowsConfig {
     pub playlist: WindowConfig,
 }
 
+/// Настройки воспроизведения: секция `[playback]` (docs/06-persistence.md, §3).
+///
+/// Секция добавлена аддитивно (M5-R8): файл без ключей читается со значениями
+/// по умолчанию, комментарии и неизвестные ключи сохраняются. Громкость,
+/// ресемплер и gapless из §3 — вне этой задачи.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaybackConfig {
+    /// Перемешивание включено.
+    pub shuffle: bool,
+    /// Режим повтора: `off` / `all` / `one`.
+    pub repeat: String,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            shuffle: false,
+            repeat: "off".to_owned(),
+        }
+    }
+}
+
 /// Конфигурация приложения целиком.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -131,6 +153,8 @@ pub struct Config {
     pub schema_version: u32,
     /// Настройки интерфейса.
     pub ui: UiConfig,
+    /// Настройки воспроизведения.
+    pub playback: PlaybackConfig,
     /// Геометрия окон.
     pub windows: WindowsConfig,
 }
@@ -140,6 +164,7 @@ impl Default for Config {
         Self {
             schema_version: SCHEMA_VERSION,
             ui: UiConfig::default(),
+            playback: PlaybackConfig::default(),
             windows: WindowsConfig::default(),
         }
     }
@@ -225,6 +250,9 @@ impl Config {
         ui["show_eq"] = value(self.ui.show_eq);
         ui["show_playlist"] = value(self.ui.show_playlist);
         ui["energy_saving"] = value(self.ui.energy_saving);
+        let playback = section_mut(document.as_table_mut(), "playback");
+        playback["shuffle"] = value(self.playback.shuffle);
+        playback["repeat"] = value(self.playback.repeat.clone());
         patch_window(document, "player", self.windows.player);
         patch_window(document, "equalizer", self.windows.equalizer);
         patch_window(document, "playlist", self.windows.playlist);
@@ -254,6 +282,18 @@ impl Config {
             }
             if let Some(energy_saving) = ui.get("energy_saving").and_then(Item::as_bool) {
                 config.ui.energy_saving = energy_saving;
+            }
+        }
+        if let Some(playback) = document.get("playback").and_then(Item::as_table_like) {
+            if let Some(shuffle) = playback.get("shuffle").and_then(Item::as_bool) {
+                config.playback.shuffle = shuffle;
+            }
+            if let Some(repeat) = playback.get("repeat").and_then(Item::as_str) {
+                // Неизвестное значение — выключенный повтор: файл читается,
+                // а не отбрасывается целиком (docs/06-persistence.md, §6).
+                if matches!(repeat, "off" | "all" | "one") {
+                    config.playback.repeat = repeat.to_owned();
+                }
             }
         }
         config.windows = WindowsConfig {

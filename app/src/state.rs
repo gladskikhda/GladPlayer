@@ -18,7 +18,7 @@ use gladplayer_audio::{
 };
 use gladplayer_library::tags::{CoverImage, TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
-use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
+use gladplayer_library::{PlaybackPolicy, Playlist, RepeatMode, TrackId, TrackState};
 use gladplayer_store::Config;
 use gladplayer_store::eq_presets::MAX_PRESETS;
 use gladplayer_store::session::{EqSession, PlaylistSession, Session, SessionItem};
@@ -458,6 +458,28 @@ impl Default for AppState {
     }
 }
 
+/// Режим повтора из кода конфигурации: `off` / `all` / `one`
+/// (docs/06-persistence.md, §3).
+///
+/// Неизвестное значение и пустая строка — выключенный повтор: конфигурация
+/// читается, а не отбрасывается.
+pub fn repeat_from_code(code: &str) -> RepeatMode {
+    match code {
+        "all" => RepeatMode::RepeatAll,
+        "one" => RepeatMode::RepeatOne,
+        _ => RepeatMode::Sequential,
+    }
+}
+
+/// Код конфигурации для режима повтора.
+pub fn repeat_code(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Sequential => "off",
+        RepeatMode::RepeatAll => "all",
+        RepeatMode::RepeatOne => "one",
+    }
+}
+
 impl AppState {
     /// Состояние по умолчанию с темой из окружения.
     pub fn from_environment() -> Self {
@@ -485,6 +507,13 @@ impl AppState {
             language: Language::from_code(&config.ui.language),
             energy_saving: config.ui.energy_saving,
             geometry: WindowGeometry::from_config(config),
+            // Правила воспроизведения переживают перезапуск (M5-R8,
+            // docs/06-persistence.md, §3). Порядок воспроизведения — из
+            // сессии: перемешанный порядок сохранён в ней как есть.
+            policy: PlaybackPolicy {
+                repeat: repeat_from_code(&config.playback.repeat),
+                shuffle: config.playback.shuffle,
+            },
             ..Self::default()
         };
         if let Some(session) = session {
@@ -1398,6 +1427,28 @@ mod tests {
 
         assert!(state.energy_saving);
         assert!(!AppState::default().energy_saving);
+    }
+
+    /// Конфигурация переносит правила воспроизведения в состояние (M5-R8,
+    /// docs/06-persistence.md, §3): shuffle и режим повтора переживают
+    /// перезапуск.
+    #[test]
+    fn from_config_carries_playback_policy() {
+        let mut config = gladplayer_store::Config::default();
+        config.playback.shuffle = true;
+        config.playback.repeat = "one".to_owned();
+
+        let state = AppState::from_config(&config);
+
+        assert!(state.policy.shuffle);
+        assert_eq!(state.policy.repeat, RepeatMode::RepeatOne);
+
+        let fresh = AppState::from_config(&gladplayer_store::Config::default());
+        assert!(
+            !fresh.policy.shuffle,
+            "по умолчанию перемешивание выключено"
+        );
+        assert_eq!(fresh.policy.repeat, RepeatMode::Sequential);
     }
 
     /// Теги прочитаны: трек наполняется и становится `Ok`.
