@@ -103,8 +103,10 @@ fn draw_window(
 fn player_view() -> PlayerView<'static> {
     PlayerView {
         title: "Название трека",
-        subtitle: "Исполнитель — Альбом",
-        codec: "FLAC 44.1 · 2ch",
+        artist: "Исполнитель",
+        album: "Альбом",
+        params: "FLAC, 44.1 kHz, 320 kbps, Stereo",
+        cover: None,
         position: Duration::from_secs(30),
         duration: Duration::from_secs(180),
         playing: true,
@@ -115,6 +117,8 @@ fn player_view() -> PlayerView<'static> {
         energy_saving: false,
         shuffle: false,
         repeat: gladplayer_library::RepeatMode::Sequential,
+        eq_open: true,
+        playlist_open: true,
     }
 }
 

@@ -16,7 +16,7 @@ use gladplayer_audio::spectrum::SMOOTHING;
 use gladplayer_audio::{
     BAND_COUNT, BAND_RANGE_DB, EqBands, PREAMP_RANGE_DB, SPECTRUM_BINS, Transport,
 };
-use gladplayer_library::tags::{TagBatch, TagError};
+use gladplayer_library::tags::{CoverImage, TagBatch, TagError};
 use gladplayer_library::undo::{UndoStack, VisibleRow};
 use gladplayer_library::{PlaybackPolicy, Playlist, TrackId, TrackState};
 use gladplayer_store::Config;
@@ -272,8 +272,16 @@ pub struct AppState {
     pub underruns: u64,
     /// Ошибка для интерфейса: ключ и подробность, перевод при отрисовке.
     pub error: Option<AppError>,
-    /// Кодек текущего трека — для бейджа в интерфейсе.
+    /// Кодек текущего трека — для строки параметров.
     pub codec: Option<String>,
+    /// Частота дискретизации текущего трека, Гц.
+    pub sample_rate: Option<u32>,
+    /// Число каналов текущего трека.
+    pub channels: Option<u8>,
+    /// Обложка текущего трека (декодированная).
+    pub album_art: Option<CoverImage>,
+    /// Трек, для которого запрошена или получена обложка.
+    pub cover_track: Option<TrackId>,
     /// Текущие значения спектра для визуализатора (M4-5): 48 бинов 0..=1.
     pub spectrum: [f32; SPECTRUM_BINS],
     /// Момент последнего обновления спектра от движка.
@@ -415,6 +423,10 @@ impl Default for AppState {
             underruns: 0,
             error: None,
             codec: None,
+            sample_rate: None,
+            channels: None,
+            album_art: None,
+            cover_track: None,
             spectrum: [0.0; SPECTRUM_BINS],
             spectrum_updated: Instant::now(),
             spectrum_enabled: false,
@@ -831,6 +843,15 @@ impl AppState {
                     if let Some(duration) = info.duration {
                         track.duration = Some(duration);
                     }
+                    if info.sample_rate.is_some() {
+                        track.sample_rate = info.sample_rate;
+                    }
+                    if info.channels.is_some() {
+                        track.channels = info.channels;
+                    }
+                    if info.bitrate.is_some() {
+                        track.bitrate = info.bitrate;
+                    }
                     track.state = TrackState::Ok;
                     track.rebuild_search();
                 }
@@ -1174,6 +1195,10 @@ impl AppState {
             self.selection_anchor = None;
             self.position = Duration::ZERO;
             self.duration = None;
+            self.sample_rate = None;
+            self.channels = None;
+            self.album_art = None;
+            self.cover_track = None;
             self.pending_load_position = None;
             self.seek_target = None;
             self.track_switched = false;
@@ -1387,6 +1412,7 @@ mod tests {
                 artist: Some("Исполнитель".to_owned()),
                 album: Some("Альбом".to_owned()),
                 duration: Some(Duration::from_secs(120)),
+                ..TagInfo::default()
             },
         ));
 

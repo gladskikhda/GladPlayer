@@ -17,32 +17,38 @@ use gladplayer_ui::widgets::player;
 #[test]
 fn window_size_matches_spec() {
     assert_eq!(player::WIDTH, 420.0, "ширина проигрывателя");
-    assert_eq!(player::HEIGHT, 170.0, "высота проигрывателя");
+    assert_eq!(player::HEIGHT, 280.0, "высота проигрывателя");
 }
 
 #[test]
 fn now_playing_matches_spec() {
-    assert_eq!(player::TRACK_TITLE_X, 12.0, "x названия трека");
-    assert_eq!(player::TRACK_TITLE_Y, 44.0, "центр названия трека");
-    assert_eq!(player::TRACK_TITLE_MAX_W, 268.0, "ширина названия трека");
-    assert_eq!(player::SUBTITLE_X, 12.0, "x подзаголовка");
-    assert_eq!(player::SUBTITLE_Y, 63.0, "центр подзаголовка");
+    assert_eq!(player::TRACK_TITLE_X, 144.0, "x названия трека");
+    assert_eq!(player::TRACK_TITLE_Y, 50.0, "центр названия трека");
+    assert_eq!(player::TRACK_TITLE_MAX_W, 228.0, "ширина названия трека");
+    assert_eq!(player::ARTIST_X, 144.0, "x исполнителя");
+    assert_eq!(player::ARTIST_Y, 76.0, "центр исполнителя");
+    assert_eq!(player::ALBUM_X, 144.0, "x альбома");
+    assert_eq!(player::ALBUM_Y, 102.0, "центр альбома");
+    assert_eq!(player::PARAMS_X, 144.0, "x параметров");
+    assert_eq!(player::PARAMS_Y, 128.0, "центр параметров");
 }
 
 #[test]
-fn codec_badge_matches_spec() {
-    assert_eq!(player::CODEC_LEFT, 292.0, "левая граница бейджа");
-    assert_eq!(player::CODEC_RIGHT, 408.0, "правая граница бейджа");
-    assert_eq!(player::CODEC_TOP, 36.0, "верхняя граница бейджа");
-    assert_eq!(player::CODEC_BOTTOM, 54.0, "нижняя граница бейджа");
+fn cover_and_panel_buttons_match_spec() {
+    assert_eq!(player::COVER_LEFT, 12.0, "левая граница обложки");
+    assert_eq!(player::COVER_TOP, 36.0, "верхняя граница обложки");
+    assert_eq!(player::COVER_SIZE, 120.0, "сторона обложки");
+    assert_eq!(player::PANEL_BUTTON_X, 396.0, "x кнопок панелей");
+    assert_eq!(player::EQ_BUTTON_Y, 54.0, "центр кнопки эквалайзера");
+    assert_eq!(player::PLAYLIST_BUTTON_Y, 90.0, "центр кнопки плейлиста");
 }
 
 #[test]
 fn spectrum_matches_spec() {
     assert_eq!(player::SPECTRUM_LEFT, 12.0, "левая граница спектра");
     assert_eq!(player::SPECTRUM_RIGHT, 408.0, "правая граница спектра");
-    assert_eq!(player::SPECTRUM_TOP, 76.0, "верхняя граница спектра");
-    assert_eq!(player::SPECTRUM_BOTTOM, 102.0, "нижняя граница спектра");
+    assert_eq!(player::SPECTRUM_TOP, 168.0, "верхняя граница спектра");
+    assert_eq!(player::SPECTRUM_BOTTOM, 194.0, "нижняя граница спектра");
     assert_eq!(player::SPECTRUM_BARS, 48, "число столбиков спектра");
     assert_eq!(player::SPECTRUM_BAR_RADIUS, 1, "радиус столбика спектра");
 }
@@ -51,21 +57,21 @@ fn spectrum_matches_spec() {
 fn seek_and_times_match_spec() {
     assert_eq!(player::SEEK_LEFT, 12.0, "левая граница seek");
     assert_eq!(player::SEEK_RIGHT, 408.0, "правая граница seek");
-    assert_eq!(player::SEEK_Y, 114.0, "центр seek");
+    assert_eq!(player::SEEK_Y, 206.0, "центр seek");
     assert_eq!(player::TIME_X, 12.0, "x времени проигрывания");
-    assert_eq!(player::TIME_Y, 126.0, "центр времени проигрывания");
+    assert_eq!(player::TIME_Y, 218.0, "центр времени проигрывания");
     assert_eq!(player::DURATION_X, 408.0, "x длительности");
-    assert_eq!(player::DURATION_Y, 126.0, "центр длительности");
+    assert_eq!(player::DURATION_Y, 218.0, "центр длительности");
 }
 
 #[test]
 fn transport_matches_spec() {
-    assert_eq!(player::SHUFFLE_X, 114.0, "центр shuffle");
-    assert_eq!(player::REPEAT_X, 146.0, "центр repeat");
-    assert_eq!(player::PREV_X, 178.0, "центр prev");
+    assert_eq!(player::SHUFFLE_X, 96.0, "центр shuffle");
+    assert_eq!(player::REPEAT_X, 134.0, "центр repeat");
+    assert_eq!(player::PREV_X, 172.0, "центр prev");
     assert_eq!(player::PLAY_X, 210.0, "центр play");
-    assert_eq!(player::STOP_X, 242.0, "центр stop");
-    assert_eq!(player::NEXT_X, 274.0, "центр next");
+    assert_eq!(player::STOP_X, 248.0, "центр stop");
+    assert_eq!(player::NEXT_X, 286.0, "центр next");
     assert_eq!(player::VOLUME_X, 320.0, "центр громкости");
     assert_eq!(player::VOLUME_TRACK_LEFT, 336.0, "левая граница громкости");
     assert_eq!(
@@ -73,8 +79,10 @@ fn transport_matches_spec() {
         408.0,
         "правая граница громкости"
     );
-    assert_eq!(player::TRANSPORT_Y, 148.0, "линия транспорта");
-    assert_eq!(player::PLAY_RADIUS, 14.0, "радиус кнопки play");
+    assert_eq!(player::TRANSPORT_Y, 250.0, "линия транспорта");
+    assert_eq!(player::PLAY_RADIUS, 20.0, "радиус кнопки play");
+    assert_eq!(player::TRANSPORT_SMALL_ICON, 18.0, "иконки shuffle/repeat");
+    assert_eq!(player::TRANSPORT_ICON, 24.0, "иконки остального транспорта");
 }
 
 /// Транспорт: круг play/pause — на оси окна, блок кнопок — влево.
@@ -98,11 +106,11 @@ fn the_play_button_sits_on_the_window_axis() {
         player::NEXT_X,
     ];
     for pair in centers.windows(2) {
-        assert_eq!(pair[1] - pair[0], 32.0, "шаг между кнопками транспорта");
+        assert_eq!(pair[1] - pair[0], 38.0, "шаг между кнопками транспорта");
     }
-    // Блок смещён влево: его середина — на 16 px левее оси окна.
+    // Блок смещён влево относительно оси окна.
     let block_center = (player::SHUFFLE_X + player::NEXT_X) / 2.0;
-    assert_eq!(block_center, 194.0, "середина блока транспорта");
+    assert_eq!(block_center, 191.0, "середина блока транспорта");
     assert!(block_center < axis, "блок смещён влево от оси окна");
     // Громкость — за блоком, у правого края окна.
     let volume = player::VOLUME_X;
@@ -114,8 +122,10 @@ fn the_play_button_sits_on_the_window_axis() {
 fn view() -> player::PlayerView<'static> {
     player::PlayerView {
         title: "Название трека",
-        subtitle: "Исполнитель — Альбом",
-        codec: "FLAC 44.1 · 2ch",
+        artist: "Исполнитель",
+        album: "Альбом",
+        params: "FLAC, 44.1 kHz, 320 kbps, Stereo",
+        cover: None,
         position: Duration::from_secs(30),
         duration: Duration::from_secs(180),
         playing: true,
@@ -126,12 +136,14 @@ fn view() -> player::PlayerView<'static> {
         energy_saving: false,
         shuffle: false,
         repeat: gladplayer_library::RepeatMode::Sequential,
+        eq_open: true,
+        playlist_open: true,
     }
 }
 
 /// Отрисовать окно проигрывателя: прямоугольник окна и нарисованные фигуры.
 ///
-/// Окно рисуется в харнессе размером ровно в проигрыватель (420×170), поэтому
+/// Окно рисуется в харнессе размером ровно в проигрыватель (420×280), поэтому
 /// `ui.max_rect()` — это и есть окно, а координаты фигур считаются от его
 /// верхнего левого угла.
 fn draw_player() -> (egui::Rect, Vec<egui::Shape>) {
@@ -298,6 +310,58 @@ fn volume_track_is_at_spec_position() {
         (right - player::VOLUME_TRACK_RIGHT).abs() < 0.01,
         "правая граница дорожки громкости: ожидалось {}, получено {right}",
         player::VOLUME_TRACK_RIGHT
+    );
+}
+
+/// В режиме повтора одного трека «1» стоит в центре кнопки (P-9).
+#[test]
+fn repeat_one_digit_is_centered_in_the_button() {
+    let mut view = view();
+    view.repeat = gladplayer_library::RepeatMode::RepeatOne;
+    let (window, shapes) = draw_player_with(view);
+    let digit = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == "1" => {
+                Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .expect("цифра повтора не найдена");
+    let center = digit.center();
+    let expected_x = window.min.x + player::REPEAT_X;
+    let expected_y = window.min.y + player::TRANSPORT_Y;
+    assert!(
+        (center.x - expected_x).abs() <= 0.5,
+        "центр «1» по x: {} вместо {expected_x}",
+        center.x
+    );
+    assert!(
+        (center.y - expected_y).abs() <= 0.5,
+        "центр «1» по y: {} вместо {expected_y}",
+        center.y
+    );
+}
+
+/// Обложка (или логотип) занимает квадрат в левой части шапки.
+#[test]
+fn cover_is_at_spec_position() {
+    let (window, shapes) = draw_player();
+    let fill = theme::to_color32(theme::DARK.surface_sunken);
+    let cover = rects_filled(&shapes, fill)
+        .into_iter()
+        .find(|rect| {
+            (rect.width() - player::COVER_SIZE).abs() < 0.01
+                && (rect.height() - player::COVER_SIZE).abs() < 0.01
+        })
+        .expect("подложка обложки не найдена");
+    assert!(
+        (cover.left() - window.min.x - player::COVER_LEFT).abs() < 0.01,
+        "левая граница обложки"
+    );
+    assert!(
+        (cover.top() - window.min.y - player::COVER_TOP).abs() < 0.01,
+        "верхняя граница обложки"
     );
 }
 

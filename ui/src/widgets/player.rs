@@ -1,4 +1,4 @@
-//! Окно проигрывателя: 420×170, статичная раскладка (docs/02-ui-spec.md, §2).
+//! Окно проигрывателя: 420×280, статичная раскладка (docs/02-ui-spec.md, §2).
 //!
 //! Логики нет: виджет рисует переданные данные. Состояния (`empty`, `playing`,
 //! `loading`, `error`) — это разные наборы данных, которые подставляет
@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use egui::{Align2, CornerRadius, Pos2, Rect, Vec2};
 use gladplayer_library::RepeatMode;
+use gladplayer_library::tags::CoverImage;
 
 use crate::i18n;
 use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
@@ -20,32 +21,44 @@ pub const WIDTH: f32 = theme::size::PLAYER_W;
 /// Высота окна, px.
 pub const HEIGHT: f32 = theme::size::PLAYER_H;
 
+/// Обложка: левая граница.
+pub const COVER_LEFT: f32 = 12.0;
+/// Обложка: верхняя граница.
+pub const COVER_TOP: f32 = 36.0;
+/// Сторона обложки, px.
+pub const COVER_SIZE: f32 = 120.0;
 /// Название трека: x.
-pub const TRACK_TITLE_X: f32 = 12.0;
+pub const TRACK_TITLE_X: f32 = 144.0;
 /// Название трека: центр по вертикали.
-pub const TRACK_TITLE_Y: f32 = 44.0;
-/// Название трека: предельная ширина.
-pub const TRACK_TITLE_MAX_W: f32 = 268.0;
-/// Подзаголовок: x.
-pub const SUBTITLE_X: f32 = 12.0;
-/// Подзаголовок: центр по вертикали.
-pub const SUBTITLE_Y: f32 = 63.0;
-/// Бейдж формата: левая граница.
-pub const CODEC_LEFT: f32 = 292.0;
-/// Бейдж формата: правая граница.
-pub const CODEC_RIGHT: f32 = 408.0;
-/// Бейдж формата: верхняя граница.
-pub const CODEC_TOP: f32 = 36.0;
-/// Бейдж формата: нижняя граница.
-pub const CODEC_BOTTOM: f32 = 54.0;
+pub const TRACK_TITLE_Y: f32 = 50.0;
+/// Название трека и метаданные: предельная ширина.
+pub const TRACK_TITLE_MAX_W: f32 = 228.0;
+/// Исполнитель: x.
+pub const ARTIST_X: f32 = 144.0;
+/// Исполнитель: центр по вертикали.
+pub const ARTIST_Y: f32 = 76.0;
+/// Альбом: x.
+pub const ALBUM_X: f32 = 144.0;
+/// Альбом: центр по вертикали.
+pub const ALBUM_Y: f32 = 102.0;
+/// Параметры файла: x.
+pub const PARAMS_X: f32 = 144.0;
+/// Параметры файла: центр по вертикали.
+pub const PARAMS_Y: f32 = 128.0;
+/// Кнопки панелей (эквалайзер, плейлист): центр по горизонтали.
+pub const PANEL_BUTTON_X: f32 = 396.0;
+/// Кнопка эквалайзера: центр по вертикали.
+pub const EQ_BUTTON_Y: f32 = 54.0;
+/// Кнопка плейлиста: центр по вертикали.
+pub const PLAYLIST_BUTTON_Y: f32 = 90.0;
 /// Полоса спектра: левая граница.
 pub const SPECTRUM_LEFT: f32 = 12.0;
 /// Полоса спектра: правая граница.
 pub const SPECTRUM_RIGHT: f32 = 408.0;
 /// Полоса спектра: верхняя граница.
-pub const SPECTRUM_TOP: f32 = 76.0;
+pub const SPECTRUM_TOP: f32 = 168.0;
 /// Полоса спектра: нижняя граница.
-pub const SPECTRUM_BOTTOM: f32 = 102.0;
+pub const SPECTRUM_BOTTOM: f32 = 194.0;
 /// Число столбиков спектра.
 pub const SPECTRUM_BARS: usize = 48;
 /// Ширина столбика спектра.
@@ -65,31 +78,31 @@ pub const SEEK_LEFT: f32 = 12.0;
 /// Seek: правая граница.
 pub const SEEK_RIGHT: f32 = 408.0;
 /// Seek: центр по вертикали.
-pub const SEEK_Y: f32 = 114.0;
+pub const SEEK_Y: f32 = 206.0;
 /// Время проигрывания: x.
 pub const TIME_X: f32 = 12.0;
 /// Время проигрывания: центр по вертикали.
-pub const TIME_Y: f32 = 126.0;
+pub const TIME_Y: f32 = 218.0;
 /// Длительность: x по правому краю.
 pub const DURATION_X: f32 = 408.0;
 /// Длительность: центр по вертикали.
-pub const DURATION_Y: f32 = 126.0;
+pub const DURATION_Y: f32 = 218.0;
 /// Shuffle: центр по горизонтали.
 ///
-/// Транспорт — блок из шести кнопок с шагом 32 px. Круг play/pause стоит на
+/// Транспорт — блок из шести кнопок с шагом 38 px. Круг play/pause стоит на
 /// оси окна (`x 210`), остальные кнопки блока смещены влево
 /// (`docs/02-ui-spec.md`, §2, P-8…P-15).
-pub const SHUFFLE_X: f32 = 114.0;
+pub const SHUFFLE_X: f32 = 96.0;
 /// Repeat: центр по горизонтали.
-pub const REPEAT_X: f32 = 146.0;
+pub const REPEAT_X: f32 = 134.0;
 /// Prev: центр по горизонтали.
-pub const PREV_X: f32 = 178.0;
+pub const PREV_X: f32 = 172.0;
 /// Play: центр по горизонтали — на оси окна.
 pub const PLAY_X: f32 = 210.0;
 /// Stop: центр по горизонтали.
-pub const STOP_X: f32 = 242.0;
+pub const STOP_X: f32 = 248.0;
 /// Next: центр по горизонтали.
-pub const NEXT_X: f32 = 274.0;
+pub const NEXT_X: f32 = 286.0;
 /// Громкость: центр по горизонтали.
 pub const VOLUME_X: f32 = 320.0;
 /// Дорожка громкости: левая граница.
@@ -97,25 +110,45 @@ pub const VOLUME_TRACK_LEFT: f32 = 336.0;
 /// Дорожка громкости: правая граница.
 pub const VOLUME_TRACK_RIGHT: f32 = 408.0;
 /// Линия транспорта: центр по вертикали.
-pub const TRANSPORT_Y: f32 = 148.0;
+pub const TRANSPORT_Y: f32 = 250.0;
 /// Радиус кнопки play.
-pub const PLAY_RADIUS: f32 = 14.0;
+pub const PLAY_RADIUS: f32 = 20.0;
+/// Размер иконок shuffle и repeat.
+pub const TRANSPORT_SMALL_ICON: f32 = theme::icon::LARGE;
+/// Размер иконок остального транспорта.
+pub const TRANSPORT_ICON: f32 = theme::icon::INDICATOR;
 /// Диаметр точки активного shuffle, px (P-8).
 pub const SHUFFLE_DOT_SIZE: f32 = 2.0;
 /// Смещение точки активного shuffle вниз от центра иконки, px.
-pub const SHUFFLE_DOT_Y: f32 = 9.0;
-/// Смещение «1» режима repeat-one от центра иконки, px (P-9).
-pub const REPEAT_ONE_OFFSET: f32 = 5.0;
+pub const SHUFFLE_DOT_Y: f32 = 10.0;
+
+/// Сторона логотипа-заглушки, px: соответствует `packaging/assets/icon.rgba`.
+const LOGO_SIZE: usize = 64;
+/// Логотип плеера для заглушки обложки.
+const LOGO_RGBA: &[u8] = include_bytes!("../../../packaging/assets/icon.rgba");
+
+/// Обложка текущего трека с ключом кэша текстуры.
+#[derive(Clone, Copy, Debug)]
+pub struct CoverArt<'a> {
+    /// Ключ трека: по нему текстура переиспользуется между кадрами.
+    pub key: u64,
+    /// Декодированное изображение.
+    pub image: &'a CoverImage,
+}
 
 /// Данные окна проигрывателя.
 #[derive(Clone, Debug)]
 pub struct PlayerView<'a> {
     /// Название трека.
     pub title: &'a str,
-    /// Исполнитель и альбом.
-    pub subtitle: &'a str,
-    /// Формат и характеристики файла, например `FLAC 44.1 · 2ch`.
-    pub codec: &'a str,
+    /// Исполнитель.
+    pub artist: &'a str,
+    /// Альбом (или статус на месте альбома).
+    pub album: &'a str,
+    /// Параметры файла, например `MP3, 44.1 кГц, 320 кбит/с, Стерео`.
+    pub params: &'a str,
+    /// Обложка текущего трека; `None` — логотип плеера.
+    pub cover: Option<CoverArt<'a>>,
     /// Текущая позиция.
     pub position: Duration,
     /// Длительность трека.
@@ -139,32 +172,122 @@ pub struct PlayerView<'a> {
     pub shuffle: bool,
     /// Режим повтора (P-9).
     pub repeat: RepeatMode,
+    /// Открыто ли окно эквалайзера.
+    pub eq_open: bool,
+    /// Открыто ли окно плейлиста.
+    pub playlist_open: bool,
 }
 
 /// Нарисовать окно проигрывателя.
 pub fn draw(ui: &egui::Ui, palette: &Palette, view: &PlayerView) {
     // Содержимое рисуется ниже титульной полосы: начало области содержимого —
     // `окно.min.y + 29`, а координаты таблицы переводятся как
-    // `y_содержимого = y_окна − 29` (дизайн-спека, §6). Если взять начало
-    // координат от верха окна, весь контент уедет на 29 px на титульную полосу.
+    // `y_содержимого = y_окна − 29`. Если взять начало координат от верха
+    // окна, весь контент уедет на 29 px на титульную полосу.
     let window = ui.max_rect();
     let origin = Pos2::new(window.min.x, window.min.y + theme::TITLE_BAR_H);
-    draw_title(ui, palette, view, origin);
-    draw_codec(ui, palette, view, origin);
+    draw_cover(ui, palette, view, origin);
+    draw_metadata(ui, palette, view, origin);
+    draw_panel_buttons(ui, palette, view, origin);
     draw_spectrum(ui, palette, view, origin);
     draw_seek(ui, palette, view, origin);
     draw_times(ui, palette, view, origin);
     draw_transport(ui, palette, view, origin);
 }
 
-/// Название трека и подзаголовок.
-fn draw_title(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2) {
+/// Обложка или логотип плеера.
+fn draw_cover(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2) {
+    let rect = Rect::from_min_size(
+        origin + Vec2::new(COVER_LEFT, COVER_TOP - theme::TITLE_BAR_H),
+        Vec2::splat(COVER_SIZE),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(theme::radius::CONTROL as u8),
+        theme::to_color32(palette.surface_sunken),
+    );
+    match view.cover {
+        Some(cover) => {
+            let image = cover.image;
+            let texture = cached_texture(ui.ctx(), cover.key, || {
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width as usize, image.height as usize],
+                    &image.rgba,
+                )
+            });
+            let uv = cover_uv(image.width as f32, image.height as f32, rect.size());
+            painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
+        }
+        None => {
+            let texture = cached_texture(ui.ctx(), u64::MAX, || {
+                egui::ColorImage::from_rgba_unmultiplied([LOGO_SIZE, LOGO_SIZE], LOGO_RGBA)
+            });
+            painter.image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+}
+
+/// Кэш текстуры обложки: пересоздаётся только при смене трека.
+fn cached_texture(
+    ctx: &egui::Context,
+    key: u64,
+    create: impl FnOnce() -> egui::ColorImage,
+) -> egui::TextureHandle {
+    let id = egui::Id::new("gladplayer.player.cover");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<CachedTexture>(id))
+        && cached.key == key
+    {
+        return cached.handle;
+    }
+    let handle = ctx.load_texture(
+        format!("gladplayer.cover.{key}"),
+        create(),
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            id,
+            CachedTexture {
+                key,
+                handle: handle.clone(),
+            },
+        );
+    });
+    handle
+}
+
+/// Кэшированная текстура обложки.
+#[derive(Clone)]
+struct CachedTexture {
+    key: u64,
+    handle: egui::TextureHandle,
+}
+
+/// UV-прямоугольник: обложка вписывается в квадрат с обрезкой по центру.
+fn cover_uv(width: f32, height: f32, target: Vec2) -> Rect {
+    if width <= 0.0 || height <= 0.0 {
+        return Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    }
+    let scale = (target.x / width).max(target.y / height);
+    let visible = Vec2::new(target.x / scale / width, target.y / scale / height);
+    let min = (Vec2::splat(1.0) - visible) / 2.0;
+    Rect::from_min_size(Pos2::new(min.x, min.y), visible)
+}
+
+/// Название, исполнитель, альбом и параметры файла.
+fn draw_metadata(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2) {
     let title = if view.title.is_empty() {
         i18n::t("window.player.nothing_playing")
     } else {
         view.title.to_owned()
     };
-    let color = if view.title.is_empty() {
+    let title_color = if view.title.is_empty() {
         theme::to_color32(palette.text_muted)
     } else {
         theme::to_color32(palette.text_primary)
@@ -175,46 +298,83 @@ fn draw_title(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2)
         Align2::LEFT_CENTER,
         &title,
         bold_font(TypeScale::subheading()),
-        color,
+        title_color,
         TRACK_TITLE_MAX_W,
     );
 
-    if !view.subtitle.is_empty() {
+    if !view.artist.is_empty() {
         draw_truncated(
             ui,
-            origin + Vec2::new(SUBTITLE_X, SUBTITLE_Y - theme::TITLE_BAR_H),
+            origin + Vec2::new(ARTIST_X, ARTIST_Y - theme::TITLE_BAR_H),
             Align2::LEFT_CENTER,
-            view.subtitle,
-            body_font(TypeScale::footnote()),
+            view.artist,
+            body_font(TypeScale::body()),
             theme::to_color32(palette.text_secondary),
             TRACK_TITLE_MAX_W,
         );
     }
-}
 
-/// Бейдж формата файла.
-fn draw_codec(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2) {
-    let painter = ui.painter();
-    let rect = Rect::from_min_max(
-        origin + Vec2::new(CODEC_LEFT, CODEC_TOP - theme::TITLE_BAR_H),
-        origin + Vec2::new(CODEC_RIGHT, CODEC_BOTTOM - theme::TITLE_BAR_H),
-    );
-    painter.rect_filled(
-        rect,
-        CornerRadius::same(theme::radius::CONTROL as u8),
-        theme::to_color32(palette.surface_sunken),
-    );
-    let text = if view.codec.is_empty() {
+    if !view.album.is_empty() {
+        draw_truncated(
+            ui,
+            origin + Vec2::new(ALBUM_X, ALBUM_Y - theme::TITLE_BAR_H),
+            Align2::LEFT_CENTER,
+            view.album,
+            body_font(TypeScale::body()),
+            theme::to_color32(palette.text_secondary),
+            TRACK_TITLE_MAX_W,
+        );
+    }
+
+    let params = if view.params.is_empty() {
         i18n::t("window.player.placeholder_dash")
     } else {
-        view.codec.to_owned()
+        view.params.to_owned()
     };
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        mono_font(TypeScale::mono_caption()),
-        theme::to_color32(palette.text_muted),
+    let params_color = if view.params.is_empty() {
+        theme::to_color32(palette.text_muted)
+    } else {
+        theme::to_color32(palette.text_secondary)
+    };
+    draw_truncated(
+        ui,
+        origin + Vec2::new(PARAMS_X, PARAMS_Y - theme::TITLE_BAR_H),
+        Align2::LEFT_CENTER,
+        &params,
+        body_font(TypeScale::footnote()),
+        params_color,
+        TRACK_TITLE_MAX_W,
+    );
+}
+
+/// Кнопки панелей: эквалайзер и плейлист.
+fn draw_panel_buttons(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2) {
+    let eq_center = Pos2::new(
+        origin.x + PANEL_BUTTON_X,
+        origin.y + EQ_BUTTON_Y - theme::TITLE_BAR_H,
+    );
+    let eq_color = if view.eq_open {
+        theme::to_color32(palette.text_primary)
+    } else {
+        theme::to_color32(palette.text_muted)
+    };
+    icons::draw(ui, Icon::Eq, eq_center, theme::icon::LARGE, eq_color);
+
+    let playlist_center = Pos2::new(
+        origin.x + PANEL_BUTTON_X,
+        origin.y + PLAYLIST_BUTTON_Y - theme::TITLE_BAR_H,
+    );
+    let playlist_color = if view.playlist_open {
+        theme::to_color32(palette.text_primary)
+    } else {
+        theme::to_color32(palette.text_muted)
+    };
+    icons::draw(
+        ui,
+        Icon::List,
+        playlist_center,
+        theme::icon::LARGE,
+        playlist_color,
     );
 }
 
@@ -308,8 +468,8 @@ fn draw_times(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2)
 /// Транспорт и громкость.
 fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2) {
     let y = origin.y + TRANSPORT_Y - theme::TITLE_BAR_H;
-    let small = theme::icon::SMALL;
-    let medium = theme::icon::MEDIUM;
+    let small = TRANSPORT_SMALL_ICON;
+    let icon = TRANSPORT_ICON;
 
     let shuffle_center = Pos2::new(origin.x + SHUFFLE_X, y);
     let shuffle_color = if view.shuffle {
@@ -333,19 +493,24 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
     };
     icons::draw(ui, Icon::Repeat, repeat_center, small, repeat_color);
     if view.repeat == RepeatMode::RepeatOne {
-        ui.painter().text(
-            repeat_center + Vec2::splat(REPEAT_ONE_OFFSET),
-            Align2::CENTER_CENTER,
-            "1",
-            mono_font(TypeScale::mono_caption()),
+        let painter = ui.painter();
+        let galley = painter.layout_no_wrap(
+            "1".to_owned(),
+            bold_font(TypeScale::caption()),
             repeat_color,
         );
+        let bounds_center = galley.mesh_bounds.center();
+        let pos = Pos2::new(
+            repeat_center.x - bounds_center.x,
+            repeat_center.y - bounds_center.y,
+        );
+        painter.galley(pos, galley, repeat_color);
     }
     icons::draw(
         ui,
         Icon::Prev,
         Pos2::new(origin.x + PREV_X, y),
-        medium,
+        icon,
         theme::to_color32(palette.text_secondary),
     );
 
@@ -360,7 +525,7 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
             Icon::Play
         },
         play_center,
-        medium,
+        icon,
         theme::to_color32(palette.on_accent),
     );
 
@@ -370,14 +535,14 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
         ui,
         Icon::Stop,
         Pos2::new(origin.x + STOP_X, y),
-        medium,
+        icon,
         theme::to_color32(palette.text_secondary),
     );
     icons::draw(
         ui,
         Icon::Next,
         Pos2::new(origin.x + NEXT_X, y),
-        medium,
+        icon,
         theme::to_color32(palette.text_secondary),
     );
     icons::draw(
@@ -388,7 +553,7 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
             Icon::Volume
         },
         Pos2::new(origin.x + VOLUME_X, y),
-        medium,
+        icon,
         theme::to_color32(palette.text_muted),
     );
 

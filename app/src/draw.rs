@@ -4,6 +4,8 @@
 //! в крейте `app` (INV-5): рамка сообщает действие, `windows::outcome_for`
 //! превращает его в решение, `app` его выполняет.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -396,19 +398,19 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
     let controls = [
         (
             player::SHUFFLE_X,
-            theme::icon::SMALL,
+            player::TRANSPORT_ICON,
             PlayerTip::Shuffle,
             "player.tooltip.shuffle",
         ),
         (
             player::REPEAT_X,
-            theme::icon::SMALL,
+            player::TRANSPORT_ICON,
             PlayerTip::Repeat,
             "player.tooltip.repeat",
         ),
         (
             player::PREV_X,
-            theme::icon::MEDIUM,
+            player::TRANSPORT_ICON,
             PlayerTip::Prev,
             "player.tooltip.prev",
         ),
@@ -420,19 +422,19 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
         ),
         (
             player::STOP_X,
-            theme::icon::MEDIUM,
+            player::TRANSPORT_ICON,
             PlayerTip::Stop,
             "player.tooltip.stop",
         ),
         (
             player::NEXT_X,
-            theme::icon::MEDIUM,
+            player::TRANSPORT_ICON,
             PlayerTip::Next,
             "player.tooltip.next",
         ),
         (
             player::VOLUME_X,
-            theme::icon::MEDIUM,
+            player::TRANSPORT_ICON,
             volume_tip,
             volume_key,
         ),
@@ -440,6 +442,24 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
     for (x, size, target, key) in controls {
         let center = Pos2::new(origin.x + x, line_y);
         if Rect::from_center_size(center, Vec2::splat(size)).contains(pointer) {
+            return Some((Target::Player(target), i18n::t(key), pointer));
+        }
+    }
+
+    let panel_buttons = [
+        (player::EQ_BUTTON_Y, PlayerTip::Eq, "player.tooltip.eq"),
+        (
+            player::PLAYLIST_BUTTON_Y,
+            PlayerTip::Playlist,
+            "player.tooltip.playlist",
+        ),
+    ];
+    for (y, target, key) in panel_buttons {
+        let center = Pos2::new(
+            origin.x + player::PANEL_BUTTON_X,
+            origin.y + y - theme::TITLE_BAR_H,
+        );
+        if Rect::from_center_size(center, Vec2::splat(theme::icon::INDICATOR)).contains(pointer) {
             return Some((Target::Player(target), i18n::t(key), pointer));
         }
     }
@@ -471,32 +491,75 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
         ));
     }
 
-    let subtitle_center =
-        origin + Vec2::new(player::SUBTITLE_X, player::SUBTITLE_Y - theme::TITLE_BAR_H);
-    let subtitle_rect = text_rect(
-        subtitle_center,
+    let artist_center = origin + Vec2::new(player::ARTIST_X, player::ARTIST_Y - theme::TITLE_BAR_H);
+    let artist_rect = text_rect(
+        artist_center,
+        theme::TypeScale::body(),
+        player::TRACK_TITLE_MAX_W,
+    );
+    if !content.artist.is_empty()
+        && artist_rect.contains(pointer)
+        && text::is_truncated(
+            ui,
+            content.artist,
+            theme::body_font(theme::TypeScale::body()),
+            player::TRACK_TITLE_MAX_W,
+        )
+    {
+        return Some((
+            Target::Player(PlayerTip::Artist),
+            content.artist.to_owned(),
+            pointer,
+        ));
+    }
+
+    let album_center = origin + Vec2::new(player::ALBUM_X, player::ALBUM_Y - theme::TITLE_BAR_H);
+    let album_rect = text_rect(
+        album_center,
+        theme::TypeScale::body(),
+        player::TRACK_TITLE_MAX_W,
+    );
+    if !content.album.is_empty()
+        && album_rect.contains(pointer)
+        && text::is_truncated(
+            ui,
+            &content.album,
+            theme::body_font(theme::TypeScale::body()),
+            player::TRACK_TITLE_MAX_W,
+        )
+    {
+        return Some((
+            Target::Player(PlayerTip::Album),
+            content.album.clone(),
+            pointer,
+        ));
+    }
+
+    let params_center = origin + Vec2::new(player::PARAMS_X, player::PARAMS_Y - theme::TITLE_BAR_H);
+    let params_rect = text_rect(
+        params_center,
         theme::TypeScale::footnote(),
         player::TRACK_TITLE_MAX_W,
     );
-    if !content.subtitle.is_empty()
-        && subtitle_rect.contains(pointer)
+    if !content.params.is_empty()
+        && params_rect.contains(pointer)
         && text::is_truncated(
             ui,
-            &content.subtitle,
+            &content.params,
             theme::body_font(theme::TypeScale::footnote()),
             player::TRACK_TITLE_MAX_W,
         )
     {
         return Some((
-            Target::Player(PlayerTip::Subtitle),
-            content.subtitle.to_owned(),
+            Target::Player(PlayerTip::Params),
+            content.params.clone(),
             pointer,
         ));
     }
 
     if let Some(error) = content.error {
         let message = format!("{}: {}", i18n::t("player.error.label"), error.message());
-        if subtitle_rect.contains(pointer)
+        if album_rect.contains(pointer)
             && text::is_truncated(
                 ui,
                 &message,
@@ -1170,10 +1233,14 @@ fn format_time(duration: Duration) -> String {
 struct PlayerContent<'a> {
     /// Название текущего трека (пусто — ничего не играет).
     title: &'a str,
-    /// Подзаголовок: счётчик прерываний, собранный на текущем языке.
-    subtitle: String,
-    /// Кодек текущего трека.
-    codec: &'a str,
+    /// Исполнитель текущего трека.
+    artist: &'a str,
+    /// Альбом или счётчик прерываний.
+    album: String,
+    /// Параметры файла: кодек, частота, битрейт, каналы.
+    params: String,
+    /// Обложка текущего трека.
+    cover: Option<player::CoverArt<'a>>,
     /// Позиция воспроизведения.
     position: Duration,
     /// Длительность текущего трека.
@@ -1194,6 +1261,10 @@ struct PlayerContent<'a> {
     shuffle: bool,
     /// Режим повтора (P-9).
     repeat: gladplayer_library::RepeatMode,
+    /// Открыто ли окно эквалайзера.
+    eq_open: bool,
+    /// Открыто ли окно плейлиста.
+    playlist_open: bool,
     /// Ошибка как ключ и подробность: перевод при отрисовке (D5).
     error: Option<&'a AppError>,
 }
@@ -1203,8 +1274,10 @@ impl PlayerContent<'_> {
     fn view(&self) -> PlayerView<'_> {
         PlayerView {
             title: self.title,
-            subtitle: &self.subtitle,
-            codec: self.codec,
+            artist: self.artist,
+            album: &self.album,
+            params: &self.params,
+            cover: self.cover,
             position: self.position,
             duration: self.duration,
             playing: self.playing,
@@ -1215,6 +1288,8 @@ impl PlayerContent<'_> {
             energy_saving: self.energy_saving,
             shuffle: self.shuffle,
             repeat: self.repeat,
+            eq_open: self.eq_open,
+            playlist_open: self.playlist_open,
         }
     }
 }
@@ -1227,19 +1302,33 @@ impl PlayerContent<'_> {
 /// состоянии (D5).
 fn player_content(state: &AppState) -> PlayerContent<'_> {
     let error = state.error.as_ref();
-    let subtitle = if error.is_none() && state.underruns > 0 {
+    let track = state.playlist.current();
+    let album = if error.is_some() {
+        String::new()
+    } else if state.underruns > 0 {
         format!("{}: {}", i18n::t("player.underruns"), state.underruns)
     } else {
-        String::new()
+        track
+            .and_then(|track| track.album.clone())
+            .unwrap_or_default()
     };
+    let cover = track.and_then(|track| {
+        if state.cover_track != Some(track.id) {
+            return None;
+        }
+        state.album_art.as_ref().map(|image| player::CoverArt {
+            key: track_key(track.id),
+            image,
+        })
+    });
     PlayerContent {
-        title: state
-            .playlist
-            .current()
-            .map(|track| track.title.as_str())
+        title: track.map(|track| track.title.as_str()).unwrap_or(""),
+        artist: track
+            .and_then(|track| track.artist.as_deref())
             .unwrap_or(""),
-        subtitle,
-        codec: state.codec.as_deref().unwrap_or(""),
+        album,
+        params: format_params(track, state),
+        cover,
         position: state.position,
         duration: state.duration.unwrap_or(Duration::ZERO),
         playing: state.transport == Transport::Playing,
@@ -1250,7 +1339,67 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
         energy_saving: state.energy_saving,
         shuffle: state.policy.shuffle,
         repeat: state.policy.repeat,
+        eq_open: state.show_eq,
+        playlist_open: state.show_playlist,
         error,
+    }
+}
+
+/// Ключ кэша обложки по идентификатору трека.
+fn track_key(id: gladplayer_library::TrackId) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Параметры файла одной строкой: `MP3, 44.1 кГц, 320 кбит/с, Стерео`.
+fn format_params(track: Option<&Track>, state: &AppState) -> String {
+    let Some(track) = track else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    let codec = state
+        .codec
+        .clone()
+        .filter(|codec| !codec.is_empty())
+        .or_else(|| {
+            track
+                .path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_uppercase)
+        });
+    if let Some(codec) = codec {
+        parts.push(codec);
+    }
+    if let Some(rate) = state.sample_rate.or(track.sample_rate) {
+        let value = format_khz(rate);
+        parts.push(i18n::t_with("player.format.khz", &[("value", &value)]));
+    }
+    if let Some(bitrate) = track.bitrate.filter(|value| *value > 0) {
+        let value = bitrate.to_string();
+        parts.push(i18n::t_with("player.format.kbps", &[("value", &value)]));
+    }
+    if let Some(channels) = state.channels.or(track.channels) {
+        let channels = match channels {
+            1 => i18n::t("player.format.mono"),
+            2 => i18n::t("player.format.stereo"),
+            count => {
+                let value = count.to_string();
+                i18n::t_with("player.format.channels", &[("value", &value)])
+            }
+        };
+        parts.push(channels);
+    }
+    parts.join(", ")
+}
+
+/// Частота в кГц: целая, если делится на 1000, иначе с одним знаком.
+fn format_khz(rate: u32) -> String {
+    if rate % 1000 == 0 {
+        format!("{}", rate / 1000)
+    } else {
+        format!("{:.1}", f64::from(rate) / 1000.0)
     }
 }
 
@@ -1271,7 +1420,7 @@ fn draw_error(ui: &egui::Ui, palette: &theme::Palette, content: &PlayerContent<'
     let message = format!("{}: {}", i18n::t("player.error.label"), error.message());
     text::draw_truncated(
         ui,
-        origin + Vec2::new(player::SUBTITLE_X, player::SUBTITLE_Y - theme::TITLE_BAR_H),
+        origin + Vec2::new(player::ALBUM_X, player::ALBUM_Y - theme::TITLE_BAR_H),
         egui::Align2::LEFT_CENTER,
         &message,
         theme::body_font(theme::TypeScale::footnote()),
@@ -1368,7 +1517,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         let _ = audio_client::skip_next(client, state);
     }
 
-    // Кнопка play/pause: круг радиуса 14 в точке (PLAY_X, TRANSPORT_Y).
+    // Кнопка play/pause: круг радиуса PLAY_RADIUS в точке (PLAY_X, TRANSPORT_Y).
     let play = Rect::from_center_size(
         origin + Vec2::new(player::PLAY_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
         Vec2::splat(player::PLAY_RADIUS * 2.0),
@@ -1383,7 +1532,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
     // Кнопка stop: квадрат со стороной иконки транспорта.
     let stop = Rect::from_center_size(
         origin + Vec2::new(player::STOP_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
-        Vec2::splat(theme::icon::MEDIUM),
+        Vec2::splat(player::TRANSPORT_ICON),
     );
     if ui
         .interact(stop, ui.id().with("player.stop"), egui::Sense::click())
@@ -1395,7 +1544,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
     // Иконка громкости (P-15): клик — включить или выключить звук.
     let volume_icon = Rect::from_center_size(
         origin + Vec2::new(player::VOLUME_X, player::TRANSPORT_Y - theme::TITLE_BAR_H),
-        Vec2::splat(theme::icon::MEDIUM),
+        Vec2::splat(player::TRANSPORT_ICON),
     );
     if ui
         .interact(
@@ -1406,6 +1555,28 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         .clicked()
     {
         audio_client::toggle_mute(client, state);
+    }
+
+    // Кнопки панелей: эквалайзер и плейлист открывают/закрывают окна.
+    for (name, y, kind) in [
+        ("player.eq", player::EQ_BUTTON_Y, WindowKind::Equalizer),
+        (
+            "player.playlist",
+            player::PLAYLIST_BUTTON_Y,
+            WindowKind::Playlist,
+        ),
+    ] {
+        let button = Rect::from_center_size(
+            origin + Vec2::new(player::PANEL_BUTTON_X, y - theme::TITLE_BAR_H),
+            Vec2::splat(theme::icon::INDICATOR),
+        );
+        if ui
+            .interact(button, ui.id().with(name), egui::Sense::click())
+            .clicked()
+        {
+            windows::toggle_in_state(state, kind);
+            ui.ctx().request_repaint();
+        }
     }
 
     // Seek: клик и перетаскивание по дорожке P-5.
@@ -1895,12 +2066,12 @@ mod tests {
             "ошибка не попала в данные отрисовки"
         );
         assert!(
-            content.view().subtitle.is_empty(),
-            "подзаголовок уступает место ошибке"
+            content.view().album.is_empty(),
+            "альбом уступает место ошибке"
         );
     }
 
-    /// Ошибки нет — подзаголовок на месте: счётчик прерываний виден.
+    /// Ошибки нет — счётчик прерываний виден на месте альбома.
     #[test]
     fn a_subtitle_is_kept_without_an_error() {
         let state = AppState {
@@ -1910,11 +2081,8 @@ mod tests {
 
         let content = player_content(&state);
 
-        assert_eq!(
-            content.subtitle,
-            format!("{}: 3", i18n::t("player.underruns"))
-        );
-        assert_eq!(content.view().subtitle, content.subtitle);
+        assert_eq!(content.album, format!("{}: 3", i18n::t("player.underruns")));
+        assert_eq!(content.view().album, content.album);
         assert!(content.error.is_none(), "ошибки быть не должно");
     }
 

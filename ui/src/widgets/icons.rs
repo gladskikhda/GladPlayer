@@ -148,32 +148,36 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
             }
         }
         Icon::Repeat => {
-            // Одно направление петли — как в эталоне `i_repeat`: левая
-            // ломаная с наконечником вниз, правая — с наконечником вверх.
-            let a = center + Vec2::new(-0.75 * s, 0.35 * s);
-            let b = center + Vec2::new(-0.75 * s, -0.10 * s);
-            let c = center + Vec2::new(-0.20 * s, -0.50 * s);
-            polyline(painter, color, &[a, b, c]);
+            // Петля из двух стрелок навстречу друг другу: верхняя полоса
+            // идёт слева направо с наконечником у правого края, нижняя —
+            // справа налево с наконечником у левого. Прежние короткие
+            // ломаные на 12 px читались как две отдельные засечки.
+            let a = center + Vec2::new(-0.75 * s, 0.15 * s);
+            let b = center + Vec2::new(-0.75 * s, -0.15 * s);
+            let c = center + Vec2::new(-0.40 * s, -0.50 * s);
+            let d = center + Vec2::new(0.65 * s, -0.50 * s);
+            polyline(painter, color, &[a, b, c, d]);
             polygon(
                 painter,
                 color,
                 &[
-                    center + Vec2::new(-0.45 * s, -0.75 * s),
-                    center + Vec2::new(-0.10 * s, -0.50 * s),
-                    center + Vec2::new(-0.45 * s, -0.20 * s),
+                    center + Vec2::new(0.55 * s, -0.85 * s),
+                    center + Vec2::new(1.00 * s, -0.50 * s),
+                    center + Vec2::new(0.55 * s, -0.15 * s),
                 ],
             );
-            let a = center + Vec2::new(0.75 * s, -0.35 * s);
-            let b = center + Vec2::new(0.75 * s, 0.10 * s);
-            let c = center + Vec2::new(0.20 * s, 0.50 * s);
-            polyline(painter, color, &[a, b, c]);
+            let a = center + Vec2::new(0.75 * s, -0.15 * s);
+            let b = center + Vec2::new(0.75 * s, 0.15 * s);
+            let c = center + Vec2::new(0.40 * s, 0.50 * s);
+            let d = center + Vec2::new(-0.65 * s, 0.50 * s);
+            polyline(painter, color, &[a, b, c, d]);
             polygon(
                 painter,
                 color,
                 &[
-                    center + Vec2::new(0.45 * s, 0.75 * s),
-                    center + Vec2::new(0.10 * s, 0.50 * s),
-                    center + Vec2::new(0.45 * s, 0.20 * s),
+                    center + Vec2::new(-0.55 * s, 0.15 * s),
+                    center + Vec2::new(-s, 0.50 * s),
+                    center + Vec2::new(-0.55 * s, 0.85 * s),
                 ],
             );
         }

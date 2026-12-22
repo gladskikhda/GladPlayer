@@ -109,7 +109,7 @@ fn null_library() -> Arc<Mutex<LibraryClient>> {
     Arc::new(Mutex::new(LibraryClient::new_null()))
 }
 
-/// Экран окна проигрывателя: 420×170 (`docs/02-ui-spec.md`, §2).
+/// Экран окна проигрывателя: 420×280 (`docs/02-ui-spec.md`, §2).
 fn player_screen() -> egui::Rect {
     egui::Rect::from_min_size(
         egui::Pos2::ZERO,
@@ -195,6 +195,16 @@ fn play_button() -> egui::Pos2 {
 /// Иконка громкости в окне проигрывателя (P-15).
 fn volume_icon() -> egui::Pos2 {
     egui::pos2(player::VOLUME_X, player::TRANSPORT_Y)
+}
+
+/// Кнопка эквалайзера в правой части окна (P-21).
+fn eq_button() -> egui::Pos2 {
+    egui::pos2(player::PANEL_BUTTON_X, player::EQ_BUTTON_Y)
+}
+
+/// Кнопка плейлиста в правой части окна (P-22).
+fn playlist_button() -> egui::Pos2 {
+    egui::pos2(player::PANEL_BUTTON_X, player::PLAYLIST_BUTTON_Y)
 }
 
 /// Точка дорожки громкости (P-15) по доле дорожки: 0 — левый край, 1 — правый.
@@ -507,6 +517,33 @@ fn clicking_repeat_cycles_the_repeat_mode() {
     assert_eq!(
         state.lock().expect("замок не отравлен").policy.repeat,
         RepeatMode::Sequential
+    );
+}
+
+/// Кнопки эквалайзера и плейлиста переключают окна (P-21, P-22).
+#[test]
+fn clicking_panel_buttons_toggles_eq_and_playlist() {
+    let ctx = context();
+    let state = shared_state();
+    let client = null_client();
+
+    click_player(&ctx, &state, &client, eq_button());
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert!(!guard.show_eq, "эквалайзер не скрыт");
+        assert!(guard.dirty, "изменение видимости сохраняется в конфиг");
+    }
+
+    click_player(&ctx, &state, &client, eq_button());
+    assert!(
+        state.lock().expect("замок не отравлен").show_eq,
+        "эквалайзер не показан снова"
+    );
+
+    click_player(&ctx, &state, &client, playlist_button());
+    assert!(
+        !state.lock().expect("замок не отравлен").show_playlist,
+        "плейлист не скрыт"
     );
 }
 

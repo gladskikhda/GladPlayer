@@ -57,6 +57,12 @@ pub struct Track {
     pub album: Option<String>,
     /// Длительность, если уже известна.
     pub duration: Option<Duration>,
+    /// Частота дискретизации из свойств файла, Гц.
+    pub sample_rate: Option<u32>,
+    /// Число каналов из свойств файла.
+    pub channels: Option<u8>,
+    /// Битрейт из свойств файла, кбит/с.
+    pub bitrate: Option<u32>,
     /// Состояние файла.
     pub state: TrackState,
     /// Нормализованный слепок поиска (D3).
@@ -78,6 +84,9 @@ impl Track {
             artist: None,
             album: None,
             duration: None,
+            sample_rate: None,
+            channels: None,
+            bitrate: None,
             state: TrackState::Unknown,
             search: String::new(),
         };

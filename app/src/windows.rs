@@ -106,15 +106,19 @@ pub fn outcome_for(kind: WindowKind, action: FrameAction) -> WindowOutcome {
     }
 }
 
-/// Переключить видимость окна.
-pub fn toggle(state: &SharedState, kind: WindowKind) {
-    let mut state = lock(state);
+/// Переключить видимость окна по уже взятому состоянию.
+pub fn toggle_in_state(state: &mut crate::state::AppState, kind: WindowKind) {
     match kind {
         WindowKind::Equalizer => state.show_eq = !state.show_eq,
         WindowKind::Playlist => state.show_playlist = !state.show_playlist,
         WindowKind::Player => {}
     }
     state.dirty = true;
+}
+
+/// Переключить видимость окна.
+pub fn toggle(state: &SharedState, kind: WindowKind) {
+    toggle_in_state(&mut lock(state), kind);
 }
 
 /// Скрыть окно.

@@ -36,7 +36,7 @@ const GLYPHS: [(Icon, f32, [f32; 4], usize); 9] = [
     (Icon::Stop,    theme::icon::MEDIUM, [-4.00, -4.00, 4.00, 4.00], 1),
     (Icon::Next,    theme::icon::MEDIUM, [-4.00, -4.50, 4.50, 4.00], 2),
     (Icon::Shuffle, theme::icon::SMALL,  [-6.00, -6.00, 6.00, 5.50], 8),
-    (Icon::Repeat,  theme::icon::SMALL,  [-5.00, -4.50, 5.00, 4.50], 6),
+    (Icon::Repeat,  theme::icon::SMALL,  [-6.00, -5.10, 6.00, 5.10], 8),
     (Icon::Volume,  theme::icon::MEDIUM, [-7.00, -6.00, 6.50, 6.00], 9),
     (Icon::Search,  theme::icon::SMALL,  [-4.00, -4.00, 4.50, 4.50], 2),
 ];
