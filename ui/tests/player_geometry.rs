@@ -219,44 +219,30 @@ fn rects_filled(shapes: &[egui::Shape], fill: egui::Color32) -> Vec<egui::Rect> 
         .collect()
 }
 
-/// C22: фон полосы спектра должен лежать в координатах окна (`y 76…102`).
-///
-/// Константы раскладки такой сдвиг не показывают: они остаются верными,
-/// а содержимое уезжает на 29 px выше — на титульную полосу.
+/// Круги, залитые заданным цветом токена палитры: центр и радиус.
+fn circles_filled(shapes: &[egui::Shape], fill: egui::Color32) -> Vec<(egui::Pos2, f32)> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.fill == fill => {
+                Some((circle.center, circle.radius))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Подложки у полосы спектра нет (M5-R5): столбики стоят прямо на `surface`,
+/// поэтому `surfaceSunken`-прямоугольника шириной в полосу быть не должно.
 #[test]
-fn spectrum_background_is_at_spec_position() {
-    let (window, shapes) = draw_player();
+fn spectrum_has_no_backing() {
+    let (_window, shapes) = draw_player();
     let fill = theme::to_color32(theme::DARK.surface_sunken);
     let width = player::SPECTRUM_RIGHT - player::SPECTRUM_LEFT;
-    let background = rects_filled(&shapes, fill)
+    let backing = rects_filled(&shapes, fill)
         .into_iter()
-        .find(|rect| (rect.width() - width).abs() < 0.01)
-        .expect("фон полосы спектра не найден");
-
-    let top = background.top() - window.min.y;
-    let bottom = background.bottom() - window.min.y;
-    let left = background.left() - window.min.x;
-    let right = background.right() - window.min.x;
-    assert!(
-        (top - player::SPECTRUM_TOP).abs() < 0.01,
-        "верх фона полосы спектра: ожидалось {}, получено {top}",
-        player::SPECTRUM_TOP
-    );
-    assert!(
-        (bottom - player::SPECTRUM_BOTTOM).abs() < 0.01,
-        "низ фона полосы спектра: ожидалось {}, получено {bottom}",
-        player::SPECTRUM_BOTTOM
-    );
-    assert!(
-        (left - player::SPECTRUM_LEFT).abs() < 0.01,
-        "левая граница фона полосы спектра: ожидалось {}, получено {left}",
-        player::SPECTRUM_LEFT
-    );
-    assert!(
-        (right - player::SPECTRUM_RIGHT).abs() < 0.01,
-        "правая граница фона полосы спектра: ожидалось {}, получено {right}",
-        player::SPECTRUM_RIGHT
-    );
+        .any(|rect| (rect.width() - width).abs() < 0.01);
+    assert!(!backing, "у полосы спектра осталась подложка");
 }
 
 /// C22: дорожка seek должна лежать в координатах окна (центр `y 114`).
@@ -358,6 +344,50 @@ fn repeat_one_digit_is_centered_in_the_button() {
     );
 }
 
+/// Точка активного состояния стоит под глифом повтора в обоих режимах —
+/// как у shuffle (P-9, M5-R6); в выключенном состоянии точки нет.
+#[test]
+fn active_repeat_shows_the_status_dot() {
+    let dot_fill = theme::to_color32(theme::DARK.accent);
+    for repeat in [
+        gladplayer_library::RepeatMode::RepeatAll,
+        gladplayer_library::RepeatMode::RepeatOne,
+    ] {
+        let mut view = view();
+        view.repeat = repeat;
+        let (window, shapes) = draw_player_with(view);
+        let expected = egui::Pos2::new(
+            window.min.x + player::REPEAT_X,
+            window.min.y + player::TRANSPORT_Y + player::ACTIVE_DOT_Y,
+        );
+        let dot = circles_filled(&shapes, dot_fill)
+            .into_iter()
+            .find(|(center, radius)| {
+                (*center - expected).length() < 0.5
+                    && (*radius - player::ACTIVE_DOT_SIZE / 2.0).abs() < 0.01
+            });
+        assert!(
+            dot.is_some(),
+            "точка под глифом повтора не найдена: {repeat:?}"
+        );
+    }
+
+    let mut view = view();
+    view.repeat = gladplayer_library::RepeatMode::Sequential;
+    let (window, shapes) = draw_player_with(view);
+    let expected = egui::Pos2::new(
+        window.min.x + player::REPEAT_X,
+        window.min.y + player::TRANSPORT_Y + player::ACTIVE_DOT_Y,
+    );
+    let dot = circles_filled(&shapes, dot_fill)
+        .into_iter()
+        .any(|(center, radius)| {
+            (center - expected).length() < 0.5
+                && (radius - player::ACTIVE_DOT_SIZE / 2.0).abs() < 0.01
+        });
+    assert!(!dot, "у выключенного повтора не должно быть точки");
+}
+
 /// Обложка (или логотип) занимает квадрат в левой части шапки.
 #[test]
 fn cover_is_at_spec_position() {
@@ -398,7 +428,7 @@ fn energy_saving_draws_static_muted_bars() {
     let bottom = window.min.y + player::SPECTRUM_BOTTOM;
     for bar in bars {
         assert!(
-            (bar.height() - player::SPECTRUM_BASELINE).abs() < 0.01,
+            (bar.height() - player::SPECTRUM_BAR_MIN).abs() < 0.01,
             "высота столбика {}",
             bar.height()
         );
