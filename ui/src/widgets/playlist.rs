@@ -1,8 +1,9 @@
 //! Окно плейлиста: 420×292, ресайзится (docs/02-ui-spec.md, §4).
 //!
 //! Логики нет: виджет рисует переданные данные (INV-5). Здесь только каркас
-//! окна — поле поиска, счётчик, шапка колонок и подвал; строки списка рисует
-//! модуль `playlist_rows` (виртуализация, INV-10).
+//! окна — подвал (поле поиска, счётчик, значки действий); шапки над списком
+//! нет (M5-R10). Строки списка рисует модуль `playlist_rows` (виртуализация,
+//! INV-10).
 //!
 //! Виджет сообщает о действии (`PlaylistAction`), политику решает крейт
 //! `app`: так же, как рамка окна сообщает `FrameAction`
@@ -24,66 +25,50 @@ use crate::widgets::text::{draw_tracked, draw_truncated};
 use crate::{Density, i18n};
 
 pub use crate::widgets::playlist_rows::{
-    EmptyState, PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_MARKER_LEFT,
-    ROW_MARKER_RIGHT, ROW_NUMBER_X, ROW_TITLE_X, ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
+    EmptyState, PlaylistRow, PlaylistScroll, ROW_DURATION_RIGHT_OFFSET, ROW_LINE1_CENTER_OFFSET,
+    ROW_LINE2_CENTER_OFFSET, ROW_MARKER_LEFT, ROW_MARKER_RIGHT, ROW_NUMBER_X, ROW_TITLE_X,
+    ROWS_TOP, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH,
 };
 
 /// Ширина окна, px.
 pub const WIDTH: f32 = theme::size::PLAYLIST_W;
 /// Высота окна, px.
 pub const HEIGHT: f32 = theme::size::PLAYLIST_H;
-/// Поле поиска: левая граница (L-1).
+/// Поле поиска: левая граница (L-4).
 pub const SEARCH_LEFT: f32 = 12.0;
-/// Поле поиска: правая граница (L-1).
+/// Поле поиска: правая граница (L-4).
 pub const SEARCH_RIGHT: f32 = 192.0;
-/// Поле поиска: верхняя граница (L-1).
-pub const SEARCH_TOP: f32 = 37.0;
-/// Поле поиска: нижняя граница (L-1).
-pub const SEARCH_BOTTOM: f32 = 61.0;
-/// Иконка поиска: центр по горизонтали (L-1).
+/// Иконка поиска: центр по горизонтали (L-4).
 pub const SEARCH_ICON_X: f32 = 24.0;
-/// Плейсхолдер поиска: x (L-1).
+/// Плейсхолдер поиска: x (L-4).
 pub const SEARCH_TEXT_X: f32 = 36.0;
-/// Счётчик: отступ от правого края окна (L-2).
-pub const COUNTER_RIGHT_OFFSET: f32 = 12.0;
-/// Счётчик: центр по вертикали (L-2).
-pub const COUNTER_Y: f32 = 49.0;
-/// Шапка колонок: центр по вертикали (L-3).
-pub const HEADER_Y: f32 = 74.0;
-/// Разделитель шапки: y (L-4).
-pub const HEADER_DIVIDER_Y: f32 = 86.0;
-/// Колонка номера: x (L-3).
-pub const HEADER_NUMBER_X: f32 = 12.0;
-/// Колонка названия: x (L-3).
-pub const HEADER_TITLE_X: f32 = 48.0;
-/// Колонка длительности: отступ от правого края окна (L-3).
-pub const HEADER_DURATION_RIGHT_OFFSET: f32 = 12.0;
-/// Разделитель подвала: смещение от низа окна (L-6).
+/// Счётчик: смещение центра по вертикали от низа окна (L-3).
+pub const COUNTER_BOTTOM_OFFSET: f32 = 40.0;
+/// Разделитель подвала: смещение от низа окна (L-2).
 ///
 /// Значение берётся из модуля строк: там же считается низ области списка,
 /// и в коде не должно быть двух копий одного числа.
 pub const FOOTER_DIVIDER_OFFSET: f32 = playlist_rows::FOOTER_RESERVE;
-/// Верх кнопок подвала: смещение от низа окна (L-7).
-pub const FOOTER_TOP_OFFSET: f32 = 30.0;
-/// Низ кнопок подвала: смещение от низа окна (L-7).
-pub const FOOTER_BOTTOM_OFFSET: f32 = 10.0;
-/// Кнопка «+ ФАЙЛ/ПАПКА»: x (L-7).
-pub const BUTTON_ADD_X: f32 = 12.0;
-/// Кнопка «− ФАЙЛ»: x (L-7).
-pub const BUTTON_REMOVE_X: f32 = 134.0;
-/// Кнопка «ВСЕ»: x (L-7).
-pub const BUTTON_ALL_X: f32 = 202.0;
-/// Кнопка «+ ФАЙЛ/ПАПКА»: ширина (L-7).
-pub const BUTTON_ADD_W: f32 = 116.0;
-/// Кнопка «− ФАЙЛ»: ширина (L-7).
-pub const BUTTON_REMOVE_W: f32 = 62.0;
-/// Кнопка «ВСЕ»: ширина (L-7).
-pub const BUTTON_ALL_W: f32 = 44.0;
+/// Верх строки поиска и значков: смещение от низа окна (L-4, L-5).
+pub const FOOTER_TOP_OFFSET: f32 = 32.0;
+/// Низ строки поиска и значков: смещение от низа окна (L-4, L-5).
+pub const FOOTER_BOTTOM_OFFSET: f32 = 8.0;
+/// Кнопка-значок: сторона хит-зоны (L-5).
+pub const BUTTON_SIZE: f32 = 24.0;
+/// Кнопки-значки: зазор между хит-зонами (L-5), шаг 28.
+pub const BUTTON_GAP: f32 = 4.0;
+/// Значок «добавить»: отступ правого края хит-зоны от правого края окна (L-5).
+pub const BUTTON_ADD_RIGHT_OFFSET: f32 = 92.0;
+/// Значок «удалить»: отступ правого края хит-зоны от правого края окна (L-5).
+pub const BUTTON_REMOVE_RIGHT_OFFSET: f32 = 64.0;
+/// Значок «выделить всё»: отступ правого края хит-зоны от правого края окна
+/// (L-5).
+pub const BUTTON_ALL_RIGHT_OFFSET: f32 = 36.0;
 /// Меню импорта: ширина карточки (§7).
 pub const IMPORT_MENU_W: f32 = 140.0;
 /// Меню импорта: высота пункта (§7).
 pub const IMPORT_MENU_ITEM_H: f32 = 26.0;
-/// Меню импорта: зазор между карточкой и кнопкой (§7).
+/// Меню импорта: зазор между карточкой и значком (§7).
 pub const IMPORT_MENU_GAP: f32 = 4.0;
 /// Меню импорта: отступ текста пункта от края (§7).
 pub const IMPORT_MENU_PAD: f32 = 12.0;
@@ -103,29 +88,25 @@ const CONTEXT_MENU_SEPARATORS: usize = 2;
 const CONTEXT_MENU_CONTENT_H: f32 = CONTEXT_MENU_ROWS as f32 * CONTEXT_MENU_ITEM_H
     + CONTEXT_MENU_SEPARATORS as f32 * CONTEXT_MENU_SEPARATOR_H;
 
-/// Таймкод подвала: отступ от правого края окна (L-8).
-pub const TIME_RIGHT_OFFSET: f32 = 40.0;
-/// Кнопка play: отступ от правого края окна (L-9).
-pub const PLAY_RIGHT_OFFSET: f32 = 20.0;
-/// Кнопка play: радиус (L-9).
-pub const PLAY_RADIUS: f32 = 10.0;
-
 /// Отступ разделителей от краёв окна, px.
 const DIVIDER_INSET: f32 = theme::space::MEDIUM;
 
-/// Кнопка подвала плейлиста (L-7).
+/// Кнопка подвала плейлиста (L-5).
 ///
-/// Кроме кнопок подвала сюда попадают и команды с клавиатуры: те же
+/// Кроме значков подвала сюда попадают и команды с клавиатуры: те же
 /// действия, только другим способом (`Enter` — играть, `Delete` — убрать из
 /// списка, `Ctrl+A` — выделить всё, `Ctrl+Z` — отменить).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PlaylistButton {
-    /// «+ ФАЙЛ/ПАПКА»: открыть меню импорта («Файлы…» или «Папка…»).
+    /// Значок «добавить»: открыть меню импорта («Файлы…» или «Папка…»).
+    ///
+    /// Во время обхода каталога на месте значка — крестик, действие то же:
+    /// приложение решает по состоянию обхода — отменить его или открыть меню.
     Add,
-    /// «− ФАЙЛ» и `Delete`: убрать выделенное из списка.
+    /// Значок «удалить» и `Delete`: убрать выделенное из списка.
     Remove,
-    /// «ВСЕ»: выделить все треки списка — то же, что `Ctrl+A`
-    /// (`docs/02-ui-spec.md` §4.1).
+    /// Значок «выделить всё»: выделить все треки списка — то же, что
+    /// `Ctrl+A` (`docs/02-ui-spec.md` §4.1).
     All,
     /// `Ctrl+A`: выделить всё (`docs/02-ui-spec.md`, §4.1).
     SelectAll,
@@ -334,9 +315,9 @@ pub struct PlaylistView<'a> {
     /// Виджет его не хранит: правка текста приходит действием
     /// `PlaylistAction::SearchChanged`.
     pub query: &'a str,
-    /// Счётчик: «N из M» при активном фильтре, иначе «M треков · время» —
-    /// данные, а не переводимая строка (INV-9): числа не переводятся, формат
-    /// задан ключом i18n.
+    /// Счётчик над подвалом: «N из M» при активном фильтре, иначе
+    /// «M треков · время» — данные, а не переводимая строка (INV-9): числа
+    /// не переводятся, формат задан ключом i18n.
     pub counter: &'a str,
     /// Строки списка: только видимые (INV-10).
     pub rows: &'a [PlaylistRow],
@@ -345,16 +326,14 @@ pub struct PlaylistView<'a> {
     pub empty: EmptyState,
     /// Плотность строк.
     pub density: Density,
-    /// Таймкод подвала: позиция и длительность трека.
-    pub footer_time: &'a str,
     /// Прокрутка: смещение и границы содержимого.
     pub scroll: PlaylistScroll,
     /// Цели навигации с клавиатуры.
     pub nav: PlaylistNav,
-    /// Идёт ли обход каталога: на месте кнопки «+ ФАЙЛ/ПАПКА» стоит «Отмена»
-    /// (`docs/02-ui-spec.md` §4.2).
+    /// Идёт ли обход каталога: на месте значка «добавить» — крестик
+    /// «Отмена» (`docs/02-ui-spec.md` §4.2).
     pub scanning: bool,
-    /// Открыто ли меню импорта: его показывает кнопка «+ ФАЙЛ/ПАПКА» (§7).
+    /// Открыто ли меню импорта: его показывает значок «добавить» (§7).
     pub import_menu: bool,
     /// Открытое контекстное меню строки; `None` — закрыто (D2).
     pub context_menu: Option<ContextMenuView>,
@@ -425,12 +404,11 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         palette,
         view,
         origin,
-        width,
+        height,
         view.context_menu.is_none() && !modal,
     );
-    draw_header(ui, palette, origin, width);
     // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
-    // скроллбара (L-10) и пустое состояние (§4.2) — здесь они не дублируются.
+    // скроллбара (L-6) и пустое состояние (§4.2) — здесь они не дублируются.
     let rows = playlist_rows::draw_rows(
         ui,
         palette,
@@ -627,7 +605,7 @@ fn scroll_action(
     PlaylistAction::Scrolled { delta }
 }
 
-/// Поле поиска и счётчик (L-1, L-2).
+/// Поле поиска в подвале (L-4).
 ///
 /// Поле — настоящий ввод egui: фон и иконку рисует виджет, текст правит
 /// `TextEdit`. Изменение текста и `Esc` — действие: политику решает крейт
@@ -638,13 +616,21 @@ fn draw_search(
     palette: &Palette,
     view: &PlaylistView,
     origin: Pos2,
-    width: f32,
+    height: f32,
     interactive: bool,
 ) -> SearchOutcome {
     let painter = ui.painter();
+    // Поле стоит в строке значков подвала (L-4): высота строки — 24 px,
+    // как у поля поиска прежней шапки.
     let field = Rect::from_min_max(
-        origin + Vec2::new(SEARCH_LEFT, SEARCH_TOP - theme::TITLE_BAR_H),
-        origin + Vec2::new(SEARCH_RIGHT, SEARCH_BOTTOM - theme::TITLE_BAR_H),
+        Pos2::new(
+            origin.x + SEARCH_LEFT,
+            origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H,
+        ),
+        Pos2::new(
+            origin.x + SEARCH_RIGHT,
+            origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H,
+        ),
     );
     painter.rect_filled(
         field,
@@ -657,17 +643,6 @@ fn draw_search(
         Icon::Search,
         Pos2::new(origin.x + SEARCH_ICON_X, center.y),
         theme::icon::SMALL,
-        theme::to_color32(palette.text_muted),
-    );
-    // Счётчик привязан к правому краю окна: окно ресайзится (C1).
-    painter.text(
-        Pos2::new(
-            origin.x + width - COUNTER_RIGHT_OFFSET,
-            origin.y + COUNTER_Y - theme::TITLE_BAR_H,
-        ),
-        Align2::RIGHT_CENTER,
-        view.counter,
-        mono_font(TypeScale::mono_caption()),
         theme::to_color32(palette.text_muted),
     );
     search_field(ui, palette, view, field, interactive)
@@ -785,56 +760,12 @@ fn search_field(
     SearchOutcome { action, focused }
 }
 
-/// Шапка колонок и разделитель (L-3, L-4).
-fn draw_header(ui: &egui::Ui, palette: &Palette, origin: Pos2, width: f32) {
-    let painter = ui.painter();
-    let y = origin.y + HEADER_Y - theme::TITLE_BAR_H;
-    let font = bold_font(TypeScale::caption());
-    // Правая колонка привязана к правому краю окна: окно ресайзится (C1).
-    let duration_x = origin.x + width - HEADER_DURATION_RIGHT_OFFSET;
-    for (x, key, anchor) in [
-        (
-            origin.x + HEADER_NUMBER_X,
-            "window.playlist.column.number",
-            Align2::LEFT_CENTER,
-        ),
-        (
-            origin.x + HEADER_TITLE_X,
-            "window.playlist.column.title",
-            Align2::LEFT_CENTER,
-        ),
-        (
-            duration_x,
-            "window.playlist.column.duration",
-            Align2::RIGHT_CENTER,
-        ),
-    ] {
-        // Шапка колонок — `captionUpper`: верхний регистр, трекинг 0,6 px,
-        // полужирное начертание (C8).
-        draw_tracked(
-            ui,
-            Pos2::new(x, y),
-            anchor,
-            &i18n::t(key),
-            font.clone(),
-            theme::to_color32(palette.text_muted),
-            theme::CAPTION_TRACKING,
-        );
-    }
-    let divider_y = origin.y + HEADER_DIVIDER_Y - theme::TITLE_BAR_H;
-    painter.hline(
-        egui::emath::Rangef::new(origin.x + DIVIDER_INSET, origin.x + width - DIVIDER_INSET),
-        divider_y,
-        egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
-    );
-}
-
-/// Подвал: разделитель, кнопки, таймкод, кнопка play (L-6…L-9).
+/// Подвал: разделитель, счётчик, значки действий (L-2…L-5).
 ///
-/// Кнопки кликабельны: «+ ФАЙЛ/ПАПКА» открывает меню импорта (а во время
-/// сканирования на этом месте — «Отмена», `docs/02-ui-spec.md` §4.2), «− ФАЙЛ»
-/// убирает выделенное, «ВСЕ» выделяет все треки. Виджет сообщает о нажатии,
-/// политику решает крейт `app` (INV-5).
+/// Значки кликабельны: «добавить» открывает меню импорта (а во время
+/// сканирования на этом месте — крестик «Отмена», `docs/02-ui-spec.md` §4.2),
+/// «удалить» убирает выделенное, «выделить всё» выделяет все треки. Виджет
+/// сообщает о нажатии, политику решает крейт `app` (INV-5).
 fn draw_footer(
     ui: &egui::Ui,
     palette: &Palette,
@@ -851,52 +782,53 @@ fn draw_footer(
         egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
     );
 
+    // Счётчик — над подвалом по центру окна (L-3): строка данных
+    // (`view.counter`), а не переводимая строка (INV-9).
+    painter.text(
+        Pos2::new(
+            origin.x + width / 2.0,
+            origin.y + height - COUNTER_BOTTOM_OFFSET - theme::TITLE_BAR_H,
+        ),
+        Align2::CENTER_CENTER,
+        view.counter,
+        mono_font(TypeScale::mono_caption()),
+        theme::to_color32(palette.text_muted),
+    );
+
     let top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
     let bottom = origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
-    // Во время сканирования на месте «+ ФАЙЛ/ПАПКА» стоит «Отмена» (§4.2).
-    // Действие у кнопки одно: приложение решает по состоянию обхода — отменить
-    // обход или открыть меню импорта.
-    let add_key = if view.scanning {
-        "window.playlist.cancel"
+    // Во время сканирования на месте значка «добавить» — крестик (§4.2).
+    // Действие у значка одно: приложение решает по состоянию обхода —
+    // отменить обход или открыть меню импорта.
+    let add_icon = if view.scanning {
+        Icon::Close
     } else {
-        "window.playlist.add"
+        Icon::Plus
     };
     let mut pressed = None;
-    for (x, w, key, button) in [
-        (BUTTON_ADD_X, BUTTON_ADD_W, add_key, PlaylistButton::Add),
+    for (right_offset, icon, button) in [
+        (BUTTON_ADD_RIGHT_OFFSET, add_icon, PlaylistButton::Add),
         (
-            BUTTON_REMOVE_X,
-            BUTTON_REMOVE_W,
-            "window.playlist.remove",
+            BUTTON_REMOVE_RIGHT_OFFSET,
+            Icon::Minus,
             PlaylistButton::Remove,
         ),
         (
-            BUTTON_ALL_X,
-            BUTTON_ALL_W,
-            "window.playlist.all",
+            BUTTON_ALL_RIGHT_OFFSET,
+            Icon::SelectAll,
             PlaylistButton::All,
         ),
     ] {
         let rect = Rect::from_min_max(
-            Pos2::new(origin.x + x, top),
-            Pos2::new(origin.x + x + w, bottom),
+            Pos2::new(origin.x + width - right_offset - BUTTON_SIZE, top),
+            Pos2::new(origin.x + width - right_offset, bottom),
         );
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(theme::radius::CONTROL as u8),
-            egui::Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
-            egui::StrokeKind::Inside,
-        );
-        // Надписи кнопок — `captionUpper`: верхний регистр, трекинг 0,6 px,
-        // полужирное начертание (C8).
-        draw_tracked(
+        crate::widgets::icons::draw(
             ui,
+            icon,
             rect.center(),
-            Align2::CENTER_CENTER,
-            &i18n::t(key),
-            bold_font(TypeScale::caption()),
+            theme::icon::MEDIUM,
             theme::to_color32(palette.text_secondary),
-            theme::CAPTION_TRACKING,
         );
         let response = ui.interact(
             rect,
@@ -908,30 +840,10 @@ fn draw_footer(
         }
     }
 
-    let center_y = (top + bottom) / 2.0;
-    // Таймкод — данные (`footer_time`), а не переводимая строка (C4, INV-9).
-    painter.text(
-        Pos2::new(origin.x + width - TIME_RIGHT_OFFSET, center_y),
-        Align2::RIGHT_CENTER,
-        view.footer_time,
-        mono_font(TypeScale::mono_caption()),
-        theme::to_color32(palette.text_muted),
-    );
-
-    let play_center = Pos2::new(origin.x + width - PLAY_RIGHT_OFFSET, center_y);
-    painter.circle_filled(play_center, PLAY_RADIUS, theme::to_color32(palette.accent));
-    crate::widgets::icons::draw(
-        ui,
-        Icon::Play,
-        play_center,
-        theme::icon::SMALL,
-        theme::to_color32(palette.on_accent),
-    );
-
-    // Меню импорта — над кнопкой «+ ФАЙЛ/ПАПКА» (§7). Показывает его
+    // Меню импорта — над значком «добавить» (§7). Показывает его
     // приложение: пока меню открыто, виджет рисует его и ловит выбор пункта.
     if view.import_menu {
-        if let Some(choice) = draw_import_menu(ui, palette, origin, top) {
+        if let Some(choice) = draw_import_menu(ui, palette, origin, width, height) {
             return Some(PlaylistAction::Import(choice));
         }
     }
@@ -1347,22 +1259,22 @@ fn draw_context_menu(
 
 /// Меню импорта: «Файлы…» и «Папка…» (§7).
 ///
-/// Карточка стоит над кнопкой «+ ФАЙЛ/ПАПКА». Пункты кликабельны: виджет
+/// Карточка стоит над значком «добавить», у правого края окна с полем 12 px:
+/// при узком окне она не выходит за поле. Пункты кликабельны: виджет
 /// сообщает, что выбрали, политику решает крейт `app` (INV-5).
 fn draw_import_menu(
     ui: &egui::Ui,
     palette: &Palette,
     origin: Pos2,
-    button_top: f32,
+    width: f32,
+    height: f32,
 ) -> Option<ImportChoice> {
     let painter = ui.painter();
-    let left = origin.x + BUTTON_ADD_X;
-    let bottom = button_top - IMPORT_MENU_GAP;
+    let right = origin.x + width - theme::space::MEDIUM;
+    let left = right - IMPORT_MENU_W;
+    let bottom = origin.y + height - FOOTER_TOP_OFFSET - IMPORT_MENU_GAP - theme::TITLE_BAR_H;
     let top = bottom - IMPORT_MENU_ITEM_H * 2.0;
-    let card = Rect::from_min_max(
-        Pos2::new(left, top),
-        Pos2::new(left + IMPORT_MENU_W, bottom),
-    );
+    let card = Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom));
     painter.rect_filled(
         card,
         CornerRadius::same(theme::radius::DIALOG as u8),

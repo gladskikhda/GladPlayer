@@ -21,8 +21,9 @@ use gladplayer_ui::widgets::playlist::{
 
 /// Окно плейлиста в харнессе.
 const WINDOW: egui::Vec2 = egui::Vec2::new(playlist::WIDTH, playlist::HEIGHT);
-/// Точка внутри текста поля поиска (L-1): текст начинается с `x 36`.
-const IN_FIELD: egui::Pos2 = egui::Pos2::new(100.0, 49.0);
+/// Точка внутри текста поля поиска (L-4, подвал): текст начинается с `x 36`,
+/// строка поля — `y = h-32 … h-8`.
+const IN_FIELD: egui::Pos2 = egui::Pos2::new(100.0, 272.0);
 /// Допуск сравнения координат, px.
 const EPS: f32 = 0.01;
 
@@ -40,6 +41,7 @@ fn rows() -> Vec<PlaylistRow> {
             id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
+            album: None,
             duration: Some("3:00".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -80,7 +82,6 @@ fn playlist_harness(query: &str) -> (Harness<'static>, Rc<RefCell<PlaylistAction
                     rows: &rows,
                     empty: EmptyState::None,
                     density: Density::Cozy,
-                    footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {
                         offset: 0.0,
                         total_rows: rows.len(),
@@ -246,7 +247,6 @@ fn empty_harness(empty: EmptyState) -> Harness<'static> {
                     rows: &[],
                     empty,
                     density: Density::Cozy,
-                    footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {
                         offset: 0.0,
                         total_rows: 0,

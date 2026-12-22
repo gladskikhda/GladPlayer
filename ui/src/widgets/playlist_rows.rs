@@ -18,8 +18,12 @@ use crate::theme::{self, Palette, TypeScale, body_font, mono_font};
 use crate::widgets::text::draw_truncated_in;
 use crate::{Density, i18n};
 
-/// Строки списка: верх первой строки (L-5).
-pub const ROWS_TOP: f32 = 88.0;
+/// Строки списка: верх первой строки (L-1).
+///
+/// Шапки над списком нет (M5-R10): список начинается сразу под титульной
+/// полосой, с зазором 2 px, чтобы фон выделения первой строки не прилипал
+/// к разделителю титула.
+pub const ROWS_TOP: f32 = 31.0;
 /// Метка играющего трека: левая граница (§4.1).
 pub const ROW_MARKER_LEFT: f32 = 6.0;
 /// Метка играющего трека: правая граница (§4.1).
@@ -28,12 +32,20 @@ pub const ROW_MARKER_RIGHT: f32 = 8.0;
 pub const ROW_MARKER_RADIUS: u8 = theme::radius::TINY as u8;
 /// Номер строки: правый край (§4.1).
 pub const ROW_NUMBER_X: f32 = 30.0;
-/// Название строки: x (§4.1).
+/// Строка 1 и строка 2: x (§4.1).
 pub const ROW_TITLE_X: f32 = 48.0;
 /// Длительность строки: отступ от правого края окна (§4.1).
 pub const ROW_DURATION_RIGHT_OFFSET: f32 = 14.0;
-/// Нижний резерв области списка: разделитель подвала на `y = h - 36` (L-6).
-pub const FOOTER_RESERVE: f32 = 36.0;
+/// Центр строки 1 от верха строки (§4.1): блок «строка 1 + строка 2»
+/// центрирован по высоте строки, поэтому смещения симметричны относительно
+/// середины — минус и плюс.
+pub const ROW_LINE1_CENTER_OFFSET: f32 = 7.0;
+/// Центр строки 2 (альбом) от верха строки (§4.1).
+pub const ROW_LINE2_CENTER_OFFSET: f32 = 8.0;
+/// Нижний резерв области списка: разделитель подвала на `y = h - 50` (L-2).
+///
+/// Подвал двухъярусный (M5-R10): счётчик над строкой поиска и значков.
+pub const FOOTER_RESERVE: f32 = 50.0;
 
 /// Число строк запаса сверху и снизу.
 ///
@@ -120,7 +132,7 @@ pub fn visible_range(
     start..end
 }
 
-/// Предельная ширина названия строки до колонки длительности, px.
+/// Предельная ширина строки 1 до колонки длительности, px.
 ///
 /// Колонка длительности прижата к правому краю: её отступ
 /// `ROW_DURATION_RIGHT_OFFSET` и резерв под текст длительности
@@ -128,6 +140,14 @@ pub fn visible_range(
 pub fn title_max_width(width: f32) -> f32 {
     (width - ROW_TITLE_X - ROW_DURATION_RIGHT_OFFSET - theme::space::XLARGE - theme::space::BASE)
         .max(0.0)
+}
+
+/// Предельная ширина строки 2 (альбом) до поля окна, px.
+///
+/// Справа на строке 2 ничего нет, поэтому альбом идёт до правого поля окна
+/// (`MEDIUM`, 12 px).
+pub fn album_max_width(width: f32) -> f32 {
+    (width - ROW_TITLE_X - theme::space::MEDIUM).max(0.0)
 }
 
 /// Высота области списка в окне высотой `height`, px.
@@ -228,8 +248,13 @@ pub struct PlaylistRow {
     pub id: TrackId,
     /// Порядковый номер.
     pub number: u32,
-    /// Название трека.
+    /// Строка 1: «Исполнитель — Название»; без исполнителя — название.
+    ///
+    /// Составляет приложение: строки интерфейса — через i18n (INV-9),
+    /// виджет рисует готовый текст.
     pub title: String,
+    /// Строка 2: альбом; `None` — не рисуется (пустое поле, §4.1).
+    pub album: Option<String>,
     /// Длительность; `None` — файл недоступен.
     pub duration: Option<String>,
     /// Состояние файла: по нему виджет выбирает подпись (`Missing` —
@@ -432,15 +457,18 @@ pub fn draw_rows(
         } else {
             theme::to_color32(palette.text_muted)
         };
+        // Центры строк 1 и 2: блок текста центрирован по высоте строки (§4.1).
+        let line1_y = center.y - ROW_LINE1_CENTER_OFFSET;
+        let line2_y = center.y + ROW_LINE2_CENTER_OFFSET;
         painter.text(
-            Pos2::new(origin.x + ROW_NUMBER_X, center.y),
+            Pos2::new(origin.x + ROW_NUMBER_X, line1_y),
             Align2::RIGHT_CENTER,
             format!("{:02}", row.number),
             mono_font(TypeScale::mono_caption()),
             number_color,
         );
 
-        // §4.1: у недоступного файла название приглушено (D7).
+        // §4.1: у недоступного файла строка 1 приглушена (D7).
         let unavailable = matches!(row.state, TrackState::Missing | TrackState::Unsupported);
         let title_color = if row.playing {
             theme::to_color32(palette.text_primary)
@@ -451,13 +479,27 @@ pub fn draw_rows(
         };
         draw_truncated_in(
             &painter,
-            Pos2::new(origin.x + ROW_TITLE_X, center.y),
+            Pos2::new(origin.x + ROW_TITLE_X, line1_y),
             Align2::LEFT_CENTER,
             &row.title,
             body_font(TypeScale::body_small()),
             title_color,
             title_max_width(width),
         );
+
+        // Строка 2 — альбом: пустое поле не рисуется (§4.1), высота строки
+        // не меняется — остальной текст стоит на своих местах.
+        if let Some(album) = &row.album {
+            draw_truncated_in(
+                &painter,
+                Pos2::new(origin.x + ROW_TITLE_X, line2_y),
+                Align2::LEFT_CENTER,
+                album,
+                body_font(TypeScale::footnote()),
+                theme::to_color32(palette.text_muted),
+                album_max_width(width),
+            );
+        }
 
         // Недоступный файл: вместо длительности — подпись `accentAttention`
         // по состоянию файла (D7).
@@ -486,7 +528,7 @@ pub fn draw_rows(
             },
         };
         painter.text(
-            Pos2::new(duration_x, center.y),
+            Pos2::new(duration_x, line1_y),
             Align2::RIGHT_CENTER,
             duration_text,
             duration_font,

@@ -145,7 +145,6 @@ fn playlist_view() -> PlaylistView<'static> {
         rows: &[],
         empty: EmptyState::Empty,
         density: Density::Cozy,
-        footer_time: "1:42 / 4:07",
         scroll: PlaylistScroll {
             offset: 0.0,
             total_rows: 0,

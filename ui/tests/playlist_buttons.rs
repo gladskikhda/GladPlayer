@@ -1,11 +1,11 @@
-//! Кнопки подвала плейлиста (L-7): «+ ФАЙЛ/ПАПКА», «− ФАЙЛ», «ВСЕ».
+//! Значки подвала плейлиста (L-5): «добавить», «удалить», «выделить всё».
 //!
 //! Виджет сообщает о нажатии, политику решает крейт `app` (INV-5): тест
-//! проверяет, что кнопки кликабельны и что нажата именно та кнопка.
+//! проверяет, что значки кликабельны и что нажат именно тот значок.
 //!
-//! Координаты кнопок — из модуля плейлиста (L-7): `x 12/134/202`, ширины
-//! `116/62/44`, `y = h-30 … h-10`. Харнесс рисует ровно в окно, поэтому
-//! координаты указателя — координаты окна.
+//! Хит-зоны значков — 24×24 у правого края окна (L-5): правые края отстоят
+//! от правого края окна на 92/64/36, `y = h-32 … h-8`. Харнесс рисует ровно
+//! в окно, поэтому координаты указателя — координаты окна.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -22,24 +22,27 @@ use gladplayer_ui::widgets::playlist::{
 
 /// Окно плейлиста в харнессе.
 const WINDOW: egui::Vec2 = egui::Vec2::new(playlist::WIDTH, playlist::HEIGHT);
+/// Ширина окна плейлиста, px.
+const WIDTH: f32 = playlist::WIDTH;
 /// Высота окна плейлиста, px.
 const HEIGHT: f32 = playlist::HEIGHT;
 
-/// Центр кнопки подвала по её координатам (L-7).
-fn button_center(x: f32, width: f32) -> egui::Pos2 {
+/// Центр значка подвала по отступу правого края его хит-зоны (L-5).
+fn button_center(right_offset: f32) -> egui::Pos2 {
     egui::Pos2::new(
-        x + width / 2.0,
+        WIDTH - right_offset - playlist::BUTTON_SIZE / 2.0,
         HEIGHT - (playlist::FOOTER_TOP_OFFSET + playlist::FOOTER_BOTTOM_OFFSET) / 2.0,
     )
 }
 
 /// Центр пункта меню импорта: `0` — «Файлы…», `1` — «Папка…» (§7).
+///
+/// Карточка стоит над значком «добавить», у правого края окна с полем 12 px.
 fn import_item_center(index: f32) -> egui::Pos2 {
-    let button_top = HEIGHT - playlist::FOOTER_TOP_OFFSET;
-    let bottom = button_top - playlist::IMPORT_MENU_GAP;
+    let bottom = HEIGHT - playlist::FOOTER_TOP_OFFSET - playlist::IMPORT_MENU_GAP;
     let top = bottom - playlist::IMPORT_MENU_ITEM_H * 2.0;
     egui::Pos2::new(
-        playlist::BUTTON_ADD_X + playlist::IMPORT_MENU_W / 2.0,
+        WIDTH - theme::space::MEDIUM - playlist::IMPORT_MENU_W / 2.0,
         top + playlist::IMPORT_MENU_ITEM_H * (index + 0.5),
     )
 }
@@ -51,6 +54,7 @@ fn rows(ids: &[TrackId]) -> Vec<PlaylistRow> {
             id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
+            album: None,
             duration: Some("3:00".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -118,7 +122,6 @@ fn playlist_harness(
                     rows: &rows,
                     empty: EmptyState::None,
                     density: Density::Cozy,
-                    footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {
                         offset: 0.0,
                         total_rows: rows.len(),
@@ -141,21 +144,21 @@ fn playlist_harness(
     (harness, action)
 }
 
-/// Действие после клика по кнопке подвала.
-fn action_on_click(x: f32, width: f32, scanning: bool) -> PlaylistAction {
+/// Действие после клика по значку подвала.
+fn action_on_click(right_offset: f32, scanning: bool) -> PlaylistAction {
     let (mut harness, action) = playlist_harness(scanning, false);
-    click(&mut harness, button_center(x, width));
+    click(&mut harness, button_center(right_offset));
     action.borrow().clone()
 }
 
-/// «+ ФАЙЛ/ПАПКА»: клик по кнопке открывает меню импорта — виджет сообщает о
+/// Значок «добавить»: клик открывает меню импорта — виджет сообщает о
 /// нажатии.
 #[test]
 fn the_add_button_is_clickable() {
     assert_eq!(
-        action_on_click(playlist::BUTTON_ADD_X, playlist::BUTTON_ADD_W, false),
+        action_on_click(playlist::BUTTON_ADD_RIGHT_OFFSET, false),
         PlaylistAction::Button(PlaylistButton::Add),
-        "«+ ФАЙЛ/ПАПКА» — открыть меню импорта"
+        "значок «добавить» — открыть меню импорта"
     );
 }
 
@@ -222,48 +225,53 @@ fn the_import_menu_closes_on_escape() {
     );
 }
 
-/// «− ФАЙЛ»: клик убирает выделенное из списка.
+/// Значок «удалить»: клик убирает выделенное из списка.
 #[test]
 fn the_remove_button_is_clickable() {
     assert_eq!(
-        action_on_click(playlist::BUTTON_REMOVE_X, playlist::BUTTON_REMOVE_W, false),
+        action_on_click(playlist::BUTTON_REMOVE_RIGHT_OFFSET, false),
         PlaylistAction::Button(PlaylistButton::Remove),
-        "«− ФАЙЛ» — убрать выделенное"
+        "значок «удалить» — убрать выделенное"
     );
 }
 
-/// «ВСЕ»: клик выделяет все треки. Это не `Ctrl+A` по кнопке — то же
-/// действие, но другим способом.
+/// Значок «выделить всё»: клик выделяет все треки. Это не `Ctrl+A` по значку —
+/// то же действие, но другим способом.
 #[test]
 fn the_all_button_is_clickable() {
     assert_eq!(
-        action_on_click(playlist::BUTTON_ALL_X, playlist::BUTTON_ALL_W, false),
+        action_on_click(playlist::BUTTON_ALL_RIGHT_OFFSET, false),
         PlaylistAction::Button(PlaylistButton::All),
-        "«ВСЕ» — выделить всё"
+        "значок «выделить всё» — выделить всё"
     );
 }
 
-/// Во время сканирования на месте «+ ФАЙЛ/ПАПКА» стоит «Отмена» — но действие у
-/// кнопки то же: приложение смотрит на состояние обхода.
+/// Во время сканирования на месте значка «добавить» — крестик «Отмена» — но
+/// действие у значка то же: приложение смотрит на состояние обхода.
 #[test]
 fn the_add_button_cancels_the_scan() {
     assert_eq!(
-        action_on_click(playlist::BUTTON_ADD_X, playlist::BUTTON_ADD_W, true),
+        action_on_click(playlist::BUTTON_ADD_RIGHT_OFFSET, true),
         PlaylistAction::Button(PlaylistButton::Add),
-        "во время сканирования кнопка отменяет обход"
+        "во время сканирования значок отменяет обход"
     );
 }
 
-/// Клик мимо кнопок подвала ничего не сообщает: список не меняется.
+/// Клик мимо значков подвала ничего не сообщает: список не меняется.
 #[test]
 fn a_click_between_the_buttons_does_nothing() {
+    // Точка между полем поиска (до x 192) и первым значком (от x 304):
+    // в зазоре 4 px между самими значками клик ловится радиусом
+    // взаимодействия egui.
+    let (mut harness, action) = playlist_harness(false, false);
+    let pos = egui::Pos2::new(
+        240.0,
+        HEIGHT - (playlist::FOOTER_TOP_OFFSET + playlist::FOOTER_BOTTOM_OFFSET) / 2.0,
+    );
+    click(&mut harness, pos);
     assert_eq!(
-        action_on_click(
-            playlist::BUTTON_ALL_X + playlist::BUTTON_ALL_W + 4.0,
-            4.0,
-            false
-        ),
+        action.borrow().clone(),
         PlaylistAction::None,
-        "клик мимо кнопок ничего не сообщает"
+        "клик мимо значков ничего не сообщает"
     );
 }

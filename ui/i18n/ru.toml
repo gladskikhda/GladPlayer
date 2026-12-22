@@ -61,26 +61,27 @@ window.playlist.search = "Поиск"
 window.playlist.tracks = "треков"
 # Счётчик: формат переводим, числа — данные (INV-9).
 window.playlist.counter_filtered = "{visible} из {total}"
-# Без фильтра: «M треков · суммарное время» (docs/02-ui-spec.md, §4.2, L-2).
+# Без фильтра: «M треков · суммарное время» (docs/02-ui-spec.md, §4.2, L-3).
 window.playlist.counter_total = "{total} {tracks} · {time}"
 # Во время сканирования счётчик показывает ход работы (docs/02-ui-spec.md, §4.2).
 window.playlist.counter_scanning = "{total} · чтение тегов…"
-window.playlist.column.number = "#"
-window.playlist.column.title = "НАЗВАНИЕ"
-window.playlist.column.duration = "ДЛИТ."
-window.playlist.add = "+ ФАЙЛ/ПАПКА"
-window.playlist.remove = "− ФАЙЛ"
-window.playlist.all = "ВСЕ"
-# Меню импорта: пункты кнопки «+ ФАЙЛ/ПАПКА» (docs/02-ui-spec.md, §7).
+# Строка 1 плейлиста: «Исполнитель — Название»; без исполнителя — название
+# (docs/02-ui-spec.md, §4.1).
+window.playlist.row_title = "{artist} — {title}"
+# Значки подвала: подписей нет, назначение — тултипы (docs/02-ui-spec.md, §8).
+window.playlist.add = "Добавить файлы или папку"
+window.playlist.remove = "Убрать выделенное"
+window.playlist.all = "Выделить всё"
+# Меню импорта: пункты значка «добавить» (docs/02-ui-spec.md, §7).
 window.playlist.import.files = "Файлы…"
 window.playlist.import.folder = "Папка…"
 
 window.playlist.missing = "нет файла"
 window.playlist.unsupported = "не поддерживается"
 window.playlist.empty = "плейлист пуст"
-window.playlist.empty_hint = "Перетащите файлы или нажмите + ФАЙЛ/ПАПКА"
+window.playlist.empty_hint = "Перетащите файлы или нажмите кнопку добавления"
 window.playlist.no_results = "Ничего не найдено"
-# Во время сканирования на месте кнопки «ВСЕ» стоит «Отмена»
+# Во время сканирования на месте значка «добавить» — крестик «Отмена»
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Отмена"
 window.playlist.context.play = "Играть"
@@ -106,7 +107,6 @@ window.playlist.clear.title = "Очистить список?"
 window.playlist.clear.prompt = "Файлы на диске останутся."
 window.playlist.clear.confirm = "Очистить"
 window.playlist.clear.cancel = "Отмена"
-window.playlist.play = "Играть"
 
 # Нативное окно ОС: заголовки и фильтр по расширениям (ADR-0021).
 dialog.file.title = "Выбор файлов"

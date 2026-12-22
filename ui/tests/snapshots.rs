@@ -71,6 +71,7 @@ fn player_view(playing: bool) -> PlayerView<'static> {
     }
     PlayerView {
         title: "Sultans of Swing",
+        album: None,
         artist: "Dire Straits",
         album: "Alchemy Live",
         params: "FLAC, 44.1 kHz, 320 kbps, Stereo",
@@ -94,6 +95,7 @@ fn player_view(playing: bool) -> PlayerView<'static> {
 fn player_view_empty() -> PlayerView<'static> {
     PlayerView {
         title: "",
+        album: None,
         artist: "",
         album: "",
         params: "",
@@ -158,6 +160,7 @@ static ROWS: LazyLock<Vec<PlaylistRow>> = LazyLock::new(|| {
         id: ids[index],
         number,
         title: title.to_owned(),
+        album: None,
         duration: duration.map(str::to_owned),
         state: if duration.is_some() {
             gladplayer_library::TrackState::Ok
@@ -191,7 +194,6 @@ fn playlist_view(empty: bool) -> PlaylistView<'static> {
             EmptyState::None
         },
         density: Density::Dense,
-        footer_time: "1:42 / 4:07",
         scroll: PlaylistScroll {
             offset: 0.0,
             total_rows: ROWS.len(),

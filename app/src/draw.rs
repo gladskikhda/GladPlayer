@@ -314,7 +314,6 @@ fn draw_content(
                 rows: &data.rows,
                 empty: playlist_empty_state(state),
                 density: state.density,
-                footer_time: &data.footer_time,
                 scroll: data.scroll,
                 nav: data.nav,
                 scanning: state.scan.is_running(),
@@ -581,18 +580,37 @@ fn playlist_hover(ui: &egui::Ui, state: &AppState, data: &PlaylistData) -> Optio
     let width = window.width();
     let height = window.height();
 
+    // Значки подвала (L-5): подписей нет — назначение показывается
+    // тултипом (§8). Во время обхода на месте «добавить» — крестик
+    // «Отмена» (§4.2).
     let top = origin.y + height - playlist::FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
     let bottom = origin.y + height - playlist::FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
-    let center_y = (top + bottom) / 2.0;
-    let play_center = Pos2::new(origin.x + width - playlist::PLAY_RIGHT_OFFSET, center_y);
-    if Rect::from_center_size(play_center, Vec2::splat(playlist::PLAY_RADIUS * 2.0))
-        .contains(pointer)
-    {
-        return Some((
-            Target::Playlist(PlaylistTip::Play),
-            i18n::t("window.playlist.play"),
-            pointer,
-        ));
+    let add_key = if state.scan.is_running() {
+        "window.playlist.cancel"
+    } else {
+        "window.playlist.add"
+    };
+    let buttons = [
+        (playlist::BUTTON_ADD_RIGHT_OFFSET, add_key, PlaylistTip::Add),
+        (
+            playlist::BUTTON_REMOVE_RIGHT_OFFSET,
+            "window.playlist.remove",
+            PlaylistTip::Remove,
+        ),
+        (
+            playlist::BUTTON_ALL_RIGHT_OFFSET,
+            "window.playlist.all",
+            PlaylistTip::SelectAll,
+        ),
+    ];
+    for (right_offset, key, tip) in buttons {
+        let rect = Rect::from_min_max(
+            Pos2::new(origin.x + width - right_offset - playlist::BUTTON_SIZE, top),
+            Pos2::new(origin.x + width - right_offset, bottom),
+        );
+        if rect.contains(pointer) {
+            return Some((Target::Playlist(tip), i18n::t(key), pointer));
+        }
     }
 
     let list = playlist_rows::list_rect(origin, width, height);
@@ -619,6 +637,17 @@ fn playlist_hover(ui: &egui::Ui, state: &AppState, data: &PlaylistData) -> Optio
         playlist_rows::title_max_width(width),
     ) {
         return Some((Target::RowTitle(row.id), row.title.clone(), pointer));
+    }
+    // Строка 2 — альбом: полный текст тоже в тултипе (§8).
+    if let Some(album) = &row.album
+        && text::is_truncated(
+            ui,
+            album,
+            theme::body_font(theme::TypeScale::footnote()),
+            playlist_rows::album_max_width(width),
+        )
+    {
+        return Some((Target::RowAlbum(row.id), album.clone(), pointer));
     }
     None
 }
@@ -742,10 +771,9 @@ fn eq_content<'a>(
 struct PlaylistData {
     /// Текст в поле поиска.
     query: String,
-    /// Счётчик: «N из M» при активном фильтре, иначе «M треков · время».
+    /// Счётчик над подвалом: «N из M» при активном фильтре, иначе
+    /// «M треков · время».
     counter: String,
-    /// Таймкод подвала: позиция и длительность играющего трека.
-    footer_time: String,
     /// Строки списка: только видимые (INV-10).
     rows: Vec<PlaylistRow>,
     /// Прокрутка: смещение и границы содержимого.
@@ -816,15 +844,6 @@ fn context_menu_view(state: &AppState) -> Option<ContextMenuView> {
 
 /// Собрать данные окна плейлиста из состояния.
 fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
-    let footer_time = format!(
-        "{} / {}",
-        format_time(state.position),
-        state
-            .duration
-            .map(format_time)
-            .unwrap_or_else(|| i18n::t("window.player.placeholder_dash"))
-    );
-
     // Прокрутка: смещение живёт в состоянии (INV-5), а диапазон строк считает
     // чистая функция `visible_range` (INV-10).
     let row_height = theme::size::list_row_height(state.density);
@@ -846,7 +865,6 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
     PlaylistData {
         query: state.search_input.clone(),
         counter: playlist_counter(state),
-        footer_time,
         rows,
         scroll: PlaylistScroll {
             offset: state.playlist_scroll,
@@ -917,6 +935,19 @@ fn playlist_empty_state(state: &AppState) -> EmptyState {
     EmptyState::None
 }
 
+/// Строка 1 плейлиста: «Исполнитель — Название»; без исполнителя — только
+/// название (`docs/02-ui-spec.md` §4.1). Формат — переводимая строка (INV-9):
+/// числа и поля подставляются, разделитель лежит в ключе i18n.
+fn row_line1(artist: Option<&str>, title: &str) -> String {
+    match artist.filter(|value| !value.is_empty()) {
+        Some(artist) => i18n::t_with(
+            "window.playlist.row_title",
+            &[("artist", artist), ("title", title)],
+        ),
+        None => title.to_owned(),
+    }
+}
+
 /// Строки окна плейлиста: только видимые.
 ///
 /// Срез берётся по диапазону `visible_range`: цикл «по всем трекам» в
@@ -937,7 +968,8 @@ fn build_rows(state: &AppState, range: &Range<usize>) -> Vec<PlaylistRow> {
             Some(PlaylistRow {
                 id: track.id,
                 number: first as u32 + row as u32 + 1,
-                title: track.title.clone(),
+                title: row_line1(track.artist.as_deref(), &track.title),
+                album: track.album.clone().filter(|value| !value.is_empty()),
                 duration: row_duration(track),
                 state: track.state,
                 playing: Some(track.id) == current,
@@ -2236,7 +2268,6 @@ mod tests {
         PlaylistData {
             query: String::new(),
             counter: String::new(),
-            footer_time: String::new(),
             rows: Vec::new(),
             scroll: PlaylistScroll::default(),
             nav: PlaylistNav::default(),

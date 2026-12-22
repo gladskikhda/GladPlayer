@@ -61,26 +61,28 @@ window.playlist.search = "Search"
 window.playlist.tracks = "tracks"
 # Counter: the format is translated, the numbers are data (INV-9).
 window.playlist.counter_filtered = "{visible} of {total}"
-# Without a filter: "M tracks · total time" (docs/02-ui-spec.md, §4.2, L-2).
+# Without a filter: "M tracks · total time" (docs/02-ui-spec.md, §4.2, L-3).
 window.playlist.counter_total = "{total} {tracks} · {time}"
 # While scanning, the counter shows the progress (docs/02-ui-spec.md, §4.2).
 window.playlist.counter_scanning = "{total} · reading tags…"
-window.playlist.column.number = "#"
-window.playlist.column.title = "TITLE"
-window.playlist.column.duration = "DUR."
-window.playlist.add = "+ FILE/FOLDER"
-window.playlist.remove = "− FILE"
-window.playlist.all = "ALL"
-# Import menu: items of the "+ FILE/FOLDER" button (docs/02-ui-spec.md, §7).
+# Row 1 of the playlist: "Artist — Title"; without an artist — the title
+# (docs/02-ui-spec.md, §4.1).
+window.playlist.row_title = "{artist} — {title}"
+# Footer icons: no captions, the purpose is shown by tooltips
+# (docs/02-ui-spec.md, §8).
+window.playlist.add = "Add files or a folder"
+window.playlist.remove = "Remove selected"
+window.playlist.all = "Select all"
+# Import menu: items of the "add" icon (docs/02-ui-spec.md, §7).
 window.playlist.import.files = "Files…"
 window.playlist.import.folder = "Folder…"
 
 window.playlist.missing = "no file"
 window.playlist.unsupported = "unsupported"
 window.playlist.empty = "playlist is empty"
-window.playlist.empty_hint = "Drop files or press + FILE/FOLDER"
+window.playlist.empty_hint = "Drop files here or press the add button"
 window.playlist.no_results = "Nothing found"
-# While scanning, the "ALL" button turns into "Cancel"
+# While scanning, the "add" icon turns into a cross with the "Cancel" tooltip
 # (docs/02-ui-spec.md, §4.2).
 window.playlist.cancel = "Cancel"
 window.playlist.context.play = "Play"
@@ -106,7 +108,6 @@ window.playlist.clear.title = "Clear playlist?"
 window.playlist.clear.prompt = "Files on disk will remain."
 window.playlist.clear.confirm = "Clear"
 window.playlist.clear.cancel = "Cancel"
-window.playlist.play = "Play"
 
 # Native OS dialog: titles and the extension filter (ADR-0021).
 dialog.file.title = "Choose files"

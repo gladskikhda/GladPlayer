@@ -16,8 +16,9 @@ use std::rc::Rc;
 use egui_kittest::Harness;
 use gladplayer_library::{Playlist, TrackId};
 use gladplayer_ui::widgets::playlist_rows::{
-    self, EmptyState, FOOTER_RESERVE, PlaylistRow, PlaylistScroll, ROW_MARKER_RADIUS, ROW_OVERSCAN,
-    ROWS_TOP, RowsInteraction, SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
+    self, EmptyState, FOOTER_RESERVE, PlaylistRow, PlaylistScroll, ROW_LINE1_CENTER_OFFSET,
+    ROW_LINE2_CENTER_OFFSET, ROW_MARKER_RADIUS, ROW_OVERSCAN, ROWS_TOP, RowsInteraction,
+    SCROLLBAR_MIN_LENGTH, SCROLLBAR_WIDTH, visible_range,
 };
 use gladplayer_ui::{Density, i18n, theme};
 
@@ -25,15 +26,16 @@ use gladplayer_ui::{Density, i18n, theme};
 /// фигур считаются от его верхнего левого угла.
 const WINDOW: egui::Rect =
     egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(420.0, 292.0));
-/// Плотность строк в тестах: плотный список (24 px на строку).
+/// Плотность строк в тестах: плотный список.
 const DENSITY: Density = Density::Dense;
-/// Высота строки при плотности `Dense`, px.
-const ROW_H: f32 = 24.0;
+/// Высота строки при плотности `Dense`, px — закреплена числом: проверка
+/// против самой себя ничего не сторожит (M5-R10: строка двухстрочная).
+const ROW_H: f32 = 36.0;
 /// Число строк в большом списке.
 const BIG: usize = 10_000;
 /// Допуск сравнения координат, px.
 const EPS: f32 = 0.01;
-/// Высота области списка в окне 420×292: `h - 36 - 88`.
+/// Высота области списка в окне 420×292: `h - 50 - 2`.
 const LIST_H: f32 = WINDOW.max.y - FOOTER_RESERVE - ROWS_TOP;
 
 /// Список из `count` строк: номер, название, длительность.
@@ -58,6 +60,7 @@ fn rows_with_ids(count: usize) -> (Vec<PlaylistRow>, Vec<TrackId>) {
             id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
+            album: None,
             duration: Some(format!("{}:{:02}", number % 4 + 1, number % 60)),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -314,9 +317,9 @@ fn visible_range_never_leaves_the_list() {
 /// INV-10: при 10 000 строк нарисованы только видимые плюс запас.
 ///
 /// Тест ловит вариант «рисуем все строки»: тогда номеров было бы 10 000.
-/// Заодно — C22: первая строка ниже титульной полосы и на высоте спецификации
-/// (`y 88` в координатах окна), а область строк обрезается клип-ректом
-/// `y 88…256`.
+/// Заодно — C22: первая строка ниже титульной полосы, её строка 1 — на
+/// высоте спецификации (`H/2 − 7` от верха строки), а область строк
+/// обрезается клип-ректом `y 2…242`.
 #[test]
 fn draws_only_visible_rows() {
     let range = visible_range(BIG, ROW_H, LIST_H, 0.0);
@@ -340,7 +343,11 @@ fn draws_only_visible_rows() {
         .expect("номер первой строки не найден");
     let y = pos.y + size.y / 2.0;
     assert!(y >= theme::TITLE_BAR_H, "строка на титульной полосе: {y}");
-    near(y, ROWS_TOP + ROW_H / 2.0, "центр первой строки");
+    near(
+        y,
+        ROWS_TOP + ROW_H / 2.0 - ROW_LINE1_CENTER_OFFSET,
+        "центр строки 1 первой строки",
+    );
 
     let clip = shapes
         .iter()
@@ -413,8 +420,8 @@ fn scrolled_list_starts_from_the_scrolled_row() {
         .find(|(text, _, _)| text == "06")
         .expect("номер шестой строки не найден");
     let y = pos.y + size.y / 2.0;
-    let want = ROWS_TOP + first_row as f32 * ROW_H - offset + ROW_H / 2.0;
-    near(y, want, "центр первой видимой строки");
+    let want = ROWS_TOP + first_row as f32 * ROW_H - offset + ROW_H / 2.0 - ROW_LINE1_CENTER_OFFSET;
+    near(y, want, "центр строки 1 первой видимой строки");
 }
 
 /// Ползунок скроллбара (L-10): ширина 3, минимальная длина 24, у правого
@@ -575,7 +582,8 @@ fn playing_marker_radius_matches_spec() {
 #[test]
 fn a_click_reports_the_row_and_the_keys() {
     let (_, ids) = rows_with_ids(5);
-    let interaction = interaction_on_click(100.0, 100.0, egui::Modifiers::default(), false);
+    // Строка 0: с `ROWS_TOP` (31) по 67 при плотном списке.
+    let interaction = interaction_on_click(100.0, 50.0, egui::Modifiers::default(), false);
 
     let click = interaction.clicked.expect("клик по строке");
     assert_eq!(click.index, 0, "кликнута первая строка");
@@ -587,7 +595,8 @@ fn a_click_reports_the_row_and_the_keys() {
 #[test]
 fn a_click_reports_the_row_under_the_pointer() {
     let (_, ids) = rows_with_ids(5);
-    let interaction = interaction_on_click(100.0, 120.0, egui::Modifiers::default(), false);
+    // Строка 1: с 67 по 103 при плотном списке.
+    let interaction = interaction_on_click(100.0, 80.0, egui::Modifiers::default(), false);
 
     let click = interaction.clicked.expect("клик по строке");
     assert_eq!(click.index, 1, "кликнута вторая строка");
@@ -602,7 +611,7 @@ fn a_click_reports_the_modifiers() {
         ..egui::Modifiers::default()
     };
 
-    let interaction = interaction_on_click(100.0, 100.0, modifiers, false);
+    let interaction = interaction_on_click(100.0, 50.0, modifiers, false);
 
     let click = interaction.clicked.expect("клик по строке");
     assert!(click.modifiers.shift, "сообщён `Shift`");
@@ -612,7 +621,7 @@ fn a_click_reports_the_modifiers() {
 #[test]
 fn a_double_click_reports_the_track() {
     let (_, ids) = rows_with_ids(5);
-    let interaction = interaction_on_click(100.0, 100.0, egui::Modifiers::default(), true);
+    let interaction = interaction_on_click(100.0, 50.0, egui::Modifiers::default(), true);
 
     assert_eq!(
         interaction.activated,
@@ -665,7 +674,7 @@ fn a_double_click_after_a_single_click_activates_the_track() {
         });
     harness.run();
 
-    let pos = egui::Pos2::new(100.0, 100.0);
+    let pos = egui::Pos2::new(100.0, 50.0);
     // Одиночный клик в 0.0, затем двойной в 0.35 и 0.50: последний клик
     // egui считает тройным (прошло меньше 0.6 с с первого клика).
     for time in [0.0_f64, 0.35, 0.5] {
@@ -701,6 +710,7 @@ fn row_with_state(state: gladplayer_library::TrackState, duration: Option<String
         id,
         number: 1,
         title: "Трек".to_owned(),
+        album: None,
         duration,
         state,
         playing: false,
@@ -771,4 +781,62 @@ fn unknown_row_shows_a_dash() {
     );
     assert!(text_color(&shapes, &i18n::t("window.playlist.missing")).is_none());
     assert!(text_color(&shapes, &i18n::t("window.playlist.unsupported")).is_none());
+}
+
+/// Двухстрочная строка (§4.1, M5-R10): альбом — на строке 2, центр блока
+/// «строка 1 + строка 2» симметричен относительно высоты строки.
+#[test]
+fn the_album_is_drawn_on_the_second_line() {
+    let mut list = rows(1);
+    list[0].album = Some("Альбом".to_owned());
+    let shapes = draw_list(list, EmptyState::None, scroll(0.0, 1, 0));
+    let texts = texts(&shapes);
+
+    let (_, title_pos, title_size) = texts
+        .iter()
+        .find(|(text, _, _)| text == "Трек 1")
+        .expect("строка 1 не найдена");
+    near(
+        title_pos.y + title_size.y / 2.0,
+        ROWS_TOP + ROW_H / 2.0 - ROW_LINE1_CENTER_OFFSET,
+        "центр строки 1",
+    );
+
+    let (_, album_pos, album_size) = texts
+        .iter()
+        .find(|(text, _, _)| text == "Альбом")
+        .expect("альбом не найден");
+    near(
+        album_pos.y + album_size.y / 2.0,
+        ROWS_TOP + ROW_H / 2.0 + ROW_LINE2_CENTER_OFFSET,
+        "центр строки 2",
+    );
+}
+
+/// Альбом приглушён `textMuted` (§4.1): это второстепенная строка.
+#[test]
+fn the_album_is_muted() {
+    let mut list = rows(1);
+    list[0].album = Some("Альбом".to_owned());
+    let shapes = draw_list(list, EmptyState::None, scroll(0.0, 1, 0));
+
+    assert_eq!(
+        text_color(&shapes, "Альбом"),
+        Some(theme::to_color32(theme::DARK.text_muted)),
+        "альбом цветом textMuted"
+    );
+}
+
+/// Пустой альбом не рисуется (§4.1): в кадре только номер, строка 1 и
+/// длительность, высота строки не меняется.
+#[test]
+fn an_empty_album_is_not_drawn() {
+    let shapes = draw_list(rows(1), EmptyState::None, scroll(0.0, 1, 0));
+    let texts = texts(&shapes);
+
+    assert_eq!(texts.len(), 3, "номер, строка 1 и длительность");
+    assert!(
+        texts.iter().all(|(text, _, _)| text != "Альбом"),
+        "пустого альбома в кадре быть не должно"
+    );
 }

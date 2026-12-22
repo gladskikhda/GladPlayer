@@ -29,6 +29,7 @@ fn rows(ids: &[TrackId]) -> Vec<PlaylistRow> {
             id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
+            album: None,
             duration: Some("3:00".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -75,7 +76,6 @@ fn dialog_harness(
                     rows: &rows,
                     empty: EmptyState::None,
                     density: Density::Cozy,
-                    footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {
                         offset: 0.0,
                         total_rows: rows.len(),
