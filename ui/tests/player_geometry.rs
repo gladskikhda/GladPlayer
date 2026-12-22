@@ -22,25 +22,40 @@ fn window_size_matches_spec() {
 
 #[test]
 fn now_playing_matches_spec() {
-    assert_eq!(player::TRACK_TITLE_X, 144.0, "x названия трека");
+    assert_eq!(player::TRACK_TITLE_X, 104.0, "x названия трека");
     assert_eq!(player::TRACK_TITLE_Y, 50.0, "центр названия трека");
-    assert_eq!(player::TRACK_TITLE_MAX_W, 228.0, "ширина названия трека");
-    assert_eq!(player::ARTIST_X, 144.0, "x исполнителя");
-    assert_eq!(player::ARTIST_Y, 76.0, "центр исполнителя");
-    assert_eq!(player::ALBUM_X, 144.0, "x альбома");
-    assert_eq!(player::ALBUM_Y, 102.0, "центр альбома");
-    assert_eq!(player::PARAMS_X, 144.0, "x параметров");
-    assert_eq!(player::PARAMS_Y, 128.0, "центр параметров");
+    assert_eq!(player::TRACK_TITLE_MAX_W, 268.0, "ширина названия трека");
+    assert_eq!(player::ARTIST_X, 104.0, "x исполнителя");
+    assert_eq!(player::ARTIST_Y, 72.0, "центр исполнителя");
+    assert_eq!(player::ALBUM_X, 104.0, "x альбома");
+    assert_eq!(player::ALBUM_Y, 94.0, "центр альбома");
+    assert_eq!(player::PARAMS_X, 104.0, "x параметров");
+    assert_eq!(player::PARAMS_Y, 116.0, "центр параметров");
 }
 
 #[test]
 fn cover_and_panel_buttons_match_spec() {
     assert_eq!(player::COVER_LEFT, 12.0, "левая граница обложки");
-    assert_eq!(player::COVER_TOP, 36.0, "верхняя граница обложки");
-    assert_eq!(player::COVER_SIZE, 120.0, "сторона обложки");
+    assert_eq!(player::COVER_TOP, 42.0, "верхняя граница обложки");
+    assert_eq!(player::COVER_SIZE, 80.0, "сторона обложки");
     assert_eq!(player::PANEL_BUTTON_X, 396.0, "x кнопок панелей");
     assert_eq!(player::EQ_BUTTON_Y, 54.0, "центр кнопки эквалайзера");
     assert_eq!(player::PLAYLIST_BUTTON_Y, 90.0, "центр кнопки плейлиста");
+}
+
+/// Обложка P-16 совпадает с блоком метаданных P-17…P-20 по верхней и нижней
+/// границе: шаг строк 22 px, название 16 px, параметры 12 px
+/// (`docs/02-ui-spec.md`, §2, M5-R2).
+#[test]
+fn cover_matches_metadata_block_height() {
+    let block_top = player::TRACK_TITLE_Y - theme::TypeScale::subheading() / 2.0;
+    let block_bottom = player::PARAMS_Y + theme::TypeScale::footnote() / 2.0;
+    assert_eq!(block_top, player::COVER_TOP, "верх обложки = верх блока");
+    assert_eq!(
+        block_bottom,
+        player::COVER_TOP + player::COVER_SIZE,
+        "низ обложки = низ блока"
+    );
 }
 
 #[test]
