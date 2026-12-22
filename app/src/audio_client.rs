@@ -129,10 +129,15 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             }
         }
         Event::Loaded {
-            duration, codec, ..
+            duration,
+            sample_rate,
+            channels,
+            codec,
         } => {
             state.duration = duration;
             state.codec = Some(codec.to_owned());
+            state.sample_rate = Some(sample_rate);
+            state.channels = Some(channels);
             // Длительность из движка — в трек плейлиста: тег её мог не
             // содержать, а в списке время должно быть (`docs/05-playlist.md`
             // §3).

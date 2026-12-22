@@ -94,6 +94,7 @@ pub fn pump_library(
     library: &mut LibraryClient,
 ) -> bool {
     let applied = library.pump(state);
+    library.request_cover(state);
     if applied {
         ctx.request_repaint();
         request_playlist_repaint(ctx, state);

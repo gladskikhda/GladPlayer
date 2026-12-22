@@ -20,7 +20,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use crate::import::{CancelToken, Scan, scan_path_with};
 use crate::m3u::{ReadReport, read_report};
 use crate::playlist::TrackId;
-use crate::tags::{TagBatch, TagError, TagInfo, TagReader};
+use crate::tags::{CoverImage, TagBatch, TagError, TagInfo, TagReader};
 
 /// Максимум записей в одной пачке.
 ///
@@ -52,6 +52,13 @@ pub enum LibraryEvent {
     Scan(Result<Scan, PoolError>),
     /// Результат чтения M3U.
     M3u(Result<ReadReport, PoolError>),
+    /// Декодированная обложка текущего трека.
+    Cover {
+        /// Какому треку соответствует обложка.
+        track: TrackId,
+        /// Обложка; `None` — её нет или не удалось декодировать.
+        image: Option<CoverImage>,
+    },
 }
 
 /// Ошибка io-пула.
@@ -244,6 +251,20 @@ impl LibraryPool {
                 .map_err(|error| PoolError::Io(format!("{}: {error}", path.display())));
             // Приёмника больше нет — доставлять некуда.
             let _ = sender.send(LibraryEvent::M3u(result));
+        });
+    }
+
+    /// Поставить чтение обложки трека.
+    ///
+    /// Чтение файла и декодирование картинки идут в io-пуле: UI-поток
+    /// не читает диск и не декодирует (INV-4).
+    pub fn submit_cover(&self, track: TrackId, path: PathBuf) {
+        let reader = Arc::clone(&self.reader);
+        let sender = self.sender.clone();
+        self.pool.spawn(move || {
+            let image = reader.read_cover(&path).ok().flatten();
+            // Приёмника больше нет — доставлять некуда.
+            let _ = sender.send(LibraryEvent::Cover { track, image });
         });
     }
 

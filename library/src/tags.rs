@@ -36,6 +36,23 @@ pub struct TagInfo {
     /// всегда, а поток аудио знает её всегда. Пусто — длительность неизвестна,
     /// приложение восстановит её при первом воспроизведении (спека §5.3).
     pub duration: Option<Duration>,
+    /// Частота дискретизации, Гц.
+    pub sample_rate: Option<u32>,
+    /// Число каналов.
+    pub channels: Option<u8>,
+    /// Битрейт, кбит/с.
+    pub bitrate: Option<u32>,
+}
+
+/// Декодированная обложка альбома.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverImage {
+    /// Ширина, px.
+    pub width: u32,
+    /// Высота, px.
+    pub height: u32,
+    /// Пиксели RGBA без предумножения, построчно.
+    pub rgba: Vec<u8>,
 }
 
 /// Ошибка чтения тегов.
@@ -60,6 +77,15 @@ pub trait TagReader: Send + Sync {
     /// Файла нет или он недоступен — [`TagError::Io`], формат не тот —
     /// [`TagError::Unsupported`].
     fn read(&self, path: &Path) -> Result<TagInfo, TagError>;
+
+    /// Прочитать и декодировать встроенную обложку.
+    ///
+    /// Обложки нет или она не декодируется — `Ok(None)`: интерфейс покажет
+    /// логотип плеера.
+    fn read_cover(&self, path: &Path) -> Result<Option<CoverImage>, TagError> {
+        let _ = path;
+        Ok(None)
+    }
 }
 
 /// Реализация на `lofty`.
@@ -87,13 +113,45 @@ impl TagReader for LoftyReader {
 
         let tagged = lofty::read_from_path(path).map_err(|error| map_error(path, error))?;
         let tags = tags_in_order(&tagged);
+        let properties = tagged.properties();
 
         Ok(TagInfo {
             title: pick(&tags, Tag::title),
             artist: pick(&tags, Tag::artist),
             album: pick(&tags, Tag::album),
             duration: duration_of(&tagged),
+            sample_rate: properties.sample_rate(),
+            channels: properties.channels(),
+            bitrate: properties.audio_bitrate(),
         })
+    }
+
+    fn read_cover(&self, path: &Path) -> Result<Option<CoverImage>, TagError> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| TagError::Io(format!("{}: {error}", path.display())))?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Ok(None);
+        }
+        let Ok(tagged) = lofty::read_from_path(path) else {
+            return Ok(None);
+        };
+        let tags = tags_in_order(&tagged);
+        let Some(picture) = tags.iter().flat_map(|tag| tag.pictures()).next() else {
+            return Ok(None);
+        };
+        let bytes = picture.data();
+        if bytes.is_empty() {
+            return Ok(None);
+        }
+        let Ok(decoded) = image::load_from_memory(bytes) else {
+            return Ok(None);
+        };
+        let rgba = decoded.to_rgba8();
+        Ok(Some(CoverImage {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        }))
     }
 }
 

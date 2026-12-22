@@ -362,7 +362,7 @@ fn a_truncated_error_shows_the_full_message() {
     let client = null_client();
     state.lock().expect("замок не отравлен").error =
         Some(AppError::with_detail("player.error.device", LONG_TITLE));
-    let point = egui::pos2(player::SUBTITLE_X + 20.0, player::SUBTITLE_Y);
+    let point = egui::pos2(player::ALBUM_X + 20.0, player::ALBUM_Y);
 
     draw_frame(
         &ctx,

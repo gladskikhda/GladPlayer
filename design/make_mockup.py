@@ -188,10 +188,14 @@ def i_shuffle(cv, cx, cy, s, col):
 
 
 def i_repeat(cv, cx, cy, s, col):
-    cv.line([(cx - s * 0.75, cy + s * 0.35), (cx - s * 0.75, cy - s * 0.1), (cx - s * 0.2, cy - s * 0.5)], col, 1.2)
-    cv.line([(cx + s * 0.75, cy - s * 0.35), (cx + s * 0.75, cy + s * 0.1), (cx + s * 0.2, cy + s * 0.5)], col, 1.2)
-    cv.poly([(cx - s * 0.45, cy - s * 0.75), (cx - s * 0.1, cy - s * 0.5), (cx - s * 0.45, cy - s * 0.2)], col)
-    cv.poly([(cx + s * 0.45, cy + s * 0.75), (cx + s * 0.1, cy + s * 0.5), (cx + s * 0.45, cy + s * 0.2)], col)
+    cv.line([(cx - s * 0.75, cy + s * 0.15), (cx - s * 0.75, cy - s * 0.15),
+             (cx - s * 0.40, cy - s * 0.50), (cx + s * 0.65, cy - s * 0.50)], col, 1.2)
+    cv.poly([(cx + s * 0.55, cy - s * 0.85), (cx + s * 1.00, cy - s * 0.50),
+             (cx + s * 0.55, cy - s * 0.15)], col)
+    cv.line([(cx + s * 0.75, cy - s * 0.15), (cx + s * 0.75, cy + s * 0.15),
+             (cx + s * 0.40, cy + s * 0.50), (cx - s * 0.65, cy + s * 0.50)], col, 1.2)
+    cv.poly([(cx - s * 0.55, cy + s * 0.15), (cx - s * 1.00, cy + s * 0.50),
+             (cx - s * 0.55, cy + s * 0.85)], col)
 
 
 def i_volume(cv, cx, cy, s, col):
@@ -203,6 +207,19 @@ def i_volume(cv, cx, cy, s, col):
 def i_search(cv, cx, cy, s, col):
     cv.circle(cx - s * 0.15, cy - s * 0.15, s * 0.5, outline=col, w=1.2)
     cv.line([(cx + s * 0.22, cy + s * 0.22), (cx + s * 0.7, cy + s * 0.7)], col, 1.2)
+
+
+def i_eq(cv, cx, cy, s, col):
+    for x, knob in ((-0.55, -0.20), (0.0, 0.25), (0.55, -0.35)):
+        cv.line([(cx + x * s, cy - s * 0.6), (cx + x * s, cy + s * 0.6)], col, 1.2)
+        cv.line([(cx + (x - 0.18) * s, cy + knob * s),
+                 (cx + (x + 0.18) * s, cy + knob * s)], col, 1.2)
+
+
+def i_list(cv, cx, cy, s, col):
+    for y in (-0.45, 0.0, 0.45):
+        cv.circle(cx - 0.75 * s, cy + y * s, 0.09 * s, fill=col)
+        cv.line([(cx - 0.45 * s, cy + y * s), (cx + 0.75 * s, cy + y * s)], col, 1.2)
 
 
 # ---------------------------------------------------------------- chrome
@@ -241,21 +258,27 @@ def slider(cv, c, x0, x1, y, pos, h=3):
 
 def draw_player(cv, c, x, y, w, h):
     frame(cv, c, x, y, w, h, "ПЛЕЕР")
+    # cover placeholder (app logo)
+    cv.rect((x + 12, y + 36, x + 132, y + 156), fill=c["surface_sunken"], r=3)
+    cv.circle(x + 72, y + 96, 30, fill=c["surface"])
+    i_play(cv, x + 72, y + 96, 16, c["accent"])
     # now playing
-    cv.text((x + 12, y + 44), "Sultans of Swing", font("bold", 16), c["text_primary"], "lm")
-    cv.text((x + 12, y + 63), "Dire Straits — Alchemy Live", font("regular", 12), c["text_secondary"], "lm")
-    cv.rect((x + w - 128, y + 36, x + w - 12, y + 54), fill=c["surface_sunken"], r=3)
-    cv.text((x + w - 70, y + 45), "FLAC 44.1 · 2ch", font("mono", 11), c["text_muted"], "mm")
+    cv.text((x + 144, y + 50), "Sultans of Swing", font("bold", 16), c["text_primary"], "lm")
+    cv.text((x + 144, y + 76), "Dire Straits", font("regular", 14), c["text_secondary"], "lm")
+    cv.text((x + 144, y + 102), "Alchemy Live", font("regular", 14), c["text_secondary"], "lm")
+    cv.text((x + 144, y + 128), "FLAC, 44.1 kHz, 320 kbps, Stereo", font("regular", 12), c["text_secondary"], "lm")
+    # panel buttons
+    i_eq(cv, x + 396, y + 54, 9, c["text_primary"])
+    i_list(cv, x + 396, y + 90, 9, c["text_primary"])
 
     # spectrum strip
     bx0, bx1 = x + 12, x + w - 12
-    by0, by1 = y + 76, y + 102
+    by0, by1 = y + 168, y + 194
     cv.rect((bx0, by0, bx1, by1), fill=c["surface_sunken"], r=3)
     n = 48
     inner = (bx1 - bx0) - 8
     bw = 4.0
     gap = (inner - n * bw) / (n - 1)
-    peak = 0.0
     for i in range(n):
         v = abs(math.sin(i * 0.55)) * 0.55 + abs(math.sin(i * 0.19 + 1.2)) * 0.45
         v = min(1.0, v * 0.92)
@@ -265,22 +288,22 @@ def draw_player(cv, c, x, y, w, h):
         cv.rect((xx, by1 - 3 - bh, xx + bw, by1 - 3), fill=col, r=1)
 
     # seek
-    sy = y + 114
+    sy = y + 206
     slider(cv, c, x + 12, x + w - 12, sy, 0.42)
-    cv.text((x + 12, y + 126), "1:42", font("mono", 12), c["text_secondary"], "lm")
-    cv.text((x + w - 12, y + 126), "4:07", font("mono", 12), c["text_muted"], "rm")
+    cv.text((x + 12, y + 218), "1:42", font("mono", 12), c["text_secondary"], "lm")
+    cv.text((x + w - 12, y + 218), "4:07", font("mono", 12), c["text_muted"], "rm")
 
     # transport: единый блок из шести кнопок, круг play/pause — на оси окна
     # (x 210), громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
-    my = y + 148
-    i_shuffle(cv, x + 114, my, 6, c["text_muted"])
-    i_repeat(cv, x + 146, my, 6, c["accent"])
-    i_prev(cv, x + 178, my, 8, c["text_secondary"])
-    cv.circle(x + 210, my, 14, fill=c["accent"])
-    i_play(cv, x + 210, my, 8, c["on_accent"])
-    i_stop(cv, x + 242, my, 8, c["text_secondary"])
-    i_next(cv, x + 274, my, 8, c["text_secondary"])
-    i_volume(cv, x + 320, my, 8, c["text_muted"])
+    my = y + 250
+    i_shuffle(cv, x + 96, my, 9, c["text_muted"])
+    i_repeat(cv, x + 134, my, 9, c["accent"])
+    i_prev(cv, x + 172, my, 12, c["text_secondary"])
+    cv.circle(x + 210, my, 20, fill=c["accent"])
+    i_play(cv, x + 210, my, 12, c["on_accent"])
+    i_stop(cv, x + 248, my, 12, c["text_secondary"])
+    i_next(cv, x + 286, my, 12, c["text_secondary"])
+    i_volume(cv, x + 320, my, 12, c["text_muted"])
     slider(cv, c, x + 336, x + w - 12, my, 0.68)
 
 
@@ -392,7 +415,7 @@ def draw_playlist(cv, c, x, y, w, h):
 
 def build(c, path):
     pad = 24
-    PW, PH = 420, 170
+    PW, PH = 420, 280
     EW, EH = 420, 190
     LW, LH = 420, 292
     gap = 8

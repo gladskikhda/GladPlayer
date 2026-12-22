@@ -18,6 +18,8 @@ pub use playlist::{PlaybackPolicy, Playlist, RepeatMode, Selection, Track, Track
 // Признак отмены обхода: пользователь отменяет импорт кнопкой «Отмена»,
 // и пул останавливает чтение дерева каталогов.
 pub use import::CancelToken;
+// Декодированная обложка текущего трека: читается в io-пуле.
+pub use tags::CoverImage;
 // io-пул библиотеки: теги, обход каталога и чтение M3U — один канал
 // (`docs/03-architecture.md` §2, решение D4 спеки).
 pub use pool::{LibraryEvent, LibraryPool, PoolError};

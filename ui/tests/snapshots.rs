@@ -71,8 +71,10 @@ fn player_view(playing: bool) -> PlayerView<'static> {
     }
     PlayerView {
         title: "Sultans of Swing",
-        subtitle: "Dire Straits — Alchemy Live",
-        codec: "FLAC 44.1 · 2ch",
+        artist: "Dire Straits",
+        album: "Alchemy Live",
+        params: "FLAC, 44.1 kHz, 320 kbps, Stereo",
+        cover: None,
         position: Duration::from_secs(102),
         duration: Duration::from_secs(247),
         playing,
@@ -83,6 +85,8 @@ fn player_view(playing: bool) -> PlayerView<'static> {
         energy_saving: false,
         shuffle: false,
         repeat: gladplayer_library::RepeatMode::Sequential,
+        eq_open: true,
+        playlist_open: true,
     }
 }
 
@@ -90,8 +94,10 @@ fn player_view(playing: bool) -> PlayerView<'static> {
 fn player_view_empty() -> PlayerView<'static> {
     PlayerView {
         title: "",
-        subtitle: "",
-        codec: "",
+        artist: "",
+        album: "",
+        params: "",
+        cover: None,
         position: Duration::ZERO,
         duration: Duration::ZERO,
         playing: false,
@@ -102,6 +108,8 @@ fn player_view_empty() -> PlayerView<'static> {
         energy_saving: false,
         shuffle: false,
         repeat: gladplayer_library::RepeatMode::Sequential,
+        eq_open: false,
+        playlist_open: false,
     }
 }
 
@@ -289,7 +297,7 @@ fn windows_match_golden_snapshots() {
         snapshot(
             &format!("player_empty_{suffix}"),
             dark,
-            Vec2::new(420.0, 170.0),
+            Vec2::new(420.0, 280.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.player.title")).show(ui, palette);
                 player::draw(ui, palette, &player_view_empty());
@@ -298,7 +306,7 @@ fn windows_match_golden_snapshots() {
         snapshot(
             &format!("player_playing_{suffix}"),
             dark,
-            Vec2::new(420.0, 170.0),
+            Vec2::new(420.0, 280.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.player.title")).show(ui, palette);
                 player::draw(ui, palette, &player_view(true));

@@ -59,6 +59,8 @@ pub struct LibraryClient {
     m3u: VecDeque<PathBuf>,
     /// Треки, чьи теги запрошены, но ещё не пришли.
     requested: HashSet<TrackId>,
+    /// Трек, для которого обложка в пути.
+    cover_pending: Option<TrackId>,
 }
 
 impl LibraryClient {
@@ -81,6 +83,7 @@ impl LibraryClient {
             scan_current: None,
             m3u: VecDeque::new(),
             requested: HashSet::new(),
+            cover_pending: None,
         })
     }
 
@@ -95,6 +98,7 @@ impl LibraryClient {
             scan_current: None,
             m3u: VecDeque::new(),
             requested: HashSet::new(),
+            cover_pending: None,
         }
     }
 
@@ -203,8 +207,34 @@ impl LibraryClient {
         self.submit_tags(requests);
     }
 
-    /// Есть ли в пуле незавершённая работа: обход каталога, чтение тегов или
-    /// разбор плейлиста M3U.
+    /// Запросить обложку для текущего трека, если она ещё не запрошена.
+    ///
+    /// Чтение и декодирование идут в io-пуле (INV-4); пока запрос в пути,
+    /// интерфейс показывает логотип плеера.
+    pub fn request_cover(&mut self, state: &mut AppState) {
+        let current = state
+            .playlist
+            .current()
+            .map(|track| (track.id, track.path.clone()));
+        let Some((id, path)) = current else {
+            state.cover_track = None;
+            state.album_art = None;
+            return;
+        };
+        if state.cover_track == Some(id) {
+            return;
+        }
+        state.cover_track = Some(id);
+        state.album_art = None;
+        let Some(pool) = &self.pool else {
+            return;
+        };
+        self.cover_pending = Some(id);
+        pool.submit_cover(id, path);
+    }
+
+    /// Есть ли в пуле незавершённая работа: обход каталога, чтение тегов,
+    /// разбор плейлиста M3U или чтение обложки.
     ///
     /// Пока работа идёт, результаты приходят **между** кадрами: egui без
     /// запроса перерисовки окно не рисует, и список ждал бы следующего ввода
@@ -215,6 +245,7 @@ impl LibraryClient {
             || !self.scans.is_empty()
             || !self.requested.is_empty()
             || !self.m3u.is_empty()
+            || self.cover_pending.is_some()
     }
 
     /// Забрать готовые события пула и применить их к состоянию.
@@ -236,6 +267,14 @@ impl LibraryClient {
                 LibraryEvent::Tags(batch) => self.apply_tags(batch, state),
                 LibraryEvent::Scan(result) => self.apply_scan(result, state),
                 LibraryEvent::M3u(result) => self.apply_m3u(result, state),
+                LibraryEvent::Cover { track, image } => {
+                    if self.cover_pending == Some(track) {
+                        self.cover_pending = None;
+                    }
+                    if state.cover_track == Some(track) {
+                        state.album_art = image;
+                    }
+                }
             }
         }
         applied

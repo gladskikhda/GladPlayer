@@ -30,8 +30,10 @@ const BANDS: [f32; BAND_COUNT] = [
 pub fn player() -> PlayerView<'static> {
     PlayerView {
         title: "Sultans of Swing",
-        subtitle: "Dire Straits — Alchemy Live",
-        codec: "FLAC 44.1 · 2ch",
+        artist: "Dire Straits",
+        album: "Alchemy Live",
+        params: "FLAC, 44.1 kHz, 320 kbps, Stereo",
+        cover: None,
         position: Duration::from_secs(102),
         duration: Duration::from_secs(247),
         playing: true,
@@ -42,6 +44,8 @@ pub fn player() -> PlayerView<'static> {
         energy_saving: false,
         shuffle: false,
         repeat: gladplayer_library::RepeatMode::Sequential,
+        eq_open: true,
+        playlist_open: true,
     }
 }
 

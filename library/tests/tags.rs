@@ -92,6 +92,21 @@ fn reads_tags_from_file() {
         info.duration,
         Some(Duration::from_secs(u64::from(TONE_SECONDS)))
     );
+    assert_eq!(info.sample_rate, Some(SAMPLE_RATE));
+    assert_eq!(info.channels, Some(1));
+
+    std::fs::remove_file(&path).expect("временный файл удалён");
+}
+
+#[test]
+fn a_file_without_cover_reports_no_cover() {
+    let path = temp_path("no-cover.wav");
+    write_tone(&path);
+    write_tags(&path);
+
+    let cover = LoftyReader.read_cover(&path).expect("чтение обложки");
+
+    assert!(cover.is_none(), "во встроенном теге картинки нет");
 
     std::fs::remove_file(&path).expect("временный файл удалён");
 }
