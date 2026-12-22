@@ -63,11 +63,12 @@ pub const SPECTRUM_LEFT: f32 = 12.0;
 pub const SPECTRUM_RIGHT: f32 = 408.0;
 /// Полоса спектра: верхняя граница.
 ///
-/// Зазор от блока метаданных (низ обложки `y 122`) — `spacingLarge` 16 px;
-/// вертикаль без пустот — M5-R4.
-pub const SPECTRUM_TOP: f32 = 138.0;
+/// Зазор от блока метаданных (низ обложки `y 122`) — 13 px, как зазор
+/// титульной полосы от шапки: симметрия сверху и снизу (M5-R7; вертикаль
+/// без пустот — M5-R4).
+pub const SPECTRUM_TOP: f32 = 135.0;
 /// Полоса спектра: нижняя граница.
-pub const SPECTRUM_BOTTOM: f32 = 164.0;
+pub const SPECTRUM_BOTTOM: f32 = 161.0;
 /// Число столбиков спектра.
 pub const SPECTRUM_BARS: usize = 48;
 /// Ширина столбика спектра.
@@ -87,15 +88,15 @@ pub const SEEK_LEFT: f32 = 12.0;
 /// Seek: правая граница.
 pub const SEEK_RIGHT: f32 = 408.0;
 /// Seek: центр по вертикали.
-pub const SEEK_Y: f32 = 176.0;
+pub const SEEK_Y: f32 = 173.0;
 /// Время проигрывания: x.
 pub const TIME_X: f32 = 12.0;
 /// Время проигрывания: центр по вертикали.
-pub const TIME_Y: f32 = 188.0;
+pub const TIME_Y: f32 = 185.0;
 /// Длительность: x по правому краю.
 pub const DURATION_X: f32 = 408.0;
 /// Длительность: центр по вертикали.
-pub const DURATION_Y: f32 = 188.0;
+pub const DURATION_Y: f32 = 185.0;
 /// Shuffle: центр по горизонтали.
 ///
 /// Транспорт — блок из шести кнопок с шагом 38 px. Круг play/pause стоит на
@@ -119,7 +120,7 @@ pub const VOLUME_TRACK_LEFT: f32 = 336.0;
 /// Дорожка громкости: правая граница.
 pub const VOLUME_TRACK_RIGHT: f32 = 408.0;
 /// Линия транспорта: центр по вертикали.
-pub const TRANSPORT_Y: f32 = 220.0;
+pub const TRANSPORT_Y: f32 = 217.0;
 /// Радиус кнопки play.
 pub const PLAY_RADIUS: f32 = 20.0;
 /// Размер иконок shuffle и repeat.
