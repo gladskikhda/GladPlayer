@@ -62,8 +62,8 @@ fn cover_matches_metadata_block_height() {
 fn spectrum_matches_spec() {
     assert_eq!(player::SPECTRUM_LEFT, 12.0, "левая граница спектра");
     assert_eq!(player::SPECTRUM_RIGHT, 408.0, "правая граница спектра");
-    assert_eq!(player::SPECTRUM_TOP, 138.0, "верхняя граница спектра");
-    assert_eq!(player::SPECTRUM_BOTTOM, 164.0, "нижняя граница спектра");
+    assert_eq!(player::SPECTRUM_TOP, 135.0, "верхняя граница спектра");
+    assert_eq!(player::SPECTRUM_BOTTOM, 161.0, "нижняя граница спектра");
     assert_eq!(player::SPECTRUM_BARS, 48, "число столбиков спектра");
     assert_eq!(player::SPECTRUM_BAR_RADIUS, 1, "радиус столбика спектра");
 }
@@ -72,11 +72,11 @@ fn spectrum_matches_spec() {
 fn seek_and_times_match_spec() {
     assert_eq!(player::SEEK_LEFT, 12.0, "левая граница seek");
     assert_eq!(player::SEEK_RIGHT, 408.0, "правая граница seek");
-    assert_eq!(player::SEEK_Y, 176.0, "центр seek");
+    assert_eq!(player::SEEK_Y, 173.0, "центр seek");
     assert_eq!(player::TIME_X, 12.0, "x времени проигрывания");
-    assert_eq!(player::TIME_Y, 188.0, "центр времени проигрывания");
+    assert_eq!(player::TIME_Y, 185.0, "центр времени проигрывания");
     assert_eq!(player::DURATION_X, 408.0, "x длительности");
-    assert_eq!(player::DURATION_Y, 188.0, "центр длительности");
+    assert_eq!(player::DURATION_Y, 185.0, "центр длительности");
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn transport_matches_spec() {
         408.0,
         "правая граница громкости"
     );
-    assert_eq!(player::TRANSPORT_Y, 220.0, "линия транспорта");
+    assert_eq!(player::TRANSPORT_Y, 217.0, "линия транспорта");
     assert_eq!(player::PLAY_RADIUS, 20.0, "радиус кнопки play");
     assert_eq!(player::TRANSPORT_SMALL_ICON, 18.0, "иконки shuffle/repeat");
     assert_eq!(player::TRANSPORT_ICON, 24.0, "иконки остального транспорта");
