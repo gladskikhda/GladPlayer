@@ -71,7 +71,6 @@ fn player_view(playing: bool) -> PlayerView<'static> {
     }
     PlayerView {
         title: "Sultans of Swing",
-        album: None,
         artist: "Dire Straits",
         album: "Alchemy Live",
         params: "FLAC, 44.1 kHz, 320 kbps, Stereo",
@@ -95,7 +94,6 @@ fn player_view(playing: bool) -> PlayerView<'static> {
 fn player_view_empty() -> PlayerView<'static> {
     PlayerView {
         title: "",
-        album: None,
         artist: "",
         album: "",
         params: "",
@@ -144,23 +142,65 @@ static ROWS: LazyLock<Vec<PlaylistRow>> = LazyLock::new(|| {
     let ids: Vec<TrackId> = (0..8)
         .map(|index| playlist.push(std::path::Path::new(&format!("/demo/track{index}.mp3"))))
         .collect();
+    // Строка 1 — «Исполнитель — Название», строка 2 — альбом: как соберёт
+    // приложение (`docs/02-ui-spec.md` §4.1), чтобы снимок сравним с макетом.
     [
-        (1, "Private Investigations", Some("6:46")),
-        (2, "Sultans of Swing", Some("5:47")),
-        (3, "Down to the Waterline", Some("4:10")),
-        (4, "Romeo and Juliet", Some("6:00")),
-        (5, "Tunnel of Love", Some("8:11")),
-        (6, "Telegraph Road", Some("14:20")),
-        (7, "Brothers in Arms", None),
-        (8, "Money for Nothing", Some("4:26")),
+        (
+            1,
+            "Dire Straits — Private Investigations",
+            "Alchemy Live",
+            Some("6:46"),
+        ),
+        (
+            2,
+            "Dire Straits — Sultans of Swing",
+            "Communiqué",
+            Some("5:47"),
+        ),
+        (
+            3,
+            "Dire Straits — Down to the Waterline",
+            "Dire Straits",
+            Some("4:10"),
+        ),
+        (
+            4,
+            "Dire Straits — Romeo and Juliet",
+            "Alchemy Live",
+            Some("6:00"),
+        ),
+        (
+            5,
+            "Dire Straits — Tunnel of Love",
+            "Alchemy Live",
+            Some("8:11"),
+        ),
+        (
+            6,
+            "Dire Straits — Telegraph Road",
+            "Alchemy Live",
+            Some("14:20"),
+        ),
+        (
+            7,
+            "Dire Straits — Brothers in Arms",
+            "Brothers in Arms",
+            None,
+        ),
+        (
+            8,
+            "Dire Straits — Money for Nothing",
+            "Dire Straits",
+            Some("4:26"),
+        ),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (number, title, duration))| PlaylistRow {
+    .map(|(index, (number, title, album, duration))| PlaylistRow {
         id: ids[index],
         number,
         title: title.to_owned(),
-        album: None,
+        album: Some(album.to_owned()),
         duration: duration.map(str::to_owned),
         state: if duration.is_some() {
             gladplayer_library::TrackState::Ok
