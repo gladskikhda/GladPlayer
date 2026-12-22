@@ -420,6 +420,26 @@ AC: секция `[playback]` в `config.toml` хранит `shuffle` и `repeat
 Зона кода: `store/src/config.rs`, `app/src/state.rs`, `app/src/window.rs`,
 `app/src/audio_client.rs`, `store/tests/config.rs`.
 
+Продолжение проверки (22.12.2026, после M5-R8): громкость, ресемплер и
+gapless из §3 всё ещё не сохраняются, а быстрый ресемплер и отключение
+gapless движком не реализованы — задача M5-R9.
+
+**M5-R9 — `[playback]` целиком: громкость, ресемплер, gapless.**
+AC: секция `[playback]` хранит все ключи §3 — `volume` (0…1, вне диапазона
+и не-число — значение по умолчанию), `resampler` (`quality`/`fast`,
+неизвестное — `quality`), `gapless` (по умолчанию включён); громкость
+восстанавливается при старте и помечает состояние несохранённым при
+изменении; движок принимает команды `SetResampler`/`SetGapless` (публикация
+в каналы, переживает смену устройства) и открывает треки с этими правилами
+(`DecodeOptions`); быстрый режим — `FftFixedIn` (ADR-0017) с контрактом
+обёртки: выход за всё время — `round(вход × соотношение)` кадров для обоих
+режимов. Играющий трек задним числом не пересоздаётся.
+Зона кода: `audio/src/command.rs`, `audio/src/engine.rs`,
+`audio/src/decode/mod.rs`, `audio/src/decode/resample.rs`,
+`audio/tests/resample.rs`, `audio/tests/seek.rs`, `audio/benches/resample.rs`,
+`store/src/config.rs`, `store/tests/config.rs`, `app/src/state.rs`,
+`app/src/window.rs`, `app/src/audio_client.rs`.
+
 ---
 
 ## M6. Релиз 1.0 (2 дня)

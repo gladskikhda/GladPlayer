@@ -684,10 +684,17 @@ pub fn sync_ui_config(config: &mut Config, state: &AppState) {
 }
 
 /// Перенести правила воспроизведения в конфигурацию
-/// (docs/06-persistence.md, §3, M5-R8).
+/// (docs/06-persistence.md, §3, M5-R8, M5-R9).
 pub fn sync_playback_config(config: &mut Config, state: &AppState) {
+    config.playback.volume = state.volume;
     config.playback.shuffle = state.policy.shuffle;
     config.playback.repeat = repeat_code(state.policy.repeat).to_owned();
+    config.playback.resampler = if state.resampler_fast {
+        "fast".to_owned()
+    } else {
+        "quality".to_owned()
+    };
+    config.playback.gapless = state.gapless;
 }
 
 /// Позиция окна «О программе»: по центру проигрывателя, в пределах экрана.
@@ -1164,12 +1171,21 @@ fn is_dirty(state: &SharedState) -> bool {
     lock(state).dirty
 }
 
-/// Отправить движку начальное состояние: громкость и параметры эквалайзера.
+/// Отправить движку начальное состояние: громкость, эквалайзер и правила
+/// воспроизведения.
 fn send_initial_state(client: &mut AudioClient, state: &AppState) {
     // Громкость движка и интерфейса должна совпадать сразу (INV-5).
     let _ = client.send(Command::SetVolume(state.volume));
     // Эквалайзер: движок должен знать параметры до первого изменения.
     let _ = client.send(Command::SetEq { bands: state.eq });
+    // Правила воспроизведения: применяются к первому же открываемому треку
+    // (M5-R9, docs/06-persistence.md, §3).
+    let _ = client.send(Command::SetResampler {
+        fast: state.resampler_fast,
+    });
+    let _ = client.send(Command::SetGapless {
+        enabled: state.gapless,
+    });
 }
 
 /// Конфигурация окна из сохранённой геометрии.

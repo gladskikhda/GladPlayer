@@ -1,10 +1,17 @@
 //! Ресемплинг (docs/04-audio.md, §3).
+//!
+//! Два режима (docs/06-persistence.md, §3, переключатель «быстрый
+//! ресемплер»): качественный — `SincFixedIn` (ADR-0017), быстрый —
+//! `FftFixedIn` (запасной, на случай если качественный не уложится в
+//! бюджет `resample_44_48`). Контракт обёртки для обоих один: вход —
+//! произвольные порции, выход — точное число кадров `round(вход ×
+//! соотношение)` после [`Resampler::flush`].
 
 use std::fmt;
 
 use rubato::{
-    Resampler as RubatoResampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType,
-    WindowFunction,
+    FftFixedIn, Resampler as RubatoResampler, SincFixedIn, SincInterpolationParameters,
+    SincInterpolationType, WindowFunction,
 };
 
 use crate::event::AudioError;
@@ -27,10 +34,58 @@ const OVERSAMPLING: usize = 256;
 /// (docs/04-audio.md, §3).
 const MAX_RELATIVE_RATIO: f64 = 1.0;
 
+/// Фильтр `rubato`: качественный sinc или быстрый FFT.
+///
+/// Оба фильтра едят ровно [`CHUNK`] кадров на вызов; `process_partial` —
+/// общий дефолт-метод трейта `Resampler`: неполный вход дополняется нулями
+/// до полного чанка, `None` досылает содержимое фильтра без входа.
+enum Filter {
+    /// Качественный ресемплер (ADR-0017): 16 тапов, Blackman-Harris 2.
+    Sinc(SincFixedIn<f32>),
+    /// Быстрый ресемплер: FFT-блоки, хуже на верхних частотах
+    /// (docs/04-audio.md, §3).
+    Fft(FftFixedIn<f32>),
+}
+
+impl Filter {
+    /// Обработать полный чанк: плоский буфер по каналам.
+    fn process(&mut self, input: &[Vec<f32>]) -> Result<Vec<Vec<f32>>, AudioError> {
+        match self {
+            Self::Sinc(filter) => filter
+                .process(input, None)
+                .map_err(|err| AudioError::Resample(err.to_string())),
+            Self::Fft(filter) => filter
+                .process(input, None)
+                .map_err(|err| AudioError::Resample(err.to_string())),
+        }
+    }
+
+    /// Дописать хвост: неполный вход дополняется нулями, `None` — дослать
+    /// содержимое фильтра без входа.
+    fn process_partial(&mut self, tail: Option<&[Vec<f32>]>) -> Result<Vec<Vec<f32>>, AudioError> {
+        match self {
+            Self::Sinc(filter) => filter
+                .process_partial(tail, None)
+                .map_err(|err| AudioError::Resample(err.to_string())),
+            Self::Fft(filter) => filter
+                .process_partial(tail, None)
+                .map_err(|err| AudioError::Resample(err.to_string())),
+        }
+    }
+
+    /// Сбросить фильтр в исходное состояние.
+    fn reset(&mut self) {
+        match self {
+            Self::Sinc(filter) => filter.reset(),
+            Self::Fft(filter) => filter.reset(),
+        }
+    }
+}
+
 /// Ресемплер между частотами файла и устройства.
 pub struct Resampler {
     /// Фильтр `rubato`.
-    filter: SincFixedIn<f32>,
+    filter: Filter,
     /// Число каналов.
     channels: usize,
     /// Частота на входе, Гц.
@@ -47,7 +102,7 @@ pub struct Resampler {
 
 impl fmt::Debug for Resampler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // `SincFixedIn` не реализует `Debug`, поэтому фильтр в вывод не идёт.
+        // Фильтры `rubato` не реализуют `Debug`, поэтому фильтр в вывод не идёт.
         f.debug_struct("Resampler")
             .field("channels", &self.channels)
             .field("input_rate", &self.input_rate)
@@ -62,11 +117,14 @@ impl Resampler {
     /// Новый ресемплер.
     ///
     /// При совпадении частот ресемплер не нужен — возвращается `None`
-    /// (docs/04-audio.md, §3: частый случай).
+    /// (docs/04-audio.md, §3: частый случай). `fast` выбирает быстрый
+    /// FFT-фильтр вместо качественного sinc (docs/06-persistence.md, §3,
+    /// M5-R9).
     pub fn new(
         input_rate: u32,
         output_rate: u32,
         channels: usize,
+        fast: bool,
     ) -> Result<Option<Self>, AudioError> {
         if channels == 0 {
             return Err(AudioError::Resample("нет каналов".to_owned()));
@@ -79,17 +137,34 @@ impl Resampler {
         if input_rate == output_rate {
             return Ok(None);
         }
-        let params = SincInterpolationParameters {
-            sinc_len: SINC_LEN,
-            f_cutoff: CUTOFF,
-            interpolation: SincInterpolationType::Linear,
-            oversampling_factor: OVERSAMPLING,
-            window: WindowFunction::BlackmanHarris2,
+        let filter = if fast {
+            // rubato 0.15: вход — ровно `CHUNK` кадров за вызов; выход за
+            // вызов зависит от выравнивания по fft-блокам и меняется.
+            Filter::Fft(
+                FftFixedIn::<f32>::new(
+                    input_rate as usize,
+                    output_rate as usize,
+                    CHUNK,
+                    1,
+                    channels,
+                )
+                .map_err(|err| AudioError::Resample(err.to_string()))?,
+            )
+        } else {
+            let params = SincInterpolationParameters {
+                sinc_len: SINC_LEN,
+                f_cutoff: CUTOFF,
+                interpolation: SincInterpolationType::Linear,
+                oversampling_factor: OVERSAMPLING,
+                window: WindowFunction::BlackmanHarris2,
+            };
+            // rubato 0.15: отношение частот и допустимый диапазон его изменения.
+            let ratio = f64::from(output_rate) / f64::from(input_rate);
+            Filter::Sinc(
+                SincFixedIn::<f32>::new(ratio, MAX_RELATIVE_RATIO, params, CHUNK, channels)
+                    .map_err(|err| AudioError::Resample(err.to_string()))?,
+            )
         };
-        // rubato 0.15: отношение частот и допустимый диапазон его изменения.
-        let ratio = f64::from(output_rate) / f64::from(input_rate);
-        let filter = SincFixedIn::<f32>::new(ratio, MAX_RELATIVE_RATIO, params, CHUNK, channels)
-            .map_err(|err| AudioError::Resample(err.to_string()))?;
         Ok(Some(Self {
             filter,
             channels,
@@ -115,7 +190,7 @@ impl Resampler {
     ///
     /// `interleaved` — на кадр `channels` сэмплов подряд (левый, затем
     /// правый): та же раскладка, что в кольце (docs/04-audio.md, §1). Длина
-    /// входа произвольная: `SincFixedIn` обрабатывает ровно `CHUNK` кадров
+    /// входа произвольная: фильтр обрабатывает ровно `CHUNK` кадров
     /// на канал за вызов, поэтому неполный чанк переносится в следующий вызов.
     pub fn process(&mut self, interleaved: &[f32]) -> Result<Vec<f32>, AudioError> {
         let frames = interleaved.len() / self.channels;
@@ -141,15 +216,12 @@ impl Resampler {
         for chunk in 0..chunks {
             let start = chunk * CHUNK;
             let end = start + CHUNK;
-            // rubato 0.15 на входе ждёт плоский массив по каналам.
+            // rubato на входе ждёт плоский массив по каналам.
             let input: Vec<Vec<f32>> = channels
                 .iter()
                 .map(|channel| channel[start..end].to_vec())
                 .collect();
-            let output = self
-                .filter
-                .process(&input, None)
-                .map_err(|err| AudioError::Resample(err.to_string()))?;
+            let output = self.filter.process(&input)?;
             for (index, channel) in output.into_iter().enumerate() {
                 out[index].extend_from_slice(&channel);
             }
@@ -202,6 +274,10 @@ impl Resampler {
     /// его буфера (вход пустой): без него на остатках 247..255 кадров по
     /// модулю 256 не хватало до десяти кадров, и конец сигнала терялся.
     ///
+    /// У FFT-фильтра выход за вызов зависит от выравнивания по fft-блокам
+    /// и может быть меньше ожидаемого: недостающие кадры дописываются
+    /// тишиной, контракт длины сохраняется.
+    ///
     /// Длина выхода обязана совпасть с ожиданием: если и после второго шага
     /// кадров меньше, недостающие дописываются тишиной.
     pub fn flush(&mut self) -> Result<Vec<f32>, AudioError> {
@@ -226,20 +302,14 @@ impl Resampler {
         } else {
             Some(&carry[..])
         };
-        let mut planes = self
-            .filter
-            .process_partial(tail, None)
-            .map_err(|err| AudioError::Resample(err.to_string()))?;
+        let mut planes = self.filter.process_partial(tail)?;
         let mut frames = planes.first().map_or(0, Vec::len);
         if (frames as u64) < missing {
             // Второй шаг — «звон» фильтра из его буфера: вход пустой, и
             // фильтр досылает то, что в нём осталось. Без него не хватало
             // кадров на остатках 247..255 по модулю 256, и конец сигнала
             // терялся.
-            let ring = self
-                .filter
-                .process_partial::<Vec<f32>>(None, None)
-                .map_err(|err| AudioError::Resample(err.to_string()))?;
+            let ring = self.filter.process_partial(None)?;
             for (plane, extra) in planes.iter_mut().zip(ring.iter()) {
                 plane.extend_from_slice(extra);
             }
@@ -272,4 +342,102 @@ fn interleave(planes: &[Vec<f32>]) -> Vec<f32> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Синус 440 Гц, нормированная амплитуда.
+    fn sine(rate: u32, frames: usize) -> Vec<f32> {
+        let mut samples = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let value = (frame as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;
+            samples.push(value);
+            samples.push(value);
+        }
+        samples
+    }
+
+    /// Энергия сигнала: среднее квадратов сэмплов.
+    fn energy(samples: &[f32]) -> f32 {
+        samples.iter().map(|value| value * value).sum::<f32>() / samples.len() as f32
+    }
+
+    /// Полный прогон: вход порциями произвольной длины, затем flush.
+    ///
+    /// Контракт (docs/04-audio.md, §9): выход за всё время — ровно
+    /// `round(вход × соотношение)` кадров, сигнал не тишина.
+    fn run(mode: &str, fast: bool) {
+        const INPUT_RATE: u32 = 44_100;
+        const OUTPUT_RATE: u32 = 48_000;
+        const FRAMES: usize = 44_100;
+        let mut resampler = Resampler::new(INPUT_RATE, OUTPUT_RATE, 2, fast)
+            .expect("ресемплер создаётся")
+            .expect("частоты разные — фильтр есть");
+        let input = sine(INPUT_RATE, FRAMES);
+        let mut fed = 0;
+        let mut out = Vec::new();
+        // Порции произвольной длины: обёртка обязана переживать любые
+        // размеры, как реальные пакеты декодера. Порции — целые кадры,
+        // как из декодера: нечётная длина рвала кадр и теряла сэмпл.
+        for size in [732, 1024, 254, 256, 2, 4096, 334] {
+            while fed + size <= input.len() {
+                out.extend_from_slice(
+                    &resampler
+                        .process(&input[fed..fed + size])
+                        .expect("обработано"),
+                );
+                fed += size;
+            }
+        }
+        out.extend_from_slice(&resampler.process(&input[fed..]).expect("остаток обработан"));
+        out.extend_from_slice(&resampler.flush().expect("хвост дописан"));
+
+        let expected = ((FRAMES as f64) * f64::from(OUTPUT_RATE) / f64::from(INPUT_RATE)).round();
+        assert_eq!(
+            out.len() as f64 / 2.0,
+            expected,
+            "{mode}: число кадров на выходе обязано совпасть с ожиданием"
+        );
+        assert!(
+            energy(&out) > 0.01,
+            "{mode}: на выходе тишина — сигнал потерян"
+        );
+    }
+
+    #[test]
+    fn quality_resampler_keeps_the_frame_contract() {
+        run("quality", false);
+    }
+
+    /// Быстрый FFT-ресемплер держит тот же контракт длины и выдает сигнал
+    /// (docs/04-audio.md, §3: запасной режим).
+    #[test]
+    fn fast_resampler_keeps_the_frame_contract() {
+        run("fast", true);
+    }
+
+    /// Совпадающие частоты: ресемплера нет, режим ни при чём.
+    #[test]
+    fn equal_rates_need_no_resampler() {
+        assert!(
+            Resampler::new(48_000, 48_000, 2, true)
+                .expect("ok")
+                .is_none()
+        );
+    }
+
+    /// Сброс после перемотки: счётчики обнуляются, flush после сброса
+    /// ничего не дописывает.
+    #[test]
+    fn reset_clears_the_counters() {
+        let mut resampler = Resampler::new(44_100, 48_000, 2, true)
+            .expect("ресемплер создаётся")
+            .expect("частоты разные — фильтр есть");
+        let _ = resampler.process(&sine(44_100, 1_000)).expect("обработано");
+        resampler.reset();
+        let tail = resampler.flush().expect("хвост пуст");
+        assert!(tail.is_empty(), "после сброса хвоста быть не должно");
+    }
 }

@@ -343,7 +343,7 @@ fn engine_reports_the_seek_target_as_position() {
 /// смешались бы кадры до и после перемотки.
 #[test]
 fn resampler_reset_drops_the_previous_position() {
-    let mut resampler = Resampler::new(RATE, OUTPUT_RATE, 2)
+    let mut resampler = Resampler::new(RATE, OUTPUT_RATE, 2, false)
         .expect("ресемплер создан")
         .expect("частоты различаются, ресемплер нужен");
 
@@ -378,7 +378,7 @@ fn resampler_reset_drops_the_previous_position() {
     // Эталон — новый ресемплер с тем же входом: после сброса ресемплер
     // считает хвост так же, как новый.
     let tail = resampler.flush().expect("хвост");
-    let mut fresh = Resampler::new(RATE, OUTPUT_RATE, 2)
+    let mut fresh = Resampler::new(RATE, OUTPUT_RATE, 2, false)
         .expect("ресемплер создан")
         .expect("частоты различаются, ресемплер нужен");
     fresh

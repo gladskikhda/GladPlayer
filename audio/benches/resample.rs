@@ -8,7 +8,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use gladplayer_audio::decode::resample::Resampler;
 
 fn resampler() -> Resampler {
-    Resampler::new(44_100, 48_000, 2)
+    // Бюджет измеряет качественный режим — он по умолчанию
+    // (docs/06-persistence.md, §3).
+    Resampler::new(44_100, 48_000, 2, false)
         .expect("ресемплер создан")
         .expect("при разных частотах ресемплер нужен")
 }

@@ -67,7 +67,7 @@ fn round_trip_preserves_values() {
 }
 
 /// Правила воспроизведения переживают round-trip, а ручной комментарий
-/// сохраняется (M5-R8, docs/06-persistence.md, §3).
+/// сохраняется (M5-R8, M5-R9, docs/06-persistence.md, §3).
 #[test]
 fn playback_round_trips() {
     let dir = temp_dir("playback_round_trips");
@@ -76,44 +76,62 @@ fn playback_round_trips() {
         &path,
         "# ручной комментарий
 [playback]
+volume = 0.35
 shuffle = true
 repeat = \"one\"
+resampler = \"fast\"
+gapless = false
 ",
     )
     .expect("файл записывается");
 
     let config = Config::load(&path).expect("конфиг читается");
+    assert_eq!(config.playback.volume, 0.35);
     assert!(config.playback.shuffle);
     assert_eq!(config.playback.repeat, "one");
+    assert_eq!(config.playback.resampler, "fast");
+    assert!(!config.playback.gapless);
     config.save(&path).expect("конфиг записывается");
 
     let text = fs::read_to_string(&path).expect("файл читается");
     assert!(text.contains("# ручной комментарий"));
     assert!(text.contains("repeat = \"one\""));
+    assert!(text.contains("resampler = \"fast\""));
     let loaded = Config::load(&path).expect("конфиг читается повторно");
+    assert_eq!(loaded.playback.volume, 0.35);
     assert!(loaded.playback.shuffle);
     assert_eq!(loaded.playback.repeat, "one");
+    assert_eq!(loaded.playback.resampler, "fast");
+    assert!(!loaded.playback.gapless);
 }
 
-/// Неизвестное значение повтора читается как выключенный: файл не
-/// отбрасывается целиком.
+/// Битые значения секции `[playback]` читаются как defaults, файл не
+/// отбрасывается целиком (docs/06-persistence.md, §6).
 #[test]
-fn unknown_repeat_value_reads_as_off() {
-    let dir = temp_dir("unknown_repeat_value_reads_as_off");
+fn broken_playback_values_read_as_defaults() {
+    let dir = temp_dir("broken_playback_values_read_as_defaults");
     let path = dir.join("config.toml");
     fs::write(
         &path,
         "[playback]
+volume = 5.0
 shuffle = true
 repeat = \"иногда\"
+resampler = \"быстрый\"
 ",
     )
     .expect("файл записывается");
 
     let config = Config::load(&path).expect("конфиг читается");
 
+    assert_eq!(config.playback.volume, 1.0, "громкость ограничена 0…1");
     assert!(config.playback.shuffle);
-    assert_eq!(config.playback.repeat, "off");
+    assert_eq!(config.playback.repeat, "off", "неизвестный режим — off");
+    assert_eq!(
+        config.playback.resampler, "quality",
+        "неизвестный режим — quality"
+    );
+    assert!(config.playback.gapless, "ключ без значения — true");
 }
 
 #[test]

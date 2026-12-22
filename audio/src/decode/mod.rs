@@ -169,13 +169,45 @@ impl fmt::Debug for SymphoniaDecoder {
     }
 }
 
+/// Опции декодирования: правила воспроизведения из настроек
+/// (docs/06-persistence.md, §3, M5-R9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeOptions {
+    /// Gapless-обрезка по LAME-заголовку (`docs/04-audio.md`, §2).
+    pub gapless: bool,
+    /// Быстрый FFT-ресемплер вместо качественного sinc (`docs/04-audio.md`, §3).
+    pub resampler_fast: bool,
+}
+
+impl Default for DecodeOptions {
+    /// По умолчанию gapless включён (docs/04-audio.md, §2), ресемплер
+    /// качественный (ADR-0017).
+    fn default() -> Self {
+        Self {
+            gapless: true,
+            resampler_fast: false,
+        }
+    }
+}
+
 impl SymphoniaDecoder {
+    /// Открыть файл с настройками по умолчанию: gapless включён, ресемплер
+    /// качественный.
+    pub fn open(path: &Path, output_rate: u32) -> Result<Self, AudioError> {
+        Self::open_with(path, output_rate, DecodeOptions::default())
+    }
+
     /// Открыть файл.
     ///
     /// `output_rate` — частота устройства вывода: по ней считается ресемплер
     /// (docs/04-audio.md, §4). Если частоты файла и устройства совпадают,
     /// ресемплер не создаётся; иначе трек играет с неверной скоростью.
-    pub fn open(path: &Path, output_rate: u32) -> Result<Self, AudioError> {
+    /// Правила воспроизведения — `options` (M5-R9).
+    pub fn open_with(
+        path: &Path,
+        output_rate: u32,
+        options: DecodeOptions,
+    ) -> Result<Self, AudioError> {
         let file = File::open(path)
             .map_err(|err| AudioError::Open(format!("{}: {err}", path.display())))?;
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
@@ -185,15 +217,16 @@ impl SymphoniaDecoder {
             hint.with_extension(extension);
         }
 
-        // Gapless включён: демакер MP3 сам проставляет в пакетах `trim_start`
+        // Gapless: демакер MP3 сам проставляет в пакетах `trim_start`
         // и `trim_end` по LAME-заголовку (docs/04-audio.md, §2).
-        let options = FormatOptions {
-            enable_gapless: true,
+        // Правило — из настроек воспроизведения (M5-R9).
+        let format_options = FormatOptions {
+            enable_gapless: options.gapless,
             ..FormatOptions::default()
         };
 
         let probed = symphonia::default::get_probe()
-            .format(&hint, stream, &options, &MetadataOptions::default())
+            .format(&hint, stream, &format_options, &MetadataOptions::default())
             .map_err(|err| AudioError::UnsupportedFormat(err.to_string()))?;
 
         let format = probed.format;
@@ -241,8 +274,13 @@ impl SymphoniaDecoder {
         let time_base = codec_params.time_base;
 
         // Ресемплер до частоты устройства (docs/04-audio.md, §3): при
-        // совпадении частот он не нужен.
-        let resampler = resample::Resampler::new(sample_rate, output_rate, DECODER_CHANNELS)?;
+        // совпадении частот он не нужен. Режим — из настроек воспроизведения.
+        let resampler = resample::Resampler::new(
+            sample_rate,
+            output_rate,
+            DECODER_CHANNELS,
+            options.resampler_fast,
+        )?;
 
         tracing::info!(
             "файл {path:?} открыт: {codec}, {sample_rate} Гц → {output_rate} Гц, нативный gapless: {gapless}"
