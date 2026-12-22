@@ -60,6 +60,8 @@ pub enum Icon {
     Warning,
     /// Папка (Lucide `folder`).
     Folder,
+    /// Выделить всё: список с галочками (Lucide `list-checks`).
+    SelectAll,
 }
 
 /// Глиф Lucide: SVG-пути сетки 24×24 и круги `(cx, cy, r, заливка)`.
@@ -185,6 +187,16 @@ const FOLDER: Glyph = Glyph {
     ],
     circles: &[],
 };
+const SELECT_ALL: Glyph = Glyph {
+    paths: &[
+        "m3 17 2 2 4-4",
+        "m3 7 2 2 4-4",
+        "M13 6h8",
+        "M13 12h8",
+        "M13 18h8",
+    ],
+    circles: &[],
+};
 
 /// Нарисовать глиф в точке `center`.
 ///
@@ -214,6 +226,7 @@ pub fn draw(ui: &egui::Ui, icon: Icon, center: Pos2, size: f32, color: Color32) 
         Icon::Clock => CLOCK,
         Icon::Warning => WARNING,
         Icon::Folder => FOLDER,
+        Icon::SelectAll => SELECT_ALL,
     };
     let k = size / 24.0;
     for data in glyph.paths {

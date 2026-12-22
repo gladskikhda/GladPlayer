@@ -232,11 +232,15 @@ pub mod size {
     pub const PLAYLIST_MIN_H: f32 = 200.0;
 
     /// Плотность строки плейлиста: dense / cozy / comfortable.
+    ///
+    /// Строка двухстрочная (M5-R10): строка 1 и строка 2 (альбом). Высота
+    /// совпадает с `design/tokens.json` (`listRowHeight*`) — проверяет
+    /// `ui/tests/theme_matches_json.rs`.
     pub fn list_row_height(density: crate::Density) -> f32 {
         match density {
-            crate::Density::Dense => 24.0,
-            crate::Density::Cozy => 28.0,
-            crate::Density::Comfortable => 32.0,
+            crate::Density::Dense => 36.0,
+            crate::Density::Cozy => 40.0,
+            crate::Density::Comfortable => 44.0,
         }
     }
 }

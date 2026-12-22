@@ -42,6 +42,7 @@ fn rows(ids: &[TrackId]) -> Vec<PlaylistRow> {
             id: ids[(number - 1) as usize],
             number,
             title: format!("Трек {number}"),
+            album: None,
             duration: Some("3:00".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -96,7 +97,6 @@ fn action_on_key_with(key: egui::Key, focused: bool, modifiers: egui::Modifiers)
                     rows: &rows,
                     empty: EmptyState::None,
                     density: Density::Cozy,
-                    footer_time: "0:00 / 3:00",
                     scroll: PlaylistScroll {
                         offset: 0.0,
                         total_rows: rows.len(),

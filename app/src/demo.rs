@@ -74,10 +74,9 @@ pub fn playlist(counter: &str) -> PlaylistView<'_> {
         counter,
         rows: ROWS.as_slice(),
         empty: EmptyState::None,
-        // Плотность `Dense`: в макете строки идут через 24 px
-        // (`design/make_mockup.py`, `cy = ry + i*24 + 12`).
+        // Плотность `Dense`: в макете строки идут через 36 px
+        // (`design/make_mockup.py`, `top = ry + i*36`).
         density: Density::Dense,
-        footer_time: "1:42 / 4:07",
         // Демо-список не прокручивается: смещение нулевое, строки — все.
         scroll: PlaylistScroll {
             offset: 0.0,
@@ -86,7 +85,7 @@ pub fn playlist(counter: &str) -> PlaylistView<'_> {
         },
         // Демо-список не управляется с клавиатуры: целей навигации нет.
         nav: PlaylistNav::default(),
-        // Демо-обхода нет: кнопка «+ ФАЙЛ/ПАПКА» показывает обычную надпись.
+        // Демо-обхода нет: значок «добавить» показывает плюс.
         scanning: false,
         // Демо-меню не открыто: карточка импорта в снимке не нужна.
         import_menu: false,
@@ -117,17 +116,18 @@ fn spectrum() -> [f32; SPECTRUM_BARS] {
 }
 
 /// Строки плейлиста — из макета. Играет и выделена вторая строка, у
-/// седьмой нет файла.
+/// пятой нет файла.
 ///
 /// `LazyLock`, а не `static`: строка хранит `String`, а такой тип нельзя
 /// создать в константном выражении.
-static ROWS: LazyLock<[PlaylistRow; 7]> = LazyLock::new(|| {
+static ROWS: LazyLock<[PlaylistRow; 5]> = LazyLock::new(|| {
     let ids = &*DEMO_IDS;
     [
         PlaylistRow {
             id: ids[0],
             number: 1,
-            title: "Private Investigations".to_owned(),
+            title: "Dire Straits — Private Investigations".to_owned(),
+            album: Some("Alchemy Live".to_owned()),
             duration: Some("6:46".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -136,7 +136,8 @@ static ROWS: LazyLock<[PlaylistRow; 7]> = LazyLock::new(|| {
         PlaylistRow {
             id: ids[1],
             number: 2,
-            title: "Sultans of Swing".to_owned(),
+            title: "Dire Straits — Sultans of Swing".to_owned(),
+            album: Some("Communiqué".to_owned()),
             duration: Some("5:47".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: true,
@@ -145,7 +146,8 @@ static ROWS: LazyLock<[PlaylistRow; 7]> = LazyLock::new(|| {
         PlaylistRow {
             id: ids[2],
             number: 3,
-            title: "Down to the Waterline".to_owned(),
+            title: "Dire Straits — Down to the Waterline".to_owned(),
+            album: Some("Dire Straits".to_owned()),
             duration: Some("4:10".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -154,7 +156,8 @@ static ROWS: LazyLock<[PlaylistRow; 7]> = LazyLock::new(|| {
         PlaylistRow {
             id: ids[3],
             number: 4,
-            title: "Romeo and Juliet".to_owned(),
+            title: "Dire Straits — Romeo and Juliet".to_owned(),
+            album: Some("Alchemy Live".to_owned()),
             duration: Some("6:00".to_owned()),
             state: gladplayer_library::TrackState::Ok,
             playing: false,
@@ -163,25 +166,8 @@ static ROWS: LazyLock<[PlaylistRow; 7]> = LazyLock::new(|| {
         PlaylistRow {
             id: ids[4],
             number: 5,
-            title: "Tunnel of Love".to_owned(),
-            duration: Some("8:11".to_owned()),
-            state: gladplayer_library::TrackState::Ok,
-            playing: false,
-            selected: false,
-        },
-        PlaylistRow {
-            id: ids[5],
-            number: 6,
-            title: "Telegraph Road".to_owned(),
-            duration: Some("14:20".to_owned()),
-            state: gladplayer_library::TrackState::Ok,
-            playing: false,
-            selected: false,
-        },
-        PlaylistRow {
-            id: ids[6],
-            number: 7,
-            title: "Brothers in Arms".to_owned(),
+            title: "Dire Straits — Tunnel of Love".to_owned(),
+            album: Some("Alchemy Live".to_owned()),
             duration: None,
             state: gladplayer_library::TrackState::Missing,
             playing: false,
@@ -190,9 +176,6 @@ static ROWS: LazyLock<[PlaylistRow; 7]> = LazyLock::new(|| {
     ]
 });
 
-/// Идентификаторы демо-строк.
-///
-/// Идентификатор выдаёт только модель плейлиста, поэтому демо-строки берут
 /// их из настоящего списка: файлы не открываются, нужны только номера.
 static DEMO_IDS: LazyLock<Vec<TrackId>> = LazyLock::new(|| {
     let mut playlist = Playlist::new();

@@ -242,7 +242,7 @@ fn an_open_save_dialog_removes_the_tooltip() {
 }
 
 #[test]
-fn frame_buttons_and_playlist_play_have_tooltips() {
+fn frame_buttons_and_playlist_add_have_tooltips() {
     let ctx = context();
     let state = shared_state();
     let client = null_client();
@@ -266,8 +266,8 @@ fn frame_buttons_and_playlist_play_have_tooltips() {
 
     let state = shared_state();
     let window = playlist_screen();
-    let play = egui::pos2(
-        window.right() - playlist::PLAY_RIGHT_OFFSET,
+    let add = egui::pos2(
+        window.right() - playlist::BUTTON_ADD_RIGHT_OFFSET - playlist::BUTTON_SIZE / 2.0,
         window.bottom() - (playlist::FOOTER_TOP_OFFSET + playlist::FOOTER_BOTTOM_OFFSET) / 2.0,
     );
     draw_frame(
@@ -276,12 +276,15 @@ fn frame_buttons_and_playlist_play_have_tooltips() {
         window,
         &state,
         &client,
-        vec![moved(play)],
+        vec![moved(add)],
     );
     let guard = state.lock().expect("замок не отравлен");
-    let tip = guard.tooltip.as_ref().expect("кнопка play без тултипа");
-    assert_eq!(tip.target, Target::Playlist(PlaylistTip::Play));
-    assert_eq!(tip.text, i18n::t("window.playlist.play"));
+    let tip = guard
+        .tooltip
+        .as_ref()
+        .expect("значок «добавить» без тултипа");
+    assert_eq!(tip.target, Target::Playlist(PlaylistTip::Add));
+    assert_eq!(tip.text, i18n::t("window.playlist.add"));
 }
 
 /// Длинное название: заведомо шире отведённой колонки.
