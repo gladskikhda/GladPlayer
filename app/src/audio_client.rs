@@ -35,6 +35,13 @@ const SEEK_TOLERANCE: Duration = Duration::from_secs(1);
 pub struct AudioClient {
     /// Движок; `None` — клиент без устройства вывода.
     engine: Option<Engine>,
+    /// Отправлена команда запуска (`Load` или `Play`), а ответ движка
+    /// (`Playing`/`Stopped`/`Error`) ещё не получен.
+    ///
+    /// Пока флаг поднят, корневой вьюпорт должен регулярно опрашивать канал
+    /// событий движка: `audio` не знает про `egui` и сам разбудить окно не
+    /// может (`docs/03-architecture.md`, §1).
+    awaiting_playback: bool,
     /// Отправленные команды — для тестов крейта.
     ///
     /// В обычной сборке поля нет: записывать команды в проде незачем.
@@ -58,11 +65,17 @@ impl AudioClient {
     /// запуститься (`docs/08-quality.md`, §5).
     pub fn new() -> Result<Self, AudioError> {
         let backend = gladplayer_audio::output::select_backend(None);
-        Ok(Self {
-            engine: Some(Engine::start(backend)?),
+        Ok(Self::with_engine(Engine::start(backend)?))
+    }
+
+    /// Собрать клиент поверх уже запущенного движка.
+    pub fn with_engine(engine: Engine) -> Self {
+        Self {
+            engine: Some(engine),
+            awaiting_playback: false,
             #[cfg(test)]
             sent: Vec::new(),
-        })
+        }
     }
 
     /// Клиент без устройства вывода: команды принимаются и отбрасываются.
@@ -72,19 +85,42 @@ impl AudioClient {
     pub fn new_null() -> Self {
         Self {
             engine: None,
+            awaiting_playback: false,
             #[cfg(test)]
             sent: Vec::new(),
         }
+    }
+
+    /// Ждёт ли клиент ответа от аудио-движка (загрузка трека, старт или
+    /// автовосстановление устройства).
+    ///
+    /// Без опроса события `Loaded`/`Playing`, пришедшие между кадрами,
+    /// оставались бы в канале до таймера сохранения сессии или движения мыши.
+    pub fn is_busy(&self, state: &AppState) -> bool {
+        self.engine.is_some()
+            && (self.awaiting_playback
+                || state.transport == Transport::Loading
+                || state.pending_load_position.is_some())
     }
 
     /// Отправить команду. Ошибка — команда не доставлена.
     pub fn send(&mut self, command: Command) -> Result<(), AudioError> {
         #[cfg(test)]
         self.sent.push(command.clone());
-        match self.engine.as_mut() {
+        let starts = matches!(command, Command::Load { .. } | Command::Play);
+        let stops = matches!(command, Command::Stop | Command::Pause);
+        let result = match self.engine.as_mut() {
             Some(engine) => engine.send(command),
             None => Ok(()),
+        };
+        if self.engine.is_some() && result.is_ok() {
+            if starts {
+                self.awaiting_playback = true;
+            } else if stops {
+                self.awaiting_playback = false;
+            }
         }
+        result
     }
 
     /// Забрать события и применить их к состоянию.
@@ -121,6 +157,9 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
         Event::Position(position) => apply_position(position, state),
         Event::StateChanged(transport) => {
             state.transport = transport;
+            if transport != Transport::Loading {
+                client.awaiting_playback = false;
+            }
             if transport == Transport::Stopped && state.ended {
                 // Движок встал на границе треков: следующего трека в pre-roll
                 // не оказалось — грузим его явно (`docs/04-audio.md`, §10).
@@ -189,6 +228,7 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             state.error = Some(AppError::new("player.error.device"));
         }
         Event::Error(error) => {
+            client.awaiting_playback = false;
             // Текст ошибки движка — в лог; в интерфейс — ключ и подробность
             // (INV-9, спека M1, §6, D5).
             tracing::warn!("ошибка аудио-движка: {error}");
