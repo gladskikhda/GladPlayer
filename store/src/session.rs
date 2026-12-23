@@ -8,12 +8,12 @@
 //! `session.json.bak`, а вызывающий продолжает с пустым состоянием: битая
 //! сессия не должна мешать запуску приложения.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::StoreError;
+use crate::io::{atomic_write, backup_path, read_limited};
 
 /// Версия схемы `session.json`.
 pub const SESSION_SCHEMA_VERSION: u32 = 2;
@@ -111,31 +111,16 @@ pub struct SessionItem {
 /// `session.json.bak`, а вызывающий получает ошибку и решает сам, что
 /// делать: приложение обязано запуститься (`docs/08-quality.md`, §5).
 pub fn load_session(path: &Path) -> Result<Session, StoreError> {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // Файла нет — это не ошибка: состояния ещё не было.
-            return Ok(Session::default());
+    let oversized = format!("файл больше {MAX_FILE_BYTES} байт — состояние повреждено");
+    let text = match read_limited(path, MAX_FILE_BYTES, &oversized) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(Session::default()),
+        Err(error @ StoreError::Parse { .. }) => {
+            backup(path);
+            return Err(error);
         }
-        Err(error) => {
-            return Err(StoreError::Read {
-                path: path.to_path_buf(),
-                message: error.to_string(),
-            });
-        }
+        Err(error) => return Err(error),
     };
-    if metadata.len() > MAX_FILE_BYTES {
-        // Файл больше 32 МБ: читать его нельзя — состояние повреждено.
-        backup(path);
-        return Err(StoreError::Parse {
-            path: path.to_path_buf(),
-            message: format!("файл больше {MAX_FILE_BYTES} байт — состояние повреждено"),
-        });
-    }
-    let text = std::fs::read_to_string(path).map_err(|error| StoreError::Read {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
     let session: Session = match serde_json::from_str(&text) {
         Ok(session) => session,
         Err(error) => {
@@ -181,33 +166,7 @@ pub fn save_session(path: &Path, session: &Session) -> Result<(), StoreError> {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| StoreError::Write {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        })?;
-    }
-
-    let temporary = path.with_extension("json.tmp");
-    {
-        let mut file = std::fs::File::create(&temporary).map_err(|error| StoreError::Write {
-            path: temporary.clone(),
-            message: error.to_string(),
-        })?;
-        file.write_all(&bytes).map_err(|error| StoreError::Write {
-            path: temporary.clone(),
-            message: error.to_string(),
-        })?;
-        file.sync_all().map_err(|error| StoreError::Write {
-            path: temporary.clone(),
-            message: error.to_string(),
-        })?;
-    }
-    std::fs::rename(&temporary, path).map_err(|error| StoreError::Write {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })
+    atomic_write(path, &bytes)
 }
 
 /// Отложить повреждённый файл: `session.json` → `session.json.bak`.
@@ -215,7 +174,7 @@ pub fn save_session(path: &Path, session: &Session) -> Result<(), StoreError> {
 /// Ошибка переименования не должна ронять чтение: файл просто останется на
 /// месте и будет битым в следующий раз.
 fn backup(path: &Path) {
-    let _ = std::fs::rename(path, path.with_extension("json.bak"));
+    let _ = std::fs::rename(path, backup_path(path));
 }
 
 /// Ограничить плейлист файла: не больше 100 000 элементов.
@@ -233,18 +192,31 @@ fn limited(playlist: PlaylistSession) -> PlaylistSession {
     }
 }
 
+/// Предел усиления полосы и предусилителя в дБ.
+const MAX_EQ_DB: f32 = 20.0;
+
 /// Эквалайзер ровно с десятью полосами: лишние отбрасываются,
-/// недостающие дополняются нулём.
+/// недостающие дополняются нулём, неконечные и запредельные значения приводятся
+/// к `±20 дБ`, чтобы `serde_json` не записал `null` и не повредил сессию.
 fn limited_eq(eq: &EqSession) -> EqSession {
     let mut bands = Vec::with_capacity(EQ_BAND_COUNT);
     for index in 0..EQ_BAND_COUNT {
-        bands.push(eq.bands.get(index).copied().unwrap_or(0.0));
+        bands.push(normalized_db(eq.bands.get(index).copied().unwrap_or(0.0)));
     }
     EqSession {
         enabled: eq.enabled,
-        preamp: eq.preamp,
+        preamp: normalized_db(eq.preamp),
         bands,
         preset: eq.preset.clone(),
+    }
+}
+
+/// Усиление в дБ: неконечное — `0.0`, иначе зажато в `-20..=20`.
+fn normalized_db(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(-MAX_EQ_DB, MAX_EQ_DB)
+    } else {
+        0.0
     }
 }
 

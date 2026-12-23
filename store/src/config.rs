@@ -3,13 +3,17 @@
 //! Запись через `toml_edit`: пользовательские комментарии и неизвестные ключи
 //! сохраняются. Запись атомарная: `<file>.tmp` → `fsync` → `rename`.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Key, Table, value};
 
+use crate::io::{atomic_write, backup_path, read_limited};
+
 /// Версия схемы, которую понимает бинарь.
 pub const SCHEMA_VERSION: u32 = 2;
+
+/// Предельный размер файла настроек (1 МБ).
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Громкость по умолчанию (docs/02-ui-spec.md, §2, P-15: заполнение 0.68).
 pub const DEFAULT_VOLUME: f32 = 0.68;
@@ -188,22 +192,20 @@ impl Config {
     /// в `<file>.bak` и даёт ошибку: что делать с этим, решает вызывающий
     /// (docs/06-persistence.md, §6).
     pub fn load(path: &Path) -> Result<Self, StoreError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
+        let oversized = format!("файл больше {MAX_CONFIG_BYTES} байт — настройки повреждены");
+        let text = match read_limited(path, MAX_CONFIG_BYTES, &oversized) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(Self::default()),
+            Err(error @ StoreError::Parse { .. }) => {
+                let _ = std::fs::rename(path, backup_path(path));
+                return Err(error);
             }
-            Err(error) => {
-                return Err(StoreError::Read {
-                    path: path.to_path_buf(),
-                    message: error.to_string(),
-                });
-            }
+            Err(error) => return Err(error),
         };
         match text.parse::<DocumentMut>() {
             Ok(document) => Ok(Self::from_document(&document)),
             Err(error) => {
-                let _ = std::fs::rename(path, path.with_extension("toml.bak"));
+                let _ = std::fs::rename(path, backup_path(path));
                 Err(StoreError::Parse {
                     path: path.to_path_buf(),
                     message: error.to_string(),
@@ -215,40 +217,26 @@ impl Config {
     /// Пишет конфиг атомарно и сохраняет комментарии: сначала читается текущий
     /// файл (если он есть), затем правится в нём.
     pub fn save(&self, path: &Path) -> Result<(), StoreError> {
-        let mut document = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| text.parse::<DocumentMut>().ok())
-            .unwrap_or_default();
+        let oversized = format!("файл больше {MAX_CONFIG_BYTES} байт — настройки повреждены");
+        let mut document = match read_limited(path, MAX_CONFIG_BYTES, &oversized) {
+            Ok(Some(text)) => match text.parse::<DocumentMut>() {
+                Ok(document) => document,
+                Err(_) => {
+                    let _ = std::fs::rename(path, backup_path(path));
+                    DocumentMut::new()
+                }
+            },
+            Ok(None) => DocumentMut::new(),
+            Err(StoreError::Parse { .. }) => {
+                let _ = std::fs::rename(path, backup_path(path));
+                DocumentMut::new()
+            }
+            // Временная ошибка чтения (блокировка файла и т. п.) не должна
+            // затирать пользовательские комментарии и неизвестные ключи.
+            Err(error) => return Err(error),
+        };
         self.patch(&mut document);
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| StoreError::Write {
-                path: path.to_path_buf(),
-                message: error.to_string(),
-            })?;
-        }
-
-        let temporary = path.with_extension("toml.tmp");
-        {
-            let mut file =
-                std::fs::File::create(&temporary).map_err(|error| StoreError::Write {
-                    path: temporary.clone(),
-                    message: error.to_string(),
-                })?;
-            file.write_all(document.to_string().as_bytes())
-                .map_err(|error| StoreError::Write {
-                    path: temporary.clone(),
-                    message: error.to_string(),
-                })?;
-            file.sync_all().map_err(|error| StoreError::Write {
-                path: temporary.clone(),
-                message: error.to_string(),
-            })?;
-        }
-        std::fs::rename(&temporary, path).map_err(|error| StoreError::Write {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        })
+        atomic_write(path, document.to_string().as_bytes())
     }
 
     /// Переносит значения конфигурации в документ.
@@ -275,8 +263,12 @@ impl Config {
     /// Читает значения конфигурации из документа.
     fn from_document(document: &DocumentMut) -> Self {
         let mut config = Self::default();
-        if let Some(version) = document.get("schema_version").and_then(Item::as_integer) {
-            config.schema_version = version as u32;
+        if let Some(version) = document
+            .get("schema_version")
+            .and_then(Item::as_integer)
+            .and_then(|value| u32::try_from(value).ok())
+        {
+            config.schema_version = version;
         }
         if let Some(ui) = document.get("ui").and_then(Item::as_table_like) {
             if let Some(theme) = ui.get("theme").and_then(Item::as_str) {
@@ -301,10 +293,10 @@ impl Config {
         if let Some(playback) = document.get("playback").and_then(Item::as_table_like) {
             // Громкость вне 0.0…1.0 и не-число — значение по умолчанию: файл
             // читается, а не отбрасывается целиком (docs/06-persistence.md, §6).
-            if let Some(volume) = playback.get("volume").and_then(number_of) {
-                if volume.is_finite() {
-                    config.playback.volume = volume.clamp(0.0, 1.0);
-                }
+            if let Some(volume) = playback.get("volume").and_then(number_of)
+                && volume.is_finite()
+            {
+                config.playback.volume = volume.clamp(0.0, 1.0);
             }
             if let Some(shuffle) = playback.get("shuffle").and_then(Item::as_bool) {
                 config.playback.shuffle = shuffle;
@@ -376,7 +368,7 @@ fn section_mut<'a>(table: &'a mut Table, name: &str) -> &'a mut Table {
         }
         table.insert_formatted(&Key::new(name), Item::Table(section));
     }
-    if !table.contains_key(name) {
+    if !matches!(table.get(name), Some(Item::Table(_))) {
         table.insert_formatted(&Key::new(name), Item::Table(Table::new()));
     }
     table
@@ -396,19 +388,32 @@ fn read_window(document: &DocumentMut, name: &str) -> WindowConfig {
         return WindowConfig::default();
     };
     WindowConfig {
-        x: window.get("x").and_then(number_of),
-        y: window.get("y").and_then(number_of),
-        w: window.get("w").and_then(number_of),
-        h: window.get("h").and_then(number_of),
+        x: window
+            .get("x")
+            .and_then(number_of)
+            .filter(|v| v.is_finite()),
+        y: window
+            .get("y")
+            .and_then(number_of)
+            .filter(|v| v.is_finite()),
+        w: window
+            .get("w")
+            .and_then(number_of)
+            .filter(|v| v.is_finite() && *v > 0.0),
+        h: window
+            .get("h")
+            .and_then(number_of)
+            .filter(|v| v.is_finite() && *v > 0.0),
     }
 }
 
 /// Значение TOML: целое без дробной части, иначе — дробное.
 fn number(raw: f32) -> toml_edit::Item {
-    if raw.fract() == 0.0 {
-        value(raw as i64)
+    let safe = if raw.is_finite() { raw } else { 0.0 };
+    if safe.fract() == 0.0 && safe.abs() < 9_007_199_254_740_992.0 {
+        value(safe as i64)
     } else {
-        value(raw as f64)
+        value(safe as f64)
     }
 }
 

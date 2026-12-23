@@ -6,12 +6,12 @@
 //! а вызывающий получает ошибку и решает сам, что делать: приложение обязано
 //! запуститься с пустым списком пресетов.
 
-use std::io::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::StoreError;
+use crate::io::{atomic_write, backup_path, read_limited};
 
 /// Версия схемы `eq_presets.json` (ADR-0024).
 pub const EQ_PRESETS_SCHEMA_VERSION: u32 = 1;
@@ -59,30 +59,16 @@ struct PresetFile {
 /// большой) или неизвестная версия схемы откладываются в `.bak`, а
 /// вызывающий получает ошибку и продолжает с пустым списком.
 pub fn load_presets(path: &Path) -> Result<Vec<PresetEntry>, StoreError> {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // Файла нет — пресетов ещё не сохраняли.
-            return Ok(Vec::new());
+    let oversized = format!("файл больше {MAX_FILE_BYTES} байт — пресеты повреждены");
+    let text = match read_limited(path, MAX_FILE_BYTES, &oversized) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(Vec::new()),
+        Err(error @ StoreError::Parse { .. }) => {
+            backup(path);
+            return Err(error);
         }
-        Err(error) => {
-            return Err(StoreError::Read {
-                path: path.to_path_buf(),
-                message: error.to_string(),
-            });
-        }
+        Err(error) => return Err(error),
     };
-    if metadata.len() > MAX_FILE_BYTES {
-        backup(path);
-        return Err(StoreError::Parse {
-            path: path.to_path_buf(),
-            message: format!("файл больше {MAX_FILE_BYTES} байт — пресеты повреждены"),
-        });
-    }
-    let text = std::fs::read_to_string(path).map_err(|error| StoreError::Read {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
     let file: PresetFile = match serde_json::from_str(&text) {
         Ok(file) => file,
         Err(error) => {
@@ -122,38 +108,12 @@ pub fn save_presets(path: &Path, presets: &[PresetEntry]) -> Result<(), StoreErr
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| StoreError::Write {
-            path: path.to_path_buf(),
-            message: error.to_string(),
-        })?;
-    }
-
-    let temporary = path.with_extension("json.tmp");
-    {
-        let mut file = std::fs::File::create(&temporary).map_err(|error| StoreError::Write {
-            path: temporary.clone(),
-            message: error.to_string(),
-        })?;
-        file.write_all(&bytes).map_err(|error| StoreError::Write {
-            path: temporary.clone(),
-            message: error.to_string(),
-        })?;
-        file.sync_all().map_err(|error| StoreError::Write {
-            path: temporary.clone(),
-            message: error.to_string(),
-        })?;
-    }
-    std::fs::rename(&temporary, path).map_err(|error| StoreError::Write {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })
+    atomic_write(path, &bytes)
 }
 
 /// Отложить повреждённый файл: `eq_presets.json` → `eq_presets.json.bak`.
 fn backup(path: &Path) {
-    let _ = std::fs::rename(path, path.with_extension("json.bak"));
+    let _ = std::fs::rename(path, backup_path(path));
 }
 
 /// Нормализовать список пресетов: имена, полосы, дубликаты и лимит.

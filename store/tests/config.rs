@@ -296,3 +296,51 @@ energy_saving = true
     let loaded = Config::load(&path).expect("конфиг читается повторно");
     assert!(loaded.ui.energy_saving);
 }
+
+#[test]
+fn save_recovers_when_section_is_not_a_table() {
+    let dir = temp_dir("save_recovers_when_section_is_not_a_table");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 2
+ui = \"dark\"
+[[playback]]
+volume = 0.5
+windows = true
+",
+    )
+    .expect("файл записывается");
+
+    let config = Config::load(&path).expect("валидный TOML загружается");
+    config
+        .save(&path)
+        .expect("сохранение не паникует на скалярной/массивной секции");
+
+    let reloaded = Config::load(&path).expect("повторная загрузка работает");
+    assert_eq!(reloaded.ui.theme, config.ui.theme);
+}
+
+#[test]
+fn non_finite_and_negative_window_geometry_are_ignored() {
+    let dir = temp_dir("non_finite_and_negative_window_geometry_are_ignored");
+    let path = dir.join("config.toml");
+    fs::write(
+        &path,
+        "schema_version = 2
+
+[windows.playlist]
+x = nan
+y = inf
+w = inf
+h = -100
+",
+    )
+    .expect("файл записывается");
+
+    let config = Config::load(&path).expect("конфиг читается");
+    assert_eq!(config.windows.playlist.x, None);
+    assert_eq!(config.windows.playlist.y, None);
+    assert_eq!(config.windows.playlist.w, None);
+    assert_eq!(config.windows.playlist.h, None);
+}
