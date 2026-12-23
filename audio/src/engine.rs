@@ -688,6 +688,12 @@ struct DecoderState {
     /// Кольцо pre-roll начали наполнять заново: флаги кольца сброшены, а
     /// прежние кадры выброшены.
     prefill_started: bool,
+    /// Отложенный запрос `Prefetch`, пришедший во время `Transport::Loading`.
+    ///
+    /// Файл следующего трека открывается и декодируется только после того, как
+    /// текущий трек начал играть: двойной клик не ждёт открытия двух файлов и
+    /// создания двух ресемплеров подряд.
+    pending_prefetch: Option<TrackSource>,
 }
 
 /// Состояние, общее для декодер-потока, RT-колбэка и движка.
@@ -962,36 +968,17 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
 
         // 2. Декодирование — пока кольцо не заполнено. Пока кольцо не сброшено
         //    декодировать нельзя: в кольце может лежать хвост прошлого трека.
+        let mut loading_progress = false;
         if shared.flushed() {
-            // 2a. Pre-roll следующего трека: кольцо заполняется, пока играет
-            //     текущий. Наполнять можно, только когда роли колец совпали:
-            //     иначе в кольцо, из которого ещё читает колбэк, попал бы
-            //     начальный кусок следующего трека.
-            let active = shared.active.load(Ordering::Relaxed);
-            if active == write_ring {
-                let prefill = if write_ring == 0 {
-                    &mut prefill_producer
-                } else {
-                    &mut producer
-                };
-                fill_prefill(
-                    &mut state,
-                    prefill,
-                    channels,
-                    &shared,
-                    1 - active,
-                    &events,
-                    &events_in,
-                );
-            }
-            // 2b. Текущий трек — в своё кольцо.
+            // 2a. Текущий трек — в своё кольцо с приоритетом перед pre-roll:
+            //     во время старта трек обязан добрать `PREFILL_FRAMES` первым.
             {
                 let current = if write_ring == 0 {
                     &mut producer
                 } else {
                     &mut prefill_producer
                 };
-                decode_step(
+                loading_progress = decode_step(
                     &mut state,
                     current,
                     &decoded,
@@ -1001,6 +988,40 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
                     &events,
                     &events_in,
                 );
+            }
+            // Как только текущий трек начал играть (или кончился раньше
+            // prefill), открываем отложенный `Prefetch` следующего трека.
+            let ready_for_prefetch = state.as_ref().is_some_and(|current| {
+                current.transport != Transport::Loading || current.source_eof
+            });
+            if ready_for_prefetch {
+                let pending_source = state
+                    .as_mut()
+                    .and_then(|current| current.pending_prefetch.take());
+                if let Some(source) = pending_source {
+                    apply_prefetch(source, &mut state, &shared, &events, &events_in);
+                }
+                // 2b. Pre-roll следующего трека: кольцо заполняется, когда
+                //     текущий уже играет и роли колец совпали — иначе в кольцо,
+                //     из которого ещё читает колбэк, попал бы начальный кусок
+                //     следующего трека.
+                let active = shared.active.load(Ordering::Relaxed);
+                if active == write_ring {
+                    let prefill = if write_ring == 0 {
+                        &mut prefill_producer
+                    } else {
+                        &mut producer
+                    };
+                    fill_prefill(
+                        &mut state,
+                        prefill,
+                        channels,
+                        &shared,
+                        1 - active,
+                        &events,
+                        &events_in,
+                    );
+                }
             }
             // Источник текущего трека исчерпан: колбэк узнаёт об этом флагом
             // и не считает пустое кольцо голоданием.
@@ -1122,6 +1143,17 @@ fn decoder_loop(context: DecoderContext, mut backend: Box<dyn OutputBackend>) {
         }
 
         // 5. Пауза между итерациями: декодер-поток не крутится вхолостую.
+        //    Пока текущий трек набирает prefill и делает прогресс, паузу не
+        //    берём — заполняем кольцо подряд, без лишних задержек `IDLE_WAIT`.
+        if loading_progress
+            && state.as_ref().is_some_and(|current| {
+                current.transport == Transport::Loading
+                    && current.pending.is_empty()
+                    && !current.source_eof
+            })
+        {
+            continue;
+        }
         //    Ждём команду в канале команд с таймаутом `IDLE_WAIT` (2 мс):
         //    таймаут нужен, чтобы вовремя проверить флаг «пора остановиться»
         //    (docs/03-architecture.md, §2).
@@ -1351,6 +1383,9 @@ fn frames_used(ring: usize, producer: &RingProducer, prefill_producer: &RingProd
 }
 
 /// Декодировать очередной блок и записать его в кольцо.
+///
+/// Возвращает `true`, если в кольцо удалось дописать кадры (признак прогресса
+/// при наборе prefill).
 // Восемь аргументов — части одного контекста декодер-потока (состояние,
 // кольцо, счётчик, спектр, общий контекст и канал событий); структура-обёртка
 // только раздувает сигнатуры вызовов.
@@ -1364,33 +1399,29 @@ fn decode_step(
     shared: &Shared,
     events: &Sender<Event>,
     events_in: &Receiver<Event>,
-) {
+) -> bool {
     let Some(current) = state.as_mut() else {
-        return;
+        return false;
     };
     // 1. Хвост прошлого блока, не поместившийся в кольцо.
-    let written = flush_pending(producer, &mut current.pending, channels);
+    let mut written = flush_pending(producer, &mut current.pending, channels);
     decoded.fetch_add(written as u64, Ordering::Relaxed);
 
     // 2. Prefill: звук начинается, только когда в кольце есть запас кадров.
-    if current.transport == Transport::Loading && producer.frames_used() >= PREFILL_FRAMES {
-        current.transport = Transport::Playing;
-        shared.mode.store(RING_PLAY, Ordering::Release);
-        send_event(events, events_in, Event::StateChanged(Transport::Playing));
-    }
+    maybe_start_playing(current, producer, shared, events, events_in);
 
     if !current.pending.is_empty() {
         // Кольцо полно — блок уйдёт в кольцо позже.
-        return;
+        return written > 0;
     }
     if current.transport != Transport::Playing && current.transport != Transport::Loading {
-        return;
+        return written > 0;
     }
     if current.source_eof {
         // Источник исчерпан: новых кадров не будет — ждём, пока кольцо
         // допишется. После перемотки флаг сбрасывается, и трек снова
         // играет (`docs/04-audio.md`, §2).
-        return;
+        return written > 0;
     }
 
     // 3. Новый блок — когда предыдущий ушёл целиком.
@@ -1407,8 +1438,12 @@ fn decode_step(
                     send_event(events, events_in, Event::Spectrum { bins });
                 }
             }
-            let written = flush_pending(producer, &mut current.pending, channels);
-            decoded.fetch_add(written as u64, Ordering::Relaxed);
+            let added = flush_pending(producer, &mut current.pending, channels);
+            decoded.fetch_add(added as u64, Ordering::Relaxed);
+            written += added;
+            // Если блок только что добрал `PREFILL_FRAMES`, переходим в
+            // `Playing` сразу, не откладывая до следующей итерации цикла.
+            maybe_start_playing(current, producer, shared, events, events_in);
         }
         Ok(None) => {
             // Источник исчерпан: новых кадров не будет. Событие «трек
@@ -1424,6 +1459,23 @@ fn decode_step(
             shared.mode.store(RING_HOLD, Ordering::Release);
             send_event(events, events_in, Event::StateChanged(Transport::Stopped));
         }
+    }
+    written > 0
+}
+
+/// Перевести состояние из `Loading` в `Playing`, когда в кольце набран запас
+/// кадров `PREFILL_FRAMES`.
+fn maybe_start_playing(
+    current: &mut DecoderState,
+    producer: &RingProducer,
+    shared: &Shared,
+    events: &Sender<Event>,
+    events_in: &Receiver<Event>,
+) {
+    if current.transport == Transport::Loading && producer.frames_used() >= PREFILL_FRAMES {
+        current.transport = Transport::Playing;
+        shared.mode.store(RING_PLAY, Ordering::Release);
+        send_event(events, events_in, Event::StateChanged(Transport::Playing));
     }
 }
 
@@ -1716,8 +1768,12 @@ fn apply(
             }
             // Позиция — точка отсчёта отчёта (при смене устройства она
             // переносится, §4).
-            // Кольцо освобождаем от остатков прошлого трека.
-            shared.request_flush();
+            // Кольцо освобождаем от остатков прошлого трека. У свежего движка
+            // (`state.is_none()`) кольца гарантированно пусты и `mode == RING_HOLD`,
+            // поэтому лишний круг ожидания RT-колбэка для сброса не нужен.
+            if state.is_some() {
+                shared.request_flush();
+            }
             // Состояние фильтров эквалайзера обнуляется: «хвост» прежнего
             // трека в новом не нужен (`docs/04-audio.md`, §7).
             shared.eq.request_reset();
@@ -1757,6 +1813,7 @@ fn apply(
                 ended_sent: false,
                 deferred_next: None,
                 prefill_started: false,
+                pending_prefetch: None,
             });
             send_event(events, events_in, Event::StateChanged(Transport::Loading));
         }
@@ -1794,6 +1851,7 @@ fn apply(
                 current.ended_sent = false;
                 current.deferred_next = None;
                 current.prefill_started = false;
+                current.pending_prefetch = None;
                 current.position_base = Duration::ZERO;
             }
             shared.request_flush();
@@ -1879,44 +1937,17 @@ fn apply(
             shared.ready[1 - active].store(false, Ordering::Relaxed);
         }
         Command::Prefetch { source } => {
-            let decoder = match open_decoder(&source, shared.output_rate, shared) {
-                Ok(decoder) => decoder,
-                Err(err) => {
-                    // Файл не читается: приложение должно узнать об этом
-                    // (`docs/04-audio.md`, §10).
-                    send_event(events, events_in, Event::Error(err));
-                    return;
-                }
-            };
-            let Some(current) = state.as_mut() else {
-                return;
-            };
-            // Переход начался: кольцо pre-roll занято следующим треком, и
-            // новый запрос — это трек после него. Он ждёт своего места.
-            if current.source_eof {
-                current.deferred_next = Some(decoder);
+            if let Some(current) = state.as_mut()
+                && current.transport == Transport::Loading
+                && !current.source_eof
+            {
+                // Текущий трек ещё не начал звучать: откладываем открытие
+                // следующего файла до `Playing`, чтобы не удваивать задержку
+                // старта.
+                current.pending_prefetch = Some(source);
                 return;
             }
-            // Следующий трек готовится в кольце pre-roll. Данные прежнего
-            // pre-roll больше не нужны: приложение сменило выбор, и новый
-            // трек должен играть вместо прежнего.
-            current.next = Some(decoder);
-            current.prefill_pending.clear();
-            current.next_eof = false;
-            current.prefill_started = false;
-            // Готовность прежнего pre-roll сброшена: переход по нему
-            // состояться не должен — в кольце лежат кадры другого трека.
-            //
-            // Кольцо pre-roll берётся по роли: это кольцо, из которого колбэк
-            // не читает. Физический индекс после смены ролей указывал бы на
-            // кольцо текущего трека: сброс уничтожил бы его кадры, а флаги
-            // выбили бы подтверждение «прежний трек доигран».
-            let prefill_ring = 1 - shared.active.load(Ordering::Relaxed);
-            shared.ready[prefill_ring].store(false, Ordering::Relaxed);
-            shared.eof[prefill_ring].store(false, Ordering::Relaxed);
-            // Кольцо освобождает колбэк: пока оно полно прежними кадрами,
-            // новый трек в него не поместится.
-            shared.request_prefill_flush();
+            apply_prefetch(source, state, shared, events, events_in);
         }
         Command::SetEq { bands } => {
             // Колбэк читает параметры без блокировок (INV-3) и сам пересчитывает
@@ -1925,6 +1956,54 @@ fn apply(
         }
         Command::Next | Command::Prev | Command::SetOutput { .. } => {}
     }
+}
+
+/// Открыть следующий трек для pre-roll и запросить сброс кольца pre-roll.
+fn apply_prefetch(
+    source: TrackSource,
+    state: &mut Option<DecoderState>,
+    shared: &Shared,
+    events: &Sender<Event>,
+    events_in: &Receiver<Event>,
+) {
+    let decoder = match open_decoder(&source, shared.output_rate, shared) {
+        Ok(decoder) => decoder,
+        Err(err) => {
+            // Файл не читается: приложение должно узнать об этом
+            // (`docs/04-audio.md`, §10).
+            send_event(events, events_in, Event::Error(err));
+            return;
+        }
+    };
+    let Some(current) = state.as_mut() else {
+        return;
+    };
+    // Переход начался: кольцо pre-roll занято следующим треком, и
+    // новый запрос — это трек после него. Он ждёт своего места.
+    if current.source_eof {
+        current.deferred_next = Some(decoder);
+        return;
+    }
+    // Следующий трек готовится в кольце pre-roll. Данные прежнего
+    // pre-roll больше не нужны: приложение сменило выбор, и новый
+    // трек должен играть вместо прежнего.
+    current.next = Some(decoder);
+    current.prefill_pending.clear();
+    current.next_eof = false;
+    current.prefill_started = false;
+    // Готовность прежнего pre-roll сброшена: переход по нему
+    // состояться не должен — в кольце лежат кадры другого трека.
+    //
+    // Кольцо pre-roll берётся по роли: это кольцо, из которого колбэк
+    // не читает. Физический индекс после смены ролей указывал бы на
+    // кольцо текущего трека: сброс уничтожил бы его кадры, а флаги
+    // выбили бы подтверждение «прежний трек доигран».
+    let prefill_ring = 1 - shared.active.load(Ordering::Relaxed);
+    shared.ready[prefill_ring].store(false, Ordering::Relaxed);
+    shared.eof[prefill_ring].store(false, Ordering::Relaxed);
+    // Кольцо освобождает колбэк: пока оно полно прежними кадрами,
+    // новый трек в него не поместится.
+    shared.request_prefill_flush();
 }
 
 /// Сбросить роли колец и их флаги: новый трек начинается с основного кольца.
@@ -2739,6 +2818,7 @@ mod transition {
             source_eof: false,
             ended_sent: false,
             prefill_started: false,
+            pending_prefetch: None,
         })
     }
 

@@ -1010,7 +1010,7 @@ fn apply_playlist_action(
         }
         PlaylistAction::RowActivated { id } => {
             state.play_track(id);
-            play_current(client, state);
+            play_current(ctx, client, state);
             changed = true;
         }
         PlaylistAction::SelectionMoved { id } => {
@@ -1018,7 +1018,7 @@ fn apply_playlist_action(
             changed = true;
         }
         PlaylistAction::Button(button) => {
-            changed = apply_playlist_button(state, button, client, library);
+            changed = apply_playlist_button(ctx, state, button, client, library);
         }
         PlaylistAction::Import(choice) => {
             // Пункт меню импорта: открыть своё нативное окно ОС — выбор файлов
@@ -1059,6 +1059,7 @@ fn apply_playlist_action(
                 if let Err(error) = client.send(Command::Stop) {
                     tracing::warn!("команда остановки не доставлена: {error}");
                 }
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
             changed = true;
         }
@@ -1111,7 +1112,7 @@ fn apply_context_action(
     match action {
         ContextAction::Play => {
             state.play_track(menu.track);
-            play_current(client, state);
+            play_current(ctx, client, state);
         }
         ContextAction::PlayNext => {
             state.enqueue_play_next(menu.track);
@@ -1130,7 +1131,7 @@ fn apply_context_action(
                 ctx.copy_text(track.path.display().to_string());
             }
         }
-        ContextAction::Remove => remove_selected_tracks(state, client),
+        ContextAction::Remove => remove_selected_tracks(ctx, state, client),
         ContextAction::Properties => state.open_properties(menu.track),
         ContextAction::ClearList => state.open_clear_confirm(),
     }
@@ -1140,6 +1141,7 @@ fn apply_context_action(
 ///
 /// `true` — состояние изменилось, список надо перерисовать.
 fn apply_playlist_button(
+    ctx: &egui::Context,
     state: &mut AppState,
     button: PlaylistButton,
     client: &Arc<Mutex<AudioClient>>,
@@ -1166,7 +1168,7 @@ fn apply_playlist_button(
         }
         // «− ФАЙЛ» и `Delete`: убрать выделенное из списка, без подтверждения.
         PlaylistButton::Remove => {
-            remove_selected_tracks(state, client);
+            remove_selected_tracks(ctx, state, client);
             true
         }
         // «ВСЕ» — выделить все треки: то же, что `Ctrl+A`
@@ -1183,7 +1185,7 @@ fn apply_playlist_button(
         // `Enter`: играть выделенное.
         PlaylistButton::Play => {
             if state.play_selected().is_some() {
-                play_current(client, state);
+                play_current(ctx, client, state);
                 true
             } else {
                 false
@@ -1196,7 +1198,11 @@ fn apply_playlist_button(
 
 /// Убрать выделенное из списка; удаление играющего трека останавливает
 /// воспроизведение (`docs/05-playlist.md`, §8).
-fn remove_selected_tracks(state: &mut AppState, client: &Arc<Mutex<AudioClient>>) {
+fn remove_selected_tracks(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    client: &Arc<Mutex<AudioClient>>,
+) {
     let removes_current = state
         .playlist
         .current()
@@ -1205,13 +1211,19 @@ fn remove_selected_tracks(state: &mut AppState, client: &Arc<Mutex<AudioClient>>
     if removes_current {
         let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
         audio_client::stop_playback(&mut client, state);
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
 }
 
 /// Загрузить играющий трек и запустить воспроизведение.
-fn play_current(client: &Arc<Mutex<AudioClient>>, state: &mut AppState) {
+///
+/// Вызывается из окна плейлиста — дочернего вьюпорта: будим корневой вьюпорт,
+/// чтобы `PlayerApp::update` сразу забрал события движка (`Loaded`/`Playing`)
+/// и запросил обложку, не дожидаясь таймера сессии или движения мыши.
+fn play_current(ctx: &egui::Context, client: &Arc<Mutex<AudioClient>>, state: &mut AppState) {
     let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
     audio_client::load_current(&mut client, state);
+    ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// Применить поисковый запрос, если пришло время.
@@ -1871,6 +1883,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
         let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
         audio_client::toggle_mute(&mut client, &mut guard);
         ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
     if dismiss {
         let was_about = {
@@ -2271,7 +2284,13 @@ mod tests {
         let mut state = AppState::default();
         let (client, library) = clients();
 
-        let changed = apply_playlist_button(&mut state, PlaylistButton::Add, &client, &library);
+        let changed = apply_playlist_button(
+            &egui::Context::default(),
+            &mut state,
+            PlaylistButton::Add,
+            &client,
+            &library,
+        );
 
         assert!(changed, "состояние изменилось");
         assert!(state.import_menu, "меню импорта не открыто");
@@ -2286,7 +2305,13 @@ mod tests {
         state.start_scan();
         let (client, library) = clients();
 
-        let changed = apply_playlist_button(&mut state, PlaylistButton::Add, &client, &library);
+        let changed = apply_playlist_button(
+            &egui::Context::default(),
+            &mut state,
+            PlaylistButton::Add,
+            &client,
+            &library,
+        );
 
         assert!(changed, "состояние изменилось");
         assert!(!state.scan.is_running(), "обход не остановлен");
@@ -2349,7 +2374,13 @@ mod tests {
         let mut state = state_with_two_tracks();
         let (client, library) = clients();
 
-        let changed = apply_playlist_button(&mut state, PlaylistButton::All, &client, &library);
+        let changed = apply_playlist_button(
+            &egui::Context::default(),
+            &mut state,
+            PlaylistButton::All,
+            &client,
+            &library,
+        );
 
         assert!(changed, "состояние изменилось");
         assert_eq!(

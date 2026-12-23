@@ -76,6 +76,25 @@ const PLAYLIST_FOLLOW_WAIT: Duration = Duration::from_millis(300);
 /// после движения мыши (`docs/05-playlist.md`, §2).
 pub const LIBRARY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Как часто приложение просыпается, пока аудио-движок запускает трек.
+///
+/// События `Loaded` и `StateChanged(Playing)` приходят из декодер-потока
+/// между кадрами, а `audio` не знает про `egui` (`docs/03-architecture.md`, §1).
+/// Пока трек не перешёл в `Playing`, 30 Гц-таймер спектра ещё не работает —
+/// без этого опроса главное окно ждало бы таймера сохранения сессии (2 с)
+/// или движения мыши.
+pub const AUDIO_POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Попросить перерисовку, пока аудио-движок запускает воспроизведение.
+///
+/// Опрос просит **корневой** вьюпорт: там `PlayerApp::update` забирает
+/// события движка через `client.pump`.
+pub fn request_audio_wake_up(ctx: &egui::Context, client: &AudioClient, state: &AppState) {
+    if client.is_busy(state) {
+        ctx.request_repaint_after_for(AUDIO_POLL_INTERVAL, ViewportId::ROOT);
+    }
+}
+
 /// Попросить перерисовку, пока в io-пуле есть незавершённая работа.
 ///
 /// Перерисовка просит **корневой** вьюпорт: там насос пула, который забирает
@@ -597,6 +616,17 @@ impl App for PlayerApp {
             &self.client,
             &self.library,
         );
+        // После обработки ввода в окне проигрывателя (клик Play/Next/Prev)
+        // или команд из дочернего окна плейлиста движок может готовить трек:
+        // просыпаемся, пока не придут `Loaded`/`Playing` (или ошибка).
+        {
+            let state = lock(&self.state);
+            let client = self
+                .client
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            request_audio_wake_up(ctx, &client, &state);
+        }
         // Смена трека происходит и в корневом проходе (окончание трека,
         // медиа-клавиши, кнопки плеера): окно плейлиста надо разбудить,
         // чтобы оно прокрутилось к новой строке и выделило её
