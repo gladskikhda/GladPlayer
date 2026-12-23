@@ -68,17 +68,17 @@ fn footer_matches_spec() {
     assert_eq!(playlist::BUTTON_GAP, 4.0, "зазор между значками");
     assert_eq!(
         playlist::BUTTON_ADD_RIGHT_OFFSET,
-        92.0,
+        64.0,
         "правый край хит-зоны «добавить»"
     );
     assert_eq!(
         playlist::BUTTON_REMOVE_RIGHT_OFFSET,
-        64.0,
+        36.0,
         "правый край хит-зоны «удалить»"
     );
     assert_eq!(
         playlist::BUTTON_ALL_RIGHT_OFFSET,
-        36.0,
+        8.0,
         "правый край хит-зоны «выделить всё»"
     );
     assert_eq!(playlist::IMPORT_MENU_W, 140.0, "ширина меню импорта");
@@ -110,18 +110,28 @@ fn right_columns_follow_window_width() {
     let row = width - playlist::ROW_DURATION_RIGHT_OFFSET;
     assert_eq!(row, 406.0, "правый край длительности строки при ширине 420");
     let add = width - playlist::BUTTON_ADD_RIGHT_OFFSET;
-    assert_eq!(add, 328.0, "правый край хит-зоны «добавить» при ширине 420");
+    assert_eq!(add, 356.0, "правый край хит-зоны «добавить» при ширине 420");
     let remove = width - playlist::BUTTON_REMOVE_RIGHT_OFFSET;
     assert_eq!(
-        remove, 356.0,
+        remove, 384.0,
         "правый край хит-зоны «удалить» при ширине 420"
     );
     let all = width - playlist::BUTTON_ALL_RIGHT_OFFSET;
-    assert_eq!(all, 384.0, "правый край хит-зоны «выделить всё» при 420");
+    assert_eq!(all, 412.0, "правый край хит-зоны «выделить всё» при 420");
     let counter = width / 2.0;
     assert_eq!(
         counter, 210.0,
         "центр счётчика по горизонтали при ширине 420"
+    );
+}
+
+/// Зазор последнего значка до правого края равен нижнему (L-5, M5-R11).
+#[test]
+fn footer_button_margins_match_the_bottom_one() {
+    assert_eq!(
+        playlist::BUTTON_ALL_RIGHT_OFFSET,
+        playlist::FOOTER_BOTTOM_OFFSET,
+        "правый зазор значков равен нижнему"
     );
 }
 
@@ -410,30 +420,53 @@ fn dividers_are_at_spec_position() {
     assert_near(ys[0], footer, "разделитель подвала");
 }
 
-/// C22: первая строка начинается на `y 31`; номер, строка 1, строка 2
-/// (альбом) и длительность стоят на своих местах (§4.1).
+/// Базовая линия нарисованного текста в координатах окна.
+///
+/// `Glyph::pos.y` — базовая линия относительно строки галереи.
+fn text_baseline(shapes: &[egui::Shape], text: &str) -> Option<f32> {
+    shapes.iter().find_map(|shape| match shape {
+        egui::Shape::Text(t) if t.galley.text() == text => {
+            let row = t.galley.rows.first()?;
+            let glyph = row.glyphs.first()?;
+            Some(t.pos.y + row.pos.y + glyph.pos.y)
+        }
+        _ => None,
+    })
+}
+
+/// C22: первая строка начинается на `y 31`; номер, строка 1 и длительность
+/// стоят на одной базовой линии, строка 2 (альбом) — на своей (§4.1).
 #[test]
 fn first_row_is_at_spec_position() {
     let (window, shapes) = draw_playlist();
     let row_height = theme::size::list_row_height(Density::Cozy);
-    let (pos, size) = text_shape(&shapes, "01").expect("номер первой строки не найден");
-    let anchor = right_anchor(pos, size);
-    let x = anchor.x - window.min.x;
-    let line1 = anchor.y - window.min.y;
-    let top = line1 - row_height / 2.0 + playlist::ROW_LINE1_CENTER_OFFSET;
-    assert_near(x, playlist::ROW_NUMBER_X, "правый край номера");
-    assert_near(top, playlist::ROWS_TOP, "верх первой строки");
-    assert_near(
-        line1,
-        top + row_height / 2.0 - playlist::ROW_LINE1_CENTER_OFFSET,
-        "центр строки 1",
-    );
-
     let (pos, size) =
         text_shape(&shapes, "Private Investigations").expect("строка 1 первой строки не найдена");
     let anchor = left_anchor(pos, size);
+    let line1 = anchor.y - window.min.y;
+    let top = line1 - row_height / 2.0 + playlist::ROW_LINE1_CENTER_OFFSET;
     assert_near(anchor.x - window.min.x, playlist::ROW_TITLE_X, "x строки 1");
-    assert_near(anchor.y - window.min.y, line1, "центр строки 1");
+    assert_near(top, playlist::ROWS_TOP, "верх первой строки");
+
+    // Номер и длительность — на базовой линии названия, а не на её центре:
+    // у моно-шрифта базовая линия сидит в строке иначе (M5-R11).
+    let title_baseline = text_baseline(&shapes, "Private Investigations")
+        .expect("базовая линия строки 1 не найдена")
+        - window.min.y;
+
+    let number = text_baseline(&shapes, "01").expect("номер первой строки не найден");
+    assert_near(
+        number - window.min.y,
+        title_baseline,
+        "номер на базовой линии",
+    );
+
+    let duration = text_baseline(&shapes, "6:46").expect("длительность первой строки не найдена");
+    assert_near(
+        duration - window.min.y,
+        title_baseline,
+        "длительность на базовой линии",
+    );
 
     let (pos, size) = text_shape(&shapes, "Alchemy Live").expect("альбом не найден");
     let anchor = left_anchor(pos, size);
@@ -453,10 +486,9 @@ fn first_row_is_at_spec_position() {
     let x = anchor.x - window.min.x;
     let right = playlist::WIDTH - playlist::ROW_DURATION_RIGHT_OFFSET;
     assert_near(x, right, "правый край длительности строки");
-    assert_near(anchor.y - window.min.y, line1, "центр длительности");
 }
 
-/// C22: подвал — значки у правого края (`x 328/356/384`, центры `y h-20`);
+/// C22: подвал — значки у правого края (`x 356/384/412`, центры `y h-20`);
 /// кнопок-надписей с рамкой больше нет (M5-R10).
 #[test]
 fn footer_is_at_spec_position() {

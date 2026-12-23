@@ -314,12 +314,32 @@ fn visible_range_never_leaves_the_list() {
     assert_eq!(negative.start, 0, "смещение вверх не уходит в минус");
 }
 
+/// Базовые линии нарисованных текстов: (содержимое, базовая линия).
+///
+/// `Glyph::pos.y` — базовая линия относительно строки галереи.
+fn baselines(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, f32)> {
+    shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) => {
+                let row = t.galley.rows.first()?;
+                let glyph = row.glyphs.first()?;
+                Some((
+                    t.galley.text().to_owned(),
+                    t.pos.y + row.pos.y + glyph.pos.y,
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// INV-10: при 10 000 строк нарисованы только видимые плюс запас.
 ///
 /// Тест ловит вариант «рисуем все строки»: тогда номеров было бы 10 000.
-/// Заодно — C22: первая строка ниже титульной полосы, её строка 1 — на
-/// высоте спецификации (`H/2 − 7` от верха строки), а область строк
-/// обрезается клип-ректом `y 2…242`.
+/// Заодно — C22: первая строка ниже титульной полосы, её номер стоит на
+/// базовой линии названия (`M5-R11`), а область строк обрезается клип-ректом
+/// `y 31…242`.
 #[test]
 fn draws_only_visible_rows() {
     let range = visible_range(BIG, ROW_H, LIST_H, 0.0);
@@ -339,14 +359,33 @@ fn draws_only_visible_rows() {
 
     let (_, pos, size) = texts
         .iter()
-        .find(|(text, _, _)| text == "01")
-        .expect("номер первой строки не найден");
+        .find(|(text, _, _)| text == "Трек 1")
+        .expect("строка 1 первой строки не найдена");
     let y = pos.y + size.y / 2.0;
     assert!(y >= theme::TITLE_BAR_H, "строка на титульной полосе: {y}");
     near(
         y,
         ROWS_TOP + ROW_H / 2.0 - ROW_LINE1_CENTER_OFFSET,
         "центр строки 1 первой строки",
+    );
+
+    // Номер — на базовой линии названия, а не на её центре: у моно-шрифта
+    // базовая линия сидит в строке иначе (M5-R11).
+    let baselines = baselines(&shapes);
+    let title_baseline = baselines
+        .iter()
+        .find(|(text, _)| text == "Трек 1")
+        .expect("базовая линии строки 1 не найдена")
+        .1;
+    let number_baseline = baselines
+        .iter()
+        .find(|(text, _)| text == "01")
+        .expect("номер первой строки не найден")
+        .1;
+    near(
+        number_baseline,
+        title_baseline,
+        "номер на базовой линии строки 1",
     );
 
     let clip = shapes
@@ -415,13 +454,24 @@ fn scrolled_list_starts_from_the_scrolled_row() {
     );
     assert_eq!(numbers.len(), visible + ROW_OVERSCAN, "столько же строк");
 
-    let (_, pos, size) = texts
+    // Номер первой видимой строки — на базовой линии её названия (M5-R11).
+    let baselines = baselines(&shapes);
+    let title = format!("Трек {}", first_row as u32 + 1);
+    let title_baseline = baselines
         .iter()
-        .find(|(text, _, _)| text == "06")
-        .expect("номер шестой строки не найден");
-    let y = pos.y + size.y / 2.0;
-    let want = ROWS_TOP + first_row as f32 * ROW_H - offset + ROW_H / 2.0 - ROW_LINE1_CENTER_OFFSET;
-    near(y, want, "центр строки 1 первой видимой строки");
+        .find(|(text, _)| text == &title)
+        .expect("базовая линия первой видимой строки не найдена")
+        .1;
+    let number_baseline = baselines
+        .iter()
+        .find(|(text, _)| text == &expected)
+        .expect("номер первой видимой строки не найден")
+        .1;
+    near(
+        number_baseline,
+        title_baseline,
+        "номер на базовой линии первой видимой строки",
+    );
 }
 
 /// Ползунок скроллбара (L-10): ширина 3, минимальная длина 24, у правого
