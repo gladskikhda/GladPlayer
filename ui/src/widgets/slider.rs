@@ -40,12 +40,21 @@ pub struct Band {
     pub value: f32,
 }
 
+/// Зажать значение в `min..=max`, заменяя `NaN`/`±Inf` на `0.0`.
+fn safe_clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        0.0_f32.clamp(min, max)
+    }
+}
+
 /// Прямоугольник заполненной части горизонтальной дорожки.
 ///
 /// Заливка занимает всю высоту дорожки: от её левого верхнего угла до
 /// позиции значения.
 pub fn filled_track(track: Rect, value: f32) -> Rect {
-    let value = value.clamp(0.0, 1.0);
+    let value = safe_clamp(value, 0.0, 1.0);
     let width = track.width() * value;
     Rect::from_min_max(
         track.left_top(),
@@ -55,7 +64,7 @@ pub fn filled_track(track: Rect, value: f32) -> Rect {
 
 /// Центр ползунка горизонтального слайдера.
 pub fn knob_center(track: Rect, value: f32) -> egui::Pos2 {
-    let value = value.clamp(0.0, 1.0);
+    let value = safe_clamp(value, 0.0, 1.0);
     egui::Pos2::new(track.left() + track.width() * value, track.center().y)
 }
 
@@ -66,7 +75,7 @@ pub fn knob_center(track: Rect, value: f32) -> egui::Pos2 {
 /// до низа дорожки, поэтому при отрицательном значении она оказывается
 /// ниже середины, а не схлопывается в ноль.
 pub fn band_fill(track: Rect, value: f32) -> Rect {
-    let value = value.clamp(-1.0, 1.0);
+    let value = safe_clamp(value, -1.0, 1.0);
     let middle = track.center().y;
     let height = track.height() / 2.0;
     let top = middle - value * height;
@@ -104,7 +113,7 @@ pub fn draw_band(ui: &egui::Ui, palette: &Palette, band: &Band) {
 pub(crate) fn draw_band_with_opacity(ui: &egui::Ui, palette: &Palette, band: &Band, opacity: f32) {
     let painter = ui.painter();
     let radius = CornerRadius::same(BAND_WIDTH as u8 / 2);
-    let opacity = opacity.clamp(0.0, 1.0);
+    let opacity = safe_clamp(opacity, 0.0, 1.0);
     painter.rect_filled(
         band.track,
         radius,

@@ -6,7 +6,7 @@ use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Vec2};
 use crate::i18n;
 use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
 use crate::widgets::slider::{self, Band};
-use crate::widgets::text::draw_tracked;
+use crate::widgets::text::{self, draw_tracked};
 
 /// Ширина окна, px.
 pub const WIDTH: f32 = theme::size::EQ_W;
@@ -255,11 +255,19 @@ fn grid_y(origin: Pos2, value: f32) -> f32 {
     let bottom = origin.y + GRID_BOTTOM - theme::TITLE_BAR_H;
     let middle = (top + bottom) / 2.0;
     let half = (bottom - top) / 2.0;
-    middle - value.clamp(-1.0, 1.0) * half
+    let safe = if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    middle - safe * half
 }
 
 /// Значение полосы по вертикальной координате указателя: −1.0..=1.0.
 pub fn value_from_y(origin: Pos2, y: f32) -> f32 {
+    if !y.is_finite() {
+        return 0.0;
+    }
     let top = origin.y + GRID_TOP - theme::TITLE_BAR_H;
     let bottom = origin.y + GRID_BOTTOM - theme::TITLE_BAR_H;
     let middle = (top + bottom) / 2.0;
@@ -470,12 +478,15 @@ fn draw_preset_menu(
                 } else {
                     palette.text_primary
                 };
-                ui.painter().text(
+                let label_max_w = (rect.width() - PRESET_MENU_PAD * 2.0).max(0.0);
+                text::draw_truncated_in(
+                    &ui.painter_at(rect),
                     rect.left_center() + Vec2::new(PRESET_MENU_PAD, 0.0),
                     Align2::LEFT_CENTER,
                     item.label,
                     body_font(TypeScale::body_small()),
                     theme::to_color32(color),
+                    label_max_w,
                 );
                 if interactive && response.clicked() {
                     action = Some(EqAction::SelectPreset(index));
@@ -801,12 +812,20 @@ fn draw_preset(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
         CornerRadius::same(theme::radius::CONTROL as u8),
         theme::to_color32(palette.surface_sunken),
     );
-    painter.text(
+    let preset_max_w = (preset.width()
+        - PRESET_TEXT_PAD
+        - CHEVRON_RIGHT_OFFSET
+        - CHEVRON_STEP
+        - theme::space::SMALL)
+        .max(0.0);
+    text::draw_truncated(
+        ui,
         preset.left_top() + Vec2::new(PRESET_TEXT_PAD, PRESET_HEIGHT / 2.0),
         Align2::LEFT_CENTER,
-        view.preset.to_owned(),
+        view.preset,
         body_font(TypeScale::footnote()),
         theme::to_color32(palette.text_primary),
+        preset_max_w,
     );
     let muted = theme::to_color32(palette.text_muted);
     // Шеврон: ломаная из двух отрезков, как в эталоне
@@ -898,7 +917,7 @@ fn draw_bands(ui: &egui::Ui, palette: &Palette, view: &EqView, origin: Pos2) {
     slider::draw_band_with_opacity(ui, palette, &preamp_band, opacity);
 
     for (index, value) in view.bands.iter().enumerate() {
-        let center = origin.x + BAND_FIRST_X + index as f32 * BAND_STEP;
+        let center = BAND_FIRST_X + index as f32 * BAND_STEP;
         let track = Rect::from_min_max(
             origin + Vec2::new(center - slider::BAND_WIDTH / 2.0, top),
             origin + Vec2::new(center + slider::BAND_WIDTH / 2.0, bottom),

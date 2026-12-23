@@ -272,3 +272,40 @@ fn muted_volume_cross_replaces_the_waves() {
         plain[0]
     );
 }
+
+#[test]
+fn closed_svg_icons_emit_closed_paths() {
+    for icon in [
+        Icon::Play,
+        Icon::Pause,
+        Icon::Prev,
+        Icon::Next,
+        Icon::Volume,
+        Icon::VolumeMuted,
+        Icon::Folder,
+    ] {
+        let color = gladplayer_ui::theme::to_color32(gladplayer_ui::theme::DARK.accent);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::splat(64.0))
+            .build_ui(move |ui| {
+                gladplayer_ui::widgets::icons::draw(
+                    ui,
+                    icon,
+                    egui::Pos2::new(32.0, 32.0),
+                    16.0,
+                    color,
+                );
+            });
+        harness.run();
+        let has_closed = harness.output().shapes.iter().any(|clipped| {
+            matches!(
+                &clipped.shape,
+                egui::Shape::Path(path) if path.closed && is_glyph_color(&clipped.shape, color)
+            )
+        });
+        assert!(
+            has_closed,
+            "иконка {icon:?} с командой Z/z обязана рисовать замкнутый контур"
+        );
+    }
+}

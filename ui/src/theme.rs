@@ -274,7 +274,12 @@ static USER_SCALE: OnceLock<f32> = OnceLock::new();
 
 /// Вызывается один раз при загрузке конфигурации, до создания UI.
 pub fn set_user_scale(v: f32) {
-    let _ = USER_SCALE.set(v.clamp(0.75, 2.0));
+    let safe = if v.is_finite() {
+        v.clamp(0.75, 2.0)
+    } else {
+        1.0
+    };
+    let _ = USER_SCALE.set(safe);
 }
 
 /// Пиксельный размер шрифта с учётом масштаба платформы.

@@ -31,3 +31,24 @@ fn window_buttons_match_spec() {
     assert_eq!(frame::CLOSE_WIDTH, 9.0, "ширина кнопки «закрыть»");
     assert_eq!(frame::BUTTON_HIT, 22.0, "размер хит-зоны кнопок");
 }
+
+#[test]
+fn title_bar_button_hitboxes_do_not_overlap() {
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(420.0, 250.0));
+    let min = frame::button_rect(window, frame::FrameButton::Minimize);
+    let max = frame::button_rect(window, frame::FrameButton::Maximize);
+    let close = frame::button_rect(window, frame::FrameButton::Close);
+
+    assert!(
+        min.right() <= max.left(),
+        "Minimize ({:?}) перекрывает Maximize ({:?})",
+        min,
+        max
+    );
+    assert!(
+        max.right() <= close.left(),
+        "Maximize ({:?}) перекрывает Close ({:?})",
+        max,
+        close
+    );
+}

@@ -179,6 +179,8 @@ fn button_hit_rects_are_centred_on_the_glyphs() {
     ] {
         let rect = button_rect(window, button);
         assert_eq!(rect.center(), egui::pos2(x, y));
-        assert_eq!(rect.size(), egui::vec2(22.0, 22.0));
+        // Ширина ограничена минимальным шагом между центрами кнопок (17 px),
+        // чтобы хит-зоны «Развернуть» и «Закрыть» не перекрывались.
+        assert_eq!(rect.size(), egui::vec2(17.0, 22.0));
     }
 }

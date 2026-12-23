@@ -67,26 +67,39 @@ pub enum FrameButton {
     Close,
 }
 
-/// Прямоугольник хит-зоны кнопки окна: `BUTTON_HIT` вокруг центра глифа.
-///
-/// Координаты — от правого края окна (`docs/02-ui-spec.md`, §1): закрыть —
-/// `w-19 … w-10`, свернуть — `w-56 … w-46`, развернуть — `w-36 … w-27`.
-pub fn button_rect(window: Rect, button: FrameButton) -> Rect {
+/// Горизонтальная ширина хит-зоны кнопок окна: равна минимальному шагу между
+/// центрами «Развернуть» (`w - 31.5`) и «Закрыть» (`w - 14.5`), поэтому
+/// хит-зоны остаются строго по центру глифов и не перекрываются.
+const BUTTON_HIT_W: f32 = 17.0;
+
+/// Центр глифа кнопки окна.
+fn glyph_center(window: Rect, button: FrameButton) -> Pos2 {
     let (right_offset, width) = match button {
         FrameButton::Minimize => (MINIMIZE_RIGHT, MINIMIZE_WIDTH),
         FrameButton::Maximize => (MAXIMIZE_RIGHT, MAXIMIZE_WIDTH),
         FrameButton::Close => (CLOSE_RIGHT, CLOSE_WIDTH),
     };
-    let center = Pos2::new(
+    Pos2::new(
         window.right() - right_offset - width / 2.0,
         window.min.y + TITLE_HEIGHT / 2.0,
-    );
-    Rect::from_center_size(center, Vec2::splat(BUTTON_HIT))
+    )
 }
 
-/// Глиф кнопки: прямоугольник `size` вокруг центра её хит-зоны.
+/// Прямоугольник хит-зоны кнопки окна: симметрично вокруг центра глифа
+/// (`BUTTON_HIT_W × BUTTON_HIT`), без перекрытия между соседними кнопками.
+///
+/// Координаты — от правого края окна (`docs/02-ui-spec.md`, §1): закрыть —
+/// `w-19 … w-10`, свернуть — `w-56 … w-46`, развернуть — `w-36 … w-27`.
+pub fn button_rect(window: Rect, button: FrameButton) -> Rect {
+    Rect::from_center_size(
+        glyph_center(window, button),
+        Vec2::new(BUTTON_HIT_W, BUTTON_HIT),
+    )
+}
+
+/// Глиф кнопки: прямоугольник `size` вокруг центра глифа.
 fn glyph_rect(window: Rect, button: FrameButton, size: Vec2) -> Rect {
-    Rect::from_center_size(button_rect(window, button).center(), size)
+    Rect::from_center_size(glyph_center(window, button), size)
 }
 
 /// Результат отрисовки рамки: ответ зоны перетаскивания и действие кнопки.
@@ -184,12 +197,12 @@ impl WindowFrame {
     }
 
     /// Грип перетаскивания: шесть точек 2×2.
-    fn draw_grip(&self, ui: &egui::Ui, palette: &Palette, _title_rect: Rect) {
+    fn draw_grip(&self, ui: &egui::Ui, palette: &Palette, title_rect: Rect) {
         let color = theme::to_color32(palette.text_muted);
         for row in 0..2 {
             for col in 0..3 {
-                let x = GRIP_LEFT + col as f32 * 3.0;
-                let y = GRIP_TOP + row as f32 * 3.0;
+                let x = title_rect.min.x + GRIP_LEFT + col as f32 * 3.0;
+                let y = title_rect.min.y + GRIP_TOP + row as f32 * 3.0;
                 ui.painter().rect_filled(
                     Rect::from_min_size(Pos2::new(x, y), Vec2::splat(2.0)),
                     CornerRadius::ZERO,
@@ -203,7 +216,7 @@ impl WindowFrame {
     fn draw_title(&self, ui: &egui::Ui, palette: &Palette, title_rect: Rect) {
         text::draw_tracked(
             ui,
-            Pos2::new(TITLE_LEFT, title_rect.center().y),
+            Pos2::new(title_rect.min.x + TITLE_LEFT, title_rect.center().y),
             Align2::LEFT_CENTER,
             &self.title.to_uppercase(),
             theme::body_font(TypeScale::caption()),
@@ -227,11 +240,15 @@ impl WindowFrame {
         let minimize = glyph_rect(
             window,
             FrameButton::Minimize,
-            Vec2::new(MINIMIZE_WIDTH, 1.0),
+            Vec2::new(MINIMIZE_WIDTH, theme::stroke::HAIRLINE),
         );
         let close = glyph_rect(window, FrameButton::Close, Vec2::new(CLOSE_WIDTH, 9.0));
 
-        let minimize_response = self.button(ui, minimize, id_salt(ui, "minimize"));
+        let minimize_response = self.button(
+            ui,
+            button_rect(window, FrameButton::Minimize),
+            id_salt(ui, "minimize"),
+        );
         ui.painter().rect_filled(
             minimize,
             CornerRadius::ZERO,
@@ -249,7 +266,11 @@ impl WindowFrame {
                 FrameButton::Maximize,
                 Vec2::new(MAXIMIZE_WIDTH, 9.0),
             );
-            let response = self.button(ui, maximize, id_salt(ui, "maximize"));
+            let response = self.button(
+                ui,
+                button_rect(window, FrameButton::Maximize),
+                id_salt(ui, "maximize"),
+            );
             let color = if response.hovered() { hover } else { idle };
             ui.painter().rect_stroke(
                 maximize,
@@ -260,7 +281,11 @@ impl WindowFrame {
             maximize_response = Some(response);
         }
 
-        let close_response = self.button(ui, close, id_salt(ui, "close"));
+        let close_response = self.button(
+            ui,
+            button_rect(window, FrameButton::Close),
+            id_salt(ui, "close"),
+        );
         let color = if close_response.hovered() {
             hover
         } else {
@@ -286,9 +311,8 @@ impl WindowFrame {
         }
     }
 
-    /// Хит-зона кнопки по центру глифа.
-    fn button(&self, ui: &egui::Ui, glyph: Rect, id: egui::Id) -> egui::Response {
-        let hit = Rect::from_center_size(glyph.center(), Vec2::splat(BUTTON_HIT));
+    /// Хит-зона кнопки окна.
+    fn button(&self, ui: &egui::Ui, hit: Rect, id: egui::Id) -> egui::Response {
         ui.interact(hit, id, Sense::click())
     }
 }

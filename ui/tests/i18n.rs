@@ -153,3 +153,13 @@ fn the_about_keys_exist_in_both_languages() {
         assert!(!en.is_empty(), "пустая строка en: {key}");
     }
 }
+
+#[test]
+fn placeholder_substitution_is_single_pass() {
+    let rendered = gladplayer_ui::i18n::t_with_for(
+        gladplayer_ui::i18n::Language::Ru,
+        "window.playlist.row_title",
+        &[("artist", "{title}"), ("title", "RealTitle")],
+    );
+    assert_eq!(rendered, "{title} — RealTitle");
+}
