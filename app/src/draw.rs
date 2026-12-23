@@ -4,8 +4,6 @@
 //! в крейте `app` (INV-5): рамка сообщает действие, `windows::outcome_for`
 //! превращает его в решение, `app` его выполняет.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1344,13 +1342,10 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
             .and_then(|track| track.album.clone())
             .unwrap_or_default()
     };
-    let cover = track.and_then(|track| {
-        if state.cover_track != Some(track.id) {
-            return None;
-        }
-        state.album_art.as_ref().map(|image| player::CoverArt {
-            key: track_key(track.id),
-            image,
+    let cover = track.and_then(|_| {
+        state.album_art.as_ref().map(|art| player::CoverArt {
+            key: art.key,
+            image: &art.image,
         })
     });
     PlayerContent {
@@ -1375,13 +1370,6 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
         playlist_open: state.show_playlist,
         error,
     }
-}
-
-/// Ключ кэша обложки по идентификатору трека.
-fn track_key(id: gladplayer_library::TrackId) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    id.hash(&mut hasher);
-    hasher.finish()
 }
 
 /// Параметры файла одной строкой: `MP3, 44.1 кГц, 320 кбит/с, Стерео`.
