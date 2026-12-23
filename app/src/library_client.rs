@@ -220,7 +220,7 @@ impl LibraryClient {
             .map(|track| (track.id, track.path.clone()));
         let Some((id, path)) = current else {
             state.cover_track = None;
-            state.album_art = None;
+            state.set_album_art(None);
             return;
         };
         if state.cover_track == Some(id) {
@@ -230,7 +230,7 @@ impl LibraryClient {
         let Some(pool) = &self.pool else {
             // Пула нет: обложка не придёт никогда, а прежняя относится
             // к другому треку — показывать её нельзя.
-            state.album_art = None;
+            state.set_album_art(None);
             return;
         };
         // Прежняя обложка остаётся до прихода новой: `pump` применит ответ
@@ -279,7 +279,7 @@ impl LibraryClient {
                         self.cover_pending = None;
                     }
                     if state.cover_track == Some(track) {
-                        state.album_art = image;
+                        state.set_album_art(image);
                     }
                 }
             }
@@ -883,19 +883,25 @@ mod tests {
                 state
                     .album_art
                     .as_ref()
-                    .is_some_and(|image| image.width == 10)
+                    .is_some_and(|art| art.image.width == 10)
             }),
             "обложка первого трека не пришла"
         );
+        let first_key = state.album_art.as_ref().expect("обложка загружена").key;
 
-        // Запрос обложки второго трека не зануляет первую: она висит на
-        // экране, пока декодируется новая.
+        // Запрос обложки второго трека не зануляет первую и сохраняет её ключ:
+        // виджет не должен кэшировать старую картинку под ключом нового трека.
         state.playlist.set_current(second);
         client.request_cover(&mut state);
         assert_eq!(
-            state.album_art.as_ref().map(|image| image.width),
+            state.album_art.as_ref().map(|art| art.image.width),
             Some(10),
             "прежняя обложка исчезла до прихода новой"
+        );
+        assert_eq!(
+            state.album_art.as_ref().map(|art| art.key),
+            Some(first_key),
+            "ключ прежней обложки не должен меняться до прихода новой"
         );
         assert_eq!(
             state.cover_track,
@@ -908,9 +914,14 @@ mod tests {
                 state
                     .album_art
                     .as_ref()
-                    .is_some_and(|image| image.width == 20)
+                    .is_some_and(|art| art.image.width == 20)
             }),
             "обложка второго трека не пришла"
+        );
+        assert_ne!(
+            state.album_art.as_ref().map(|art| art.key),
+            Some(first_key),
+            "новая обложка должна получить новый ключ кэша текстуры"
         );
     }
 
@@ -932,7 +943,7 @@ mod tests {
                 state
                     .album_art
                     .as_ref()
-                    .is_some_and(|image| image.width == 10)
+                    .is_some_and(|art| art.image.width == 10)
             }),
             "обложка первого трека не пришла"
         );
@@ -957,11 +968,11 @@ mod tests {
         let mut state = AppState::default();
         let first = state.playlist.push(Path::new("/music/first.mp3"));
         let second = state.playlist.push(Path::new("/music/second.mp3"));
-        state.album_art = Some(CoverImage {
+        state.set_album_art(Some(CoverImage {
             width: 10,
             height: 2,
             rgba: vec![0; 80],
-        });
+        }));
         state.cover_track = Some(first);
         let mut client = LibraryClient::new_null();
 

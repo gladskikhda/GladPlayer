@@ -204,6 +204,21 @@ pub struct WindowDrag {
     pub detached: bool,
 }
 
+/// Декодированная обложка вместе с ключом кэша текстуры.
+///
+/// Ключ привязан к конкретному изображению, а не к `playlist.current()` или
+/// `cover_track`: пока io-пул читает обложку нового трека, на экране остаётся
+/// прежняя картинка (M5-R13), и виджет не должен кэшировать её под ключом
+/// нового трека.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlbumArt {
+    /// Уникальный ключ этого изображения (никогда не `u64::MAX` — этот ключ
+    /// зарезервирован в виджете за логотипом плеера).
+    pub key: u64,
+    /// Декодированное изображение.
+    pub image: CoverImage,
+}
+
 /// Состояние приложения.
 #[derive(Clone, Debug)]
 pub struct AppState {
@@ -285,9 +300,15 @@ pub struct AppState {
     pub sample_rate: Option<u32>,
     /// Число каналов текущего трека.
     pub channels: Option<u8>,
-    /// Обложка текущего трека (декодированная).
-    pub album_art: Option<CoverImage>,
-    /// Трек, для которого запрошена или получена обложка.
+    /// Обложка, показываемая в окне плеера (декодированная, с ключом кэша).
+    ///
+    /// Пока io-пул читает обложку нового трека, здесь остаётся обложка
+    /// прежнего вместе со своим ключом (M5-R13).
+    pub album_art: Option<AlbumArt>,
+    /// Счётчик ревизий обложки: даёт каждому загруженному изображению
+    /// уникальный ключ текстуры.
+    pub cover_revision: u64,
+    /// Трек, для которого запрошена обложка.
     pub cover_track: Option<TrackId>,
     /// Текущие значения спектра для визуализатора (M4-5): 48 бинов 0..=1.
     pub spectrum: [f32; SPECTRUM_BINS],
@@ -435,6 +456,7 @@ impl Default for AppState {
             sample_rate: None,
             channels: None,
             album_art: None,
+            cover_revision: 0,
             cover_track: None,
             spectrum: [0.0; SPECTRUM_BINS],
             spectrum_updated: Instant::now(),
@@ -1222,6 +1244,21 @@ impl AppState {
     /// Отменить подтверждение очистки списка.
     pub fn cancel_clear_confirm(&mut self) {
         self.clear_confirm = false;
+    }
+
+    /// Задать или очистить обложку, выдав новому изображению свежий ключ кэша.
+    pub fn set_album_art(&mut self, image: Option<CoverImage>) {
+        self.album_art = image.map(|image| {
+            self.cover_revision = self.cover_revision.wrapping_add(1);
+            // `u64::MAX` в виджете проигрывателя зарезервирован за логотипом.
+            if self.cover_revision == u64::MAX {
+                self.cover_revision = 0;
+            }
+            AlbumArt {
+                key: self.cover_revision,
+                image,
+            }
+        });
     }
 
     /// Очистить список с записью в стек отмены (D4).
