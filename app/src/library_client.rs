@@ -209,8 +209,10 @@ impl LibraryClient {
 
     /// Запросить обложку для текущего трека, если она ещё не запрошена.
     ///
-    /// Чтение и декодирование идут в io-пуле (INV-4); пока запрос в пути,
-    /// интерфейс показывает логотип плеера.
+    /// Чтение и декодирование идут в io-пуле (INV-4). Пока запрос в пути,
+    /// интерфейс показывает **прежнюю** обложку: смена трека не мигает
+    /// логотипом (M5-R13). Логотип возвращается, когда у нового трека
+    /// обложки нет (пул ответил `None`), список очищен или пула нет.
     pub fn request_cover(&mut self, state: &mut AppState) {
         let current = state
             .playlist
@@ -225,10 +227,15 @@ impl LibraryClient {
             return;
         }
         state.cover_track = Some(id);
-        state.album_art = None;
         let Some(pool) = &self.pool else {
+            // Пула нет: обложка не придёт никогда, а прежняя относится
+            // к другому треку — показывать её нельзя.
+            state.album_art = None;
             return;
         };
+        // Прежняя обложка остаётся до прихода новой: `pump` применит ответ
+        // пула, только если трек к тому моменту всё ещё текущий, — устаревший
+        // ответ чужой обложки состояние не испортит.
         self.cover_pending = Some(id);
         pool.submit_cover(id, path);
     }
@@ -399,7 +406,8 @@ impl LibraryClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gladplayer_library::tags::{TagError, TagInfo};
+    use gladplayer_library::tags::{CoverImage, TagError, TagInfo};
+    use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -421,6 +429,8 @@ mod tests {
         result: Mutex<Result<TagInfo, TagError>>,
         /// Сколько файлов прочитано.
         reads: Mutex<usize>,
+        /// Обложки по путям: ответ на чтение обложки; пути без записи — `None`.
+        covers: Mutex<HashMap<PathBuf, Option<CoverImage>>>,
     }
 
     impl FakeReader {
@@ -429,6 +439,7 @@ mod tests {
             Arc::new(Self {
                 result: Mutex::new(Ok(info)),
                 reads: Mutex::new(0),
+                covers: Mutex::new(HashMap::new()),
             })
         }
 
@@ -437,7 +448,24 @@ mod tests {
             Arc::new(Self {
                 result: Mutex::new(Err(error)),
                 reads: Mutex::new(0),
+                covers: Mutex::new(HashMap::new()),
             })
+        }
+
+        /// Задать обложку файла: шириной отличаем обложки разных треков.
+        fn with_cover(self: &Arc<Self>, path: &Path, width: u32) -> Arc<Self> {
+            self.covers
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(
+                    path.to_path_buf(),
+                    Some(CoverImage {
+                        width,
+                        height: 2,
+                        rgba: vec![0; (width as usize) * 2 * 4],
+                    }),
+                );
+            Arc::clone(self)
         }
 
         /// Сколько файлов прочитано.
@@ -459,6 +487,16 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone()
+        }
+
+        fn read_cover(&self, path: &Path) -> Result<Option<CoverImage>, TagError> {
+            Ok(self
+                .covers
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .get(path)
+                .cloned()
+                .flatten())
         }
     }
 
@@ -824,5 +862,116 @@ mod tests {
             "состояние трека не изменилось"
         );
         assert!(state.error.is_none(), "ошибки быть не должно");
+    }
+
+    /// Смена трека не мигает логотипом: прежняя обложка держится на экране,
+    /// пока io-пул читает новую (M5-R13, `docs/02-ui-spec.md` §2, P-16).
+    #[test]
+    fn the_previous_cover_stays_while_the_new_one_decodes() {
+        let mut state = AppState::default();
+        let first = state.playlist.push(Path::new("/music/first.mp3"));
+        let second = state.playlist.push(Path::new("/music/second.mp3"));
+        let reader = FakeReader::ok(TagInfo::default())
+            .with_cover(Path::new("/music/first.mp3"), 10)
+            .with_cover(Path::new("/music/second.mp3"), 20);
+        let mut client = client(reader);
+
+        state.playlist.set_current(first);
+        client.request_cover(&mut state);
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .album_art
+                    .as_ref()
+                    .is_some_and(|image| image.width == 10)
+            }),
+            "обложка первого трека не пришла"
+        );
+
+        // Запрос обложки второго трека не зануляет первую: она висит на
+        // экране, пока декодируется новая.
+        state.playlist.set_current(second);
+        client.request_cover(&mut state);
+        assert_eq!(
+            state.album_art.as_ref().map(|image| image.width),
+            Some(10),
+            "прежняя обложка исчезла до прихода новой"
+        );
+        assert_eq!(
+            state.cover_track,
+            Some(second),
+            "запрос стоит за новым треком"
+        );
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .album_art
+                    .as_ref()
+                    .is_some_and(|image| image.width == 20)
+            }),
+            "обложка второго трека не пришла"
+        );
+    }
+
+    /// У нового трека обложки нет: логотип возвращается после ответа пула,
+    /// а во время чтения на экране — прежняя обложка.
+    #[test]
+    fn a_coverless_track_clears_the_stale_cover_when_the_pool_answers() {
+        let mut state = AppState::default();
+        let first = state.playlist.push(Path::new("/music/first.mp3"));
+        let second = state.playlist.push(Path::new("/music/second.mp3"));
+        let reader =
+            FakeReader::ok(TagInfo::default()).with_cover(Path::new("/music/first.mp3"), 10);
+        let mut client = client(reader);
+
+        state.playlist.set_current(first);
+        client.request_cover(&mut state);
+        assert!(
+            pump_until(&mut client, &mut state, |state| {
+                state
+                    .album_art
+                    .as_ref()
+                    .is_some_and(|image| image.width == 10)
+            }),
+            "обложка первого трека не пришла"
+        );
+
+        state.playlist.set_current(second);
+        client.request_cover(&mut state);
+        assert!(
+            state.album_art.is_some(),
+            "прежняя обложка должна оставаться, пока пул читает"
+        );
+
+        assert!(
+            pump_until(&mut client, &mut state, |state| state.album_art.is_none()),
+            "ответ пула «обложки нет» не вернул логотип"
+        );
+    }
+
+    /// Клиент без пула не оставляет на экране обложку прежнего трека:
+    /// новая никогда не придёт.
+    #[test]
+    fn a_client_without_a_pool_does_not_keep_a_stale_cover() {
+        let mut state = AppState::default();
+        let first = state.playlist.push(Path::new("/music/first.mp3"));
+        let second = state.playlist.push(Path::new("/music/second.mp3"));
+        state.album_art = Some(CoverImage {
+            width: 10,
+            height: 2,
+            rgba: vec![0; 80],
+        });
+        state.cover_track = Some(first);
+        let mut client = LibraryClient::new_null();
+
+        state.playlist.set_current(second);
+        client.request_cover(&mut state);
+
+        assert!(
+            state.album_art.is_none(),
+            "без пула прежняя обложка должна уступить место логотипу"
+        );
+        assert_eq!(state.cover_track, Some(second));
     }
 }
