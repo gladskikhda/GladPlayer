@@ -58,12 +58,14 @@ pub const BUTTON_SIZE: f32 = 24.0;
 /// Кнопки-значки: зазор между хит-зонами (L-5), шаг 28.
 pub const BUTTON_GAP: f32 = 4.0;
 /// Значок «добавить»: отступ правого края хит-зоны от правого края окна (L-5).
-pub const BUTTON_ADD_RIGHT_OFFSET: f32 = 92.0;
+///
+/// Зазор значков до правого края равен нижнему — 8 px (M5-R11).
+pub const BUTTON_ADD_RIGHT_OFFSET: f32 = 64.0;
 /// Значок «удалить»: отступ правого края хит-зоны от правого края окна (L-5).
-pub const BUTTON_REMOVE_RIGHT_OFFSET: f32 = 64.0;
+pub const BUTTON_REMOVE_RIGHT_OFFSET: f32 = 36.0;
 /// Значок «выделить всё»: отступ правого края хит-зоны от правого края окна
 /// (L-5).
-pub const BUTTON_ALL_RIGHT_OFFSET: f32 = 36.0;
+pub const BUTTON_ALL_RIGHT_OFFSET: f32 = 8.0;
 /// Меню импорта: ширина карточки (§7).
 pub const IMPORT_MENU_W: f32 = 140.0;
 /// Меню импорта: высота пункта (§7).

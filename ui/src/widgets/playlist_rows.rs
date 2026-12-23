@@ -150,6 +150,25 @@ pub fn album_max_width(width: f32) -> f32 {
     (width - ROW_TITLE_X - theme::space::MEDIUM).max(0.0)
 }
 
+/// Смещение базовой линии текста от вертикального центра его галереи, px.
+///
+/// egui центрирует галерею по полной высоте строки (ascent+descent), а
+/// базовая линия у разных шрифтов сидит на разной высоте: у моно-шрифта
+/// иначе, чем у пропорционального. Номер и длительность выравниваются по
+/// базовой линии строки 1 (`docs/02-ui-spec.md` §4.1, M5-R11) — виджету
+/// нужна именно эта величина, а не центр строки-бокса.
+pub fn baseline_offset(fonts: &egui::text::Fonts, text: &str, font: egui::FontId) -> f32 {
+    let galley = fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
+    let Some(row) = galley.rows.first() else {
+        return 0.0;
+    };
+    let Some(glyph) = row.glyphs.first() else {
+        return 0.0;
+    };
+    let baseline = row.pos.y + glyph.pos.y;
+    baseline - galley.rect.height() / 2.0
+}
+
 /// Высота области списка в окне высотой `height`, px.
 ///
 /// Область списка — от `ROWS_TOP` до разделителя подвала. Формула одна на
@@ -367,6 +386,16 @@ pub fn draw_rows(
     // при ресайзе, поэтому координата считается от ширины.
     let duration_x = origin.x + width - ROW_DURATION_RIGHT_OFFSET;
 
+    // Номер и длительность стоят на базовой линии строки 1 (§4.1, M5-R11):
+    // egui центрирует галерею по высоте строки, а базовая линия моно-шрифта
+    // сидит в ней иначе, чем у пропорционального — без поправки цифры
+    // уезжают от названия. Поправка одна на кадр: она зависит только от
+    // шрифтов, а не от текста строки.
+    let mono_shift = ui.ctx().fonts(|fonts| {
+        baseline_offset(fonts, "0", body_font(TypeScale::body_small()))
+            - baseline_offset(fonts, "0", mono_font(TypeScale::mono_caption()))
+    });
+
     for (offset, row) in rows.iter().take(limit).enumerate() {
         // Номер строки в содержимом: срез начинается с `first_row`.
         let index = scroll.first_row + offset;
@@ -461,7 +490,7 @@ pub fn draw_rows(
         let line1_y = center.y - ROW_LINE1_CENTER_OFFSET;
         let line2_y = center.y + ROW_LINE2_CENTER_OFFSET;
         painter.text(
-            Pos2::new(origin.x + ROW_NUMBER_X, line1_y),
+            Pos2::new(origin.x + ROW_NUMBER_X, line1_y + mono_shift),
             Align2::RIGHT_CENTER,
             format!("{:02}", row.number),
             mono_font(TypeScale::mono_caption()),
@@ -528,7 +557,7 @@ pub fn draw_rows(
             },
         };
         painter.text(
-            Pos2::new(duration_x, line1_y),
+            Pos2::new(duration_x, line1_y + mono_shift),
             Align2::RIGHT_CENTER,
             duration_text,
             duration_font,
