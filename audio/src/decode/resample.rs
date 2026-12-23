@@ -34,6 +34,16 @@ const OVERSAMPLING: usize = 256;
 /// (docs/04-audio.md, §3).
 const MAX_RELATIVE_RATIO: f64 = 1.0;
 
+/// Предельные частоты дискретизации для ресемплера, Гц.
+///
+/// Ограничивают экстремальные соотношения на битых файлах (например, 1 Гц →
+/// 48 000 Гц), которые потребовали бы сотни мегабайт на буферы фильтра.
+const MIN_SAMPLE_RATE: u32 = 4_000;
+const MAX_SAMPLE_RATE: u32 = 768_000;
+
+/// Предельное число шагов досылания хвоста фильтра в [`Resampler::flush`].
+const MAX_FLUSH_STEPS: usize = 16;
+
 /// Фильтр `rubato`: качественный sinc или быстрый FFT.
 ///
 /// Оба фильтра едят ровно [`CHUNK`] кадров на вызов; `process_partial` —
@@ -73,6 +83,14 @@ impl Filter {
         }
     }
 
+    /// Задержка фильтра в выходных кадрах (`rubato::Resampler::output_delay`).
+    fn output_delay(&self) -> usize {
+        match self {
+            Self::Sinc(filter) => filter.output_delay(),
+            Self::Fft(filter) => filter.output_delay(),
+        }
+    }
+
     /// Сбросить фильтр в исходное состояние.
     fn reset(&mut self) {
         match self {
@@ -94,6 +112,8 @@ pub struct Resampler {
     output_rate: u32,
     /// Хвост прошлого блока по каналам: кадры, не набравшие полного чанка.
     carry: Vec<Vec<f32>>,
+    /// Сколько ведущих кадров задержки фильтра осталось отбросить.
+    pending_delay: usize,
     /// Сколько входных кадров принято за всё время.
     input_frames: u64,
     /// Сколько выходных кадров отдано за всё время.
@@ -134,6 +154,13 @@ impl Resampler {
         if input_rate == 0 || output_rate == 0 {
             return Err(AudioError::Resample("частота равна нулю".to_owned()));
         }
+        if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&input_rate)
+            || !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&output_rate)
+        {
+            return Err(AudioError::Resample(format!(
+                "частота вне допустимого диапазона: {input_rate} → {output_rate} Гц"
+            )));
+        }
         if input_rate == output_rate {
             return Ok(None);
         }
@@ -165,12 +192,14 @@ impl Resampler {
                     .map_err(|err| AudioError::Resample(err.to_string()))?,
             )
         };
+        let pending_delay = filter.output_delay();
         Ok(Some(Self {
             filter,
             channels,
             input_rate,
             output_rate,
             carry: vec![Vec::new(); channels],
+            pending_delay,
             input_frames: 0,
             output_frames: 0,
         }))
@@ -234,11 +263,30 @@ impl Resampler {
                 self.carry[index] = channel[consumed..].to_vec();
             }
         }
+        // Отбрасываем ведущую задержку фильтра (особенно заметна в `FftFixedIn`,
+        // где `output_delay()` составляет сотни кадров — >3 мс тишины).
+        self.trim_delay(&mut out);
         // Счётчики: принято кадров и отдано кадров за всё время.
         self.input_frames += frames as u64;
         self.output_frames += out.first().map_or(0, Vec::len) as u64;
         // Наружу — перемеженные кадры, как в кольце.
         Ok(interleave(&out))
+    }
+
+    /// Отбросить ведущие нули задержки фильтра из плоского буфера по каналам.
+    fn trim_delay(&mut self, planes: &mut [Vec<f32>]) {
+        if self.pending_delay == 0 {
+            return;
+        }
+        let frames = planes.first().map_or(0, Vec::len);
+        let skip = self.pending_delay.min(frames);
+        if skip == 0 {
+            return;
+        }
+        for plane in planes {
+            plane.drain(..skip);
+        }
+        self.pending_delay -= skip;
     }
 
     /// Сбросить ресемплер: фильтр и хвост — в исходное состояние.
@@ -254,6 +302,7 @@ impl Resampler {
     pub fn reset(&mut self) {
         self.filter.reset();
         self.carry = vec![Vec::new(); self.channels];
+        self.pending_delay = self.filter.output_delay();
         self.input_frames = 0;
         self.output_frames = 0;
     }
@@ -286,7 +335,7 @@ impl Resampler {
         let expected = (self.input_frames as f64 * ratio).round() as u64;
         // Сколько ещё не отдано.
         let missing = expected.saturating_sub(self.output_frames);
-        let carry = std::mem::take(&mut self.carry);
+        let carry = std::mem::replace(&mut self.carry, vec![Vec::new(); self.channels]);
         if missing == 0 {
             return Ok(Vec::new());
         }
@@ -294,26 +343,32 @@ impl Resampler {
         // размеру чанка (256), хвоста не остаётся, и `process_partial` с
         // пустым входом вернул бы `InsufficientInputBufferSize`. Поэтому при
         // пустом хвосте передаём `None` — это «дослать содержимое фильтра
-        // без входа» (`rubato-0.15.0/src/lib.rs`: с `None` буфер остаётся
-        // заполненным тишиной). С хвостом — `Some`: вход дополняется тишиной
-        // до полного чанка, так из фильтра выходит хвост сигнала.
-        let tail: Option<&[Vec<f32>]> = if carry[0].is_empty() {
+        // без входа». С хвостом — `Some`: вход дополняется тишиной до полного
+        // чанка, так из фильтра выходит хвост сигнала.
+        let tail: Option<&[Vec<f32>]> = if carry.first().is_none_or(Vec::is_empty) {
             None
         } else {
             Some(&carry[..])
         };
         let mut planes = self.filter.process_partial(tail)?;
+        self.trim_delay(&mut planes);
         let mut frames = planes.first().map_or(0, Vec::len);
-        if (frames as u64) < missing {
-            // Второй шаг — «звон» фильтра из его буфера: вход пустой, и
-            // фильтр досылает то, что в нём осталось. Без него не хватало
-            // кадров на остатках 247..255 по модулю 256, и конец сигнала
-            // терялся.
-            let ring = self.filter.process_partial(None)?;
+        // Добираем хвост из буфера фильтра (в `FftFixedIn` при крупном окне
+        // FFT может понадобиться больше двух вызовов `process_partial(None)`).
+        for _ in 0..MAX_FLUSH_STEPS {
+            if (frames as u64) >= missing {
+                break;
+            }
+            let mut ring = self.filter.process_partial(None)?;
+            let raw_frames = ring.first().map_or(0, Vec::len);
+            self.trim_delay(&mut ring);
             for (plane, extra) in planes.iter_mut().zip(ring.iter()) {
                 plane.extend_from_slice(extra);
             }
             frames = planes.first().map_or(0, Vec::len);
+            if raw_frames == 0 {
+                break;
+            }
         }
         // Наружу — ровно недостающее число кадров: «звон» фильтра за пределами
         // сигнала в трек не попадает. Если фильтр не дал столько, недостающие
@@ -439,5 +494,19 @@ mod tests {
         resampler.reset();
         let tail = resampler.flush().expect("хвост пуст");
         assert!(tail.is_empty(), "после сброса хвоста быть не должно");
+    }
+
+    #[test]
+    fn repeated_flush_does_not_panic_and_extreme_rates_are_rejected() {
+        let mut resampler = Resampler::new(44_100, 48_000, 2, true)
+            .expect("ресемплер создаётся")
+            .expect("частоты разные");
+        let _ = resampler.process(&sine(44_100, 100)).expect("обработано");
+        let _ = resampler.flush().expect("первый flush");
+        let second = resampler.flush().expect("повторный flush не паникует");
+        assert!(second.is_empty());
+
+        assert!(Resampler::new(1, 48_000, 2, false).is_err());
+        assert!(Resampler::new(48_000, 1_000_000, 2, true).is_err());
     }
 }

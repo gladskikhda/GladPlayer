@@ -253,3 +253,55 @@ fn seek_after_the_end_restarts_the_track() {
         watch.report(elapsed)
     );
 }
+
+/// Отмена pre-roll (`Command::CancelPrefetch`) не даёт подготовленному
+/// следующему треку прозвучать после окончания текущего.
+#[test]
+fn cancel_prefetch_drops_the_prepared_track() {
+    let first = fixture_path("cancel-first.wav");
+    let second = fixture_path("cancel-second.wav");
+    write_fixture(&first, FIRST);
+    write_fixture(&second, SECOND);
+
+    let (mut engine, backend) = capture_engine(vec![FIRST, SECOND]);
+    engine
+        .send(Command::Load {
+            source: TrackSource::Path(first),
+            position: Duration::ZERO,
+        })
+        .expect("команда принята");
+    engine.send(Command::Play).expect("команда принята");
+    engine
+        .send(Command::Prefetch {
+            source: TrackSource::Path(second),
+        })
+        .expect("команда принята");
+
+    std::thread::sleep(BEFORE_SWITCH);
+    engine
+        .send(Command::CancelPrefetch)
+        .expect("отмена pre-roll принята");
+
+    let mut watch = Watch::default();
+    let started = std::time::Instant::now();
+    let deadline = started + DEADLINE;
+    while watch.ended == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(POLL);
+        watch.pump(&mut engine);
+    }
+    // Небольшая выдержка, чтобы убедиться, что второй трек не пошёл в выход.
+    std::thread::sleep(Duration::from_millis(80));
+    watch.pump(&mut engine);
+
+    assert_eq!(watch.ended, 1, "первый трек должен завершиться");
+    assert_eq!(
+        backend.frames(0),
+        TRACK_FRAMES as u64,
+        "первый трек должен доиграть целиком"
+    );
+    assert_eq!(
+        backend.frames(1),
+        0,
+        "отменённый pre-roll не должен звучать"
+    );
+}

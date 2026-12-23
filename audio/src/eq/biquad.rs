@@ -135,10 +135,17 @@ impl BiquadState {
     /// Обработать один сэмпл.
     ///
     /// `y[n] = b0·x[n] + b1·x[n−1] + b2·x[n−2] − a1·y[n−1] − a2·y[n−2]`.
+    /// Неконечный вход или переполнение сбрасывают состояние фильтра, чтобы
+    /// одиночный битый сэмпл не отравлял весь оставшийся трек.
     pub fn process(&mut self, x: f32, coefficients: &Coefficients) -> f32 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let y = coefficients.b0 * x + coefficients.b1 * self.x1 + coefficients.b2 * self.x2
             - coefficients.a1 * self.y1
             - coefficients.a2 * self.y2;
+        if !y.is_finite() {
+            self.reset();
+            return 0.0;
+        }
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
