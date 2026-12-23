@@ -13,8 +13,11 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use eframe::egui::Context;
 use gladplayer_library::{Playlist, TrackId};
 use gladplayer_store::{Session, session as store_session};
+
+use crate::state::AppState;
 
 /// Троттлинг: чаще, чем раз в 2 с, состояние не пишется.
 pub const THROTTLE: Duration = Duration::from_secs(2);
@@ -66,12 +69,17 @@ impl SessionWriter {
     /// `path` — `None`, если каталог конфигурации недоступен: тогда состояние
     /// не сохраняется, но приложение работает.
     pub fn new(path: Option<PathBuf>) -> Self {
+        Self::with_wake(path, None)
+    }
+
+    /// Запустить поток записи состояния с пробуждением UI после записи.
+    pub fn with_wake(path: Option<PathBuf>, wake: Option<Context>) -> Self {
         let (commands, receiver) = mpsc::channel();
         let (results_sender, results) = mpsc::channel();
         let handle = path.and_then(|path| {
             std::thread::Builder::new()
                 .name("session-writer".to_owned())
-                .spawn(move || writer(path, receiver, results_sender))
+                .spawn(move || writer(path, receiver, results_sender, wake))
                 .ok()
         });
         Self {
@@ -131,7 +139,12 @@ impl Drop for SessionWriter {
 }
 
 /// Поток записи: команды из очереди, файлы — на диске.
-fn writer(path: PathBuf, commands: Receiver<Command>, results: Sender<Result<(), String>>) {
+fn writer(
+    path: PathBuf,
+    commands: Receiver<Command>,
+    results: Sender<Result<(), String>>,
+    wake: Option<Context>,
+) {
     while let Ok(command) = commands.recv() {
         match command {
             Command::Save(session) => {
@@ -139,6 +152,9 @@ fn writer(path: PathBuf, commands: Receiver<Command>, results: Sender<Result<(),
                 if results.send(outcome).is_err() {
                     // Приложение закрылось: результат никому не нужен.
                     break;
+                }
+                if let Some(ctx) = &wake {
+                    ctx.request_repaint();
                 }
             }
             Command::Flush(session, ack) => {
@@ -171,11 +187,32 @@ pub fn load() -> Option<Session> {
     }
 }
 
+/// Признаки состояния эквалайзера для сравнения без копирования полос.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EqSignature {
+    enabled: bool,
+    preamp_bits: u32,
+    band_bits: [u32; 10],
+    preset: Option<String>,
+}
+
+impl EqSignature {
+    fn of_state(state: &AppState) -> Self {
+        Self {
+            enabled: state.eq.enabled,
+            preamp_bits: state.eq.preamp_db.to_bits(),
+            band_bits: state.eq.bands.map(f32::to_bits),
+            preset: state.eq_preset.clone(),
+        }
+    }
+}
+
 /// Признаки состояния, по которым видно, что его надо записать.
 ///
 /// Признаки дешёвые: полный снимок плейлиста каждый кадр не сравнивается —
-/// список бывает длинным, а сравнение стоило бы дорого. Порядок в признаках
-/// есть: перестановка строк меняет и порядок воспроизведения.
+/// список бывает длинным, а сравнение стоило бы дорого. Порядок и состояние EQ
+/// в признаках есть: перестановка строк и правки эквалайзера сохраняются
+/// даже на паузе.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     /// Число треков в плейлисте.
@@ -184,6 +221,8 @@ pub struct Signature {
     current: Option<TrackId>,
     /// Порядок воспроизведения.
     order: Vec<u32>,
+    /// Состояние эквалайзера (опционально: при `Signature::of` не сравнивается).
+    eq: Option<EqSignature>,
 }
 
 impl Signature {
@@ -196,6 +235,17 @@ impl Signature {
             len: playlist.len(),
             current: playlist.current().map(|track| track.id),
             order: playlist.order().to_vec(),
+            eq: None,
+        }
+    }
+
+    /// Признаки полного состояния сессии: плейлист + эквалайзер.
+    pub fn of_state(state: &AppState) -> Self {
+        Self {
+            len: state.playlist.len(),
+            current: state.playlist.current().map(|track| track.id),
+            order: state.playlist.order().to_vec(),
+            eq: Some(EqSignature::of_state(state)),
         }
     }
 
@@ -208,6 +258,15 @@ impl Signature {
         self.len == playlist.len()
             && self.current == playlist.current().map(|track| track.id)
             && self.order.as_slice() == playlist.order()
+    }
+
+    /// Совпадают ли признаки с полным состоянием приложения (плейлист + EQ).
+    pub fn matches_state(&self, state: &AppState) -> bool {
+        self.matches(&state.playlist)
+            && self
+                .eq
+                .as_ref()
+                .is_none_or(|eq| *eq == EqSignature::of_state(state))
     }
 }
 
@@ -265,6 +324,27 @@ impl SaveSchedule {
     pub fn mark_saved(&mut self, now: Instant, signature: Signature) {
         self.last_save = Some(now);
         self.saved = Some(signature);
+    }
+
+    /// Пора ли записывать состояние приложения (плейлист + EQ).
+    pub fn due_state(&mut self, now: Instant, state: &AppState, playing: bool) -> bool {
+        if !self.throttle_passed(now) {
+            return false;
+        }
+        let since = self.since_save(now);
+        let periodic = playing && since >= PERIOD;
+        let changed = self
+            .saved
+            .as_ref()
+            .is_none_or(|saved| !saved.matches_state(state));
+        periodic || changed
+    }
+
+    /// Сколько осталось ждать до конца троттлинга (2 с); `None`, если
+    /// проверять изменения можно уже сейчас.
+    pub fn throttle_wait(&self, now: Instant) -> Option<Duration> {
+        let since = self.since_save(now);
+        (since < THROTTLE).then(|| THROTTLE - since)
     }
 
     /// Сколько ждать до следующей проверки: `None` — проверять сейчас.

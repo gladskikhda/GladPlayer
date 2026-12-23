@@ -251,12 +251,17 @@ impl PresetWriter {
     /// `path` — `None`, если каталог конфигурации недоступен: тогда пресеты
     /// не сохраняются, но приложение работает.
     pub fn new(path: Option<PathBuf>) -> Self {
+        Self::with_wake(path, None)
+    }
+
+    /// Запустить поток записи пресетов с пробуждением UI после записи.
+    pub fn with_wake(path: Option<PathBuf>, wake: Option<eframe::egui::Context>) -> Self {
         let (commands, receiver) = mpsc::channel();
         let (results_sender, results) = mpsc::channel();
         let handle = path.and_then(|path| {
             std::thread::Builder::new()
                 .name("preset-writer".to_owned())
-                .spawn(move || writer(path, receiver, results_sender))
+                .spawn(move || writer(path, receiver, results_sender, wake))
                 .ok()
         });
         Self {
@@ -295,12 +300,20 @@ impl Drop for PresetWriter {
 }
 
 /// Поток записи: команды из очереди, файл — на диске.
-fn writer(path: PathBuf, commands: Receiver<Command>, results: Sender<Result<(), String>>) {
+fn writer(
+    path: PathBuf,
+    commands: Receiver<Command>,
+    results: Sender<Result<(), String>>,
+    wake: Option<eframe::egui::Context>,
+) {
     while let Ok(Command::Save(presets)) = commands.recv() {
         let outcome = write(&path, &presets);
         if results.send(outcome).is_err() {
             // Приложение закрылось: результат никому не нужен.
             break;
+        }
+        if let Some(ctx) = &wake {
+            ctx.request_repaint();
         }
     }
 }

@@ -133,15 +133,21 @@ impl NativeDialog {
         let (sender, receiver) = channel();
         // Поток окна живёт, пока окно открыто: он блокируется в системном
         // выборе и отдаёт ответ по каналу.
-        std::thread::spawn(move || {
-            let outcome = match picker.pick(kind) {
-                Some(paths) => DialogOutcome::Selected { kind, paths },
-                None => DialogOutcome::Cancelled,
-            };
-            // Приёмник могли забыть (окно закрыли вместе с приложением) —
-            // тогда ответу некуда идти, и это не ошибка.
-            let _ = sender.send(outcome);
-        });
+        let spawned = std::thread::Builder::new()
+            .name("native-dialog".to_owned())
+            .spawn(move || {
+                let outcome = match picker.pick(kind) {
+                    Some(paths) => DialogOutcome::Selected { kind, paths },
+                    None => DialogOutcome::Cancelled,
+                };
+                // Приёмник могли забыть (окно закрыли вместе с приложением) —
+                // тогда ответу некуда идти, и это не ошибка.
+                let _ = sender.send(outcome);
+            });
+        if let Err(error) = spawned {
+            tracing::warn!("не удалось запустить поток диалога выбора файлов: {error}");
+            return;
+        }
         *self.lock() = Some(PendingDialog { kind, receiver });
     }
 

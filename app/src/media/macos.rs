@@ -14,7 +14,10 @@
 #![allow(unsafe_code)]
 
 use std::ffi::CStr;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver, Sender},
+};
 
 use block2::{DynBlock, RcBlock};
 use egui::Context;
@@ -46,8 +49,17 @@ const KEY_TITLE: &str = "title";
 const KEY_ARTIST: &str = "artist";
 const KEY_ALBUM_TITLE: &str = "albumTitle";
 const KEY_PLAYBACK_DURATION: &str = "playbackDuration";
-const KEY_ELAPSED_PLAYBACK_TIME: &str = "elapsedPlaybackTime";
-const KEY_PLAYBACK_RATE: &str = "playbackRate";
+const KEY_ELAPSED_PLAYBACK_TIME: &str = "MPNowPlayingInfoPropertyElapsedPlaybackTime";
+const KEY_PLAYBACK_RATE: &str = "MPNowPlayingInfoPropertyPlaybackRate";
+
+/// Селекторы `MPNowPlayingInfoCenter.playbackState` и `MPRemoteCommand.enabled`.
+const SEL_SET_PLAYBACK_STATE: &CStr = c"setPlaybackState:";
+const SEL_SET_ENABLED: &CStr = c"setEnabled:";
+
+/// Значения `MPNowPlayingPlaybackState` (MediaPlayer.framework).
+const PLAYBACK_STATE_PLAYING: usize = 1;
+const PLAYBACK_STATE_PAUSED: usize = 2;
+const PLAYBACK_STATE_STOPPED: usize = 3;
 
 /// `MPRemoteCommandHandlerStatusSuccess`.
 const REMOTE_COMMAND_SUCCESS: isize = 0;
@@ -75,8 +87,9 @@ pub(super) fn start(ctx: &Context) -> Result<Box<dyn MediaBackend>, String> {
     now_playing_info_center()?;
 
     let (sender, actions) = mpsc::channel();
+    let sender = Arc::new(Mutex::new(sender));
     for (selector, action) in COMMANDS {
-        register_command(&center, selector, action, sender.clone(), ctx)?;
+        register_command(&center, selector, action, Arc::clone(&sender), ctx)?;
     }
 
     Ok(Box::new(MacBackend { actions }))
@@ -94,11 +107,15 @@ fn send_object<R: MessageReceiver>(receiver: R, selector: &CStr) -> Option<Retai
 }
 
 /// Подписать команду `MPRemoteCommandCenter` на действие модели.
+///
+/// `Sender<MediaAction>` не `Sync`, а `MPRemoteCommandCenter` вызывает блок на
+/// внутренних очередях GCD (потенциально конкурентно), поэтому канал обёрнут в
+/// `Arc<Mutex<...>>` (INV-6).
 fn register_command(
     center: &AnyObject,
     selector: &CStr,
     action: MediaAction,
-    sender: Sender<MediaAction>,
+    sender: Arc<Mutex<Sender<MediaAction>>>,
     ctx: &Context,
 ) -> Result<(), String> {
     let command = send_object(center, selector)
@@ -106,7 +123,9 @@ fn register_command(
     let repaint = ctx.clone();
     let block: RcBlock<dyn Fn(*mut AnyObject) -> isize> =
         RcBlock::new(move |_event: *mut AnyObject| -> isize {
-            let _ = sender.send(action);
+            if let Ok(guard) = sender.lock() {
+                let _ = guard.send(action);
+            }
             repaint.request_repaint();
             REMOTE_COMMAND_SUCCESS
         });
@@ -136,6 +155,7 @@ impl MediaBackend for MacBackend {
         if let Err(error) = result {
             tracing::warn!(%error, "не удалось обновить MPNowPlayingInfoCenter");
         }
+        update_command_enabled(snapshot.can_next, snapshot.can_previous);
     }
 
     fn actions(&mut self) -> Vec<MediaAction> {
@@ -163,7 +183,41 @@ fn set_now_playing_info(center: &AnyObject, snapshot: &MediaSnapshot) -> Result<
     // принимает NSDictionary<NSString*, id>* и сам удерживает словарь.
     let _: () =
         unsafe { center.send_message::<_, ()>(Sel::register(SEL_SET_NOW_PLAYING_INFO), (info,)) };
+    let playback_state = if snapshot.playing {
+        PLAYBACK_STATE_PLAYING
+    } else if snapshot.title.is_empty() && snapshot.position.is_zero() {
+        PLAYBACK_STATE_STOPPED
+    } else {
+        PLAYBACK_STATE_PAUSED
+    };
+    // SAFETY: `center` — MPNowPlayingInfoCenter; `setPlaybackState:` принимает
+    // `MPNowPlayingPlaybackState` (`NSUInteger` = `usize`).
+    let _: () = unsafe {
+        center.send_message::<_, ()>(Sel::register(SEL_SET_PLAYBACK_STATE), (playback_state,))
+    };
     Ok(())
+}
+
+/// Обновить доступность кнопок «дальше» / «назад» в `MPRemoteCommandCenter`.
+fn update_command_enabled(can_next: bool, can_previous: bool) {
+    let Some(remote_class) = AnyClass::get(CLASS_REMOTE_COMMAND_CENTER) else {
+        return;
+    };
+    let Some(center) = send_object(remote_class, SEL_SHARED_COMMAND_CENTER) else {
+        return;
+    };
+    for (selector, enabled) in [
+        (SEL_NEXT_TRACK_COMMAND, can_next),
+        (SEL_PREVIOUS_TRACK_COMMAND, can_previous),
+    ] {
+        if let Some(command) = send_object(&*center, selector) {
+            let flag = objc2::runtime::Bool::new(enabled);
+            // SAFETY: `command` — MPRemoteCommand; `setEnabled:` принимает ObjC `BOOL`.
+            let _: () = unsafe {
+                (&*command).send_message::<_, ()>(Sel::register(SEL_SET_ENABLED), (flag,))
+            };
+        }
+    }
 }
 
 /// Словарь `nowPlayingInfo` из снимка состояния.

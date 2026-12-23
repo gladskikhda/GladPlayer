@@ -171,7 +171,7 @@ pub fn snapshot(state: &AppState) -> MediaSnapshot {
         duration,
         position: state.position,
         playing: state.transport == Transport::Playing,
-        can_next: audio_client::next_index(state).is_some(),
+        can_next: !state.play_next.is_empty() || audio_client::next_index(state).is_some(),
         can_previous: state.playlist.prev_index(&state.policy).is_some(),
     }
 }

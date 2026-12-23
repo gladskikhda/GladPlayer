@@ -415,6 +415,10 @@ pub struct AppState {
     /// ответ приходит из отдельного потока, а UI-поток его забирает без
     /// блокировки (INV-4).
     pub dialog: NativeDialog,
+    /// Кэш суммарной длительности плейлиста для O(1)-отрисовки счётчика (INV-10).
+    pub total_duration_cache: Duration,
+    /// Кэш суммарной длительности устарел и требует пересчёта.
+    pub total_duration_dirty: bool,
 }
 
 impl Default for AppState {
@@ -485,6 +489,8 @@ impl Default for AppState {
             properties: None,
             clear_confirm: false,
             play_next: VecDeque::new(),
+            total_duration_cache: Duration::ZERO,
+            total_duration_dirty: true,
         }
     }
 }
@@ -849,6 +855,25 @@ impl AppState {
         }
     }
 
+    /// Пометить кэш суммарной длительности плейлиста устаревшим (INV-10).
+    pub fn invalidate_total_duration(&mut self) {
+        self.total_duration_dirty = true;
+    }
+
+    /// Суммарная длительность треков плейлиста (O(1) в отрисовке, INV-10).
+    pub fn total_duration(&mut self) -> Duration {
+        if self.total_duration_dirty {
+            self.total_duration_cache = self
+                .playlist
+                .items()
+                .iter()
+                .filter_map(|track| track.duration)
+                .sum();
+            self.total_duration_dirty = false;
+        }
+        self.total_duration_cache
+    }
+
     /// Применить файлы командной строки (`docs/05-playlist.md`, §2).
     ///
     /// `slate file.mp3` — очистить список и играть; `slate --append file.mp3` —
@@ -861,8 +886,15 @@ impl AppState {
         if startup.replace {
             self.playlist.clear();
             self.prune_play_next();
+            self.position = Duration::ZERO;
+            self.duration = None;
+            self.codec = None;
+            self.sample_rate = None;
+            self.channels = None;
+            self.resume_position = None;
         }
         let ids = self.playlist.extend(&startup.files);
+        self.total_duration_dirty = true;
         if self.playlist.current().is_none() {
             let Some(id) = ids.first() else {
                 return;
@@ -884,6 +916,7 @@ impl AppState {
     /// старым полям (`library::playlist::Track::rebuild_search`).
     pub fn apply_tag_batch(&mut self, batch: &TagBatch) {
         let mut changed = false;
+        let mut duration_changed = false;
         for (id, result) in &batch.items {
             let Some(track) = self.playlist.track_mut(*id) else {
                 // Трека уже нет в списке: результат некуда положить.
@@ -905,6 +938,7 @@ impl AppState {
                     }
                     if let Some(duration) = info.duration {
                         track.duration = Some(duration);
+                        duration_changed = true;
                     }
                     if info.sample_rate.is_some() {
                         track.sample_rate = info.sample_rate;
@@ -921,6 +955,9 @@ impl AppState {
                 Err(TagError::Io(_)) => track.state = TrackState::Missing,
                 Err(TagError::Unsupported(_)) => track.state = TrackState::Unsupported,
             }
+        }
+        if duration_changed {
+            self.total_duration_dirty = true;
         }
         if changed {
             // Поля трека изменились: видимый срез мог измениться тоже —
@@ -1108,25 +1145,17 @@ impl AppState {
         let start = anchor_position.min(end);
         let stop = anchor_position.max(end);
         let ids = self.visible_ids(start..=stop);
-        if let Some((first, rest)) = ids.split_first() {
-            // Выделение набирается по одному треку: сначала первый, остальные
-            // добавляются переключением.
-            self.playlist.select(*first);
-            for id in rest {
-                self.playlist.toggle(*id);
-            }
+        if !ids.is_empty() {
+            // Пакетное выделение за O(K log K) вместо цикла по `toggle`.
+            self.playlist.select_many(ids);
         }
         self.selection_anchor = Some(id);
     }
 
-    /// Позиция трека в видимом срезе.
+    /// Позиция трека в видимом срезе за `O(log N)` (INV-10).
     pub fn visible_position(&self, id: TrackId) -> Option<usize> {
-        self.playlist.visible().iter().position(|index| {
-            self.playlist
-                .items()
-                .get(*index as usize)
-                .is_some_and(|track| track.id == id)
-        })
+        let item_index = self.playlist.position_of(id)? as u32;
+        self.playlist.visible().binary_search(&item_index).ok()
     }
 
     /// Идентификаторы видимого среза в диапазоне позиций.
@@ -1273,8 +1302,11 @@ impl AppState {
             self.selection_anchor = None;
             self.position = Duration::ZERO;
             self.duration = None;
+            self.codec = None;
             self.sample_rate = None;
             self.channels = None;
+            self.underruns = 0;
+            self.followed_track = None;
             self.album_art = None;
             self.cover_track = None;
             self.pending_load_position = None;
@@ -1284,6 +1316,8 @@ impl AppState {
             self.resume_position = None;
             self.playlist_scroll = 0.0;
             self.transport = Transport::Stopped;
+            self.total_duration_cache = Duration::ZERO;
+            self.total_duration_dirty = false;
         }
         self.clear_confirm = false;
         self.context_menu = None;
@@ -1327,6 +1361,7 @@ impl AppState {
             return;
         }
         self.undo.remove_tracks(&mut self.playlist, &ids);
+        self.total_duration_dirty = true;
         self.drop_lost_anchor();
         self.prune_play_next();
     }
@@ -1352,6 +1387,7 @@ impl AppState {
                 .unwrap_or(self.playlist.len()),
             None => self.playlist.len(),
         };
+        self.total_duration_dirty = true;
         self.playlist.insert_paths_at(position, paths)
     }
 
@@ -1382,6 +1418,7 @@ impl AppState {
     pub fn undo_last(&mut self) -> bool {
         let undone = self.undo.undo(&mut self.playlist);
         if undone {
+            self.total_duration_dirty = true;
             self.drop_lost_anchor();
             self.prune_play_next();
         }
