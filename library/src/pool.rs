@@ -10,14 +10,16 @@
 //! `Arc<LibraryPool>` и разбирает канал через `try_iter` в цикле кадра — UI-поток
 //! не ждёт диск и не декодирует (INV-4).
 
+use std::collections::VecDeque;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, Sender};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
-use crate::import::{CancelToken, Scan, scan_path_with};
+use crate::import::{CancelToken, MAX_FILES, Scan, scan_path_with};
 use crate::m3u::{ReadReport, read_report};
 use crate::playlist::TrackId;
 use crate::tags::{CoverImage, TagBatch, TagError, TagInfo, TagReader};
@@ -27,6 +29,10 @@ use crate::tags::{CoverImage, TagBatch, TagError, TagInfo, TagReader};
 /// Пачка — единица обмена между пулом и приложением: ограничение держит
 /// порцию, которую приложение разбирает за кадр (спека §5.4).
 pub const BATCH_SIZE: usize = 64;
+
+/// Порция тегов за один заход рабочего потока пула: даёт интерактивным
+/// задачам (обложка, скан, M3U) вклиниваться без ожидания всей фонотеки.
+const TAG_SLICE: usize = 8;
 
 /// Ёмкость канала: 16 сообщений.
 ///
@@ -72,13 +78,17 @@ pub enum PoolError {
     Io(String),
 }
 
-/// Накопитель пачек: готовые записи и число задач в работе.
+/// Накопитель пачек и очередь чтения тегов.
 #[derive(Debug, Default)]
 struct Pending {
+    /// Очередь треков на чтение тегов.
+    queue: VecDeque<(TrackId, PathBuf)>,
     /// Записи, накопленные, но ещё не отправленные.
     items: Vec<(TrackId, Result<TagInfo, TagError>)>,
-    /// Сколько задач чтения ещё в работе.
+    /// Сколько задач чтения ещё в работе (в очереди или читаются прямо сейчас).
     tasks: usize,
+    /// Сколько воркеров тегов сейчас поставлено в пул rayon.
+    workers: usize,
 }
 
 /// io-пул библиотеки: rayon на два потока и один канал на четыре операции.
@@ -116,6 +126,10 @@ impl LibraryPool {
         let pool = ThreadPoolBuilder::new()
             .num_threads(POOL_THREADS)
             .thread_name(|index| format!("gladplayer-io-{index}"))
+            // Неперехваченная паника в задаче пула не должна убивать процесс
+            // вызовом `abort`: основные задачи дополнительно обёрнуты в
+            // `catch_unwind`.
+            .panic_handler(|_| {})
             .build()
             .map_err(|error| PoolError::Build(error.to_string()))?;
 
@@ -138,54 +152,23 @@ impl LibraryPool {
             return;
         }
 
-        {
-            let mut pending = self
-                .pending
-                .lock()
-                .expect("инвариант: накопитель пачек не падал");
+        let to_spawn = {
+            let mut pending = lock_pending(&self.pending);
             pending.tasks += requests.len();
-        }
+            pending.queue.extend(requests);
+            let want = POOL_THREADS.min(pending.queue.len());
+            let spawn = want.saturating_sub(pending.workers);
+            pending.workers += spawn;
+            spawn
+        };
 
-        for (id, path) in requests {
-            let reader = Arc::clone(&self.reader);
-            let pending = Arc::clone(&self.pending);
-            let sender = self.sender.clone();
-
-            self.pool.spawn(move || {
-                // Чтение — вне блокировки: накопитель не должен ждать диск.
-                let result = reader.read(&path);
-                let mut ready = Vec::new();
-
-                {
-                    let mut state = pending
-                        .lock()
-                        .expect("инвариант: накопитель пачек не падал");
-                    state.items.push((id, result));
-                    state.tasks -= 1;
-
-                    // Пачка уходит, когда набралось [`BATCH_SIZE`] записей…
-                    while state.items.len() >= BATCH_SIZE {
-                        let rest = state.items.split_off(BATCH_SIZE);
-                        ready.push(TagBatch {
-                            items: std::mem::replace(&mut state.items, rest),
-                        });
-                    }
-                    // …или когда последняя задача закончила работу.
-                    if state.tasks == 0 {
-                        let rest = std::mem::take(&mut state.items);
-                        if !rest.is_empty() {
-                            ready.push(TagBatch { items: rest });
-                        }
-                    }
-                }
-
-                for batch in ready {
-                    if sender.send(LibraryEvent::Tags(batch)).is_err() {
-                        // Приёмника больше нет: пачку доставлять некуда.
-                        break;
-                    }
-                }
-            });
+        for _ in 0..to_spawn {
+            spawn_tag_worker(
+                Arc::clone(&self.pool),
+                Arc::clone(&self.reader),
+                Arc::clone(&self.pending),
+                self.sender.clone(),
+            );
         }
     }
 
@@ -208,31 +191,48 @@ impl LibraryPool {
         let sender = self.sender.clone();
 
         self.pool.spawn(move || {
-            let mut scan = Scan::default();
-            let mut failures = Vec::new();
-            for path in &paths {
-                if cancel.is_cancelled() {
-                    // Обход отменили: остальные пути не читаем.
-                    break;
-                }
-                match scan_path_with(path, &cancel) {
-                    Ok(found) => {
-                        scan.paths.extend(found.paths);
-                        scan.truncated |= found.truncated;
-                        scan.unreadable += found.unreadable;
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let mut scan = Scan::default();
+                let mut failures = Vec::new();
+                for path in &paths {
+                    if cancel.is_cancelled() {
+                        // Обход отменили: остальные пути не читаем.
+                        break;
                     }
-                    Err(error) => {
-                        scan.unreadable += 1;
-                        failures.push(format!("{}: {error}", path.display()));
+                    if scan.paths.len() >= MAX_FILES {
+                        scan.truncated = true;
+                        break;
+                    }
+                    match scan_path_with(path, &cancel) {
+                        Ok(found) => {
+                            let remaining = MAX_FILES.saturating_sub(scan.paths.len());
+                            if found.paths.len() > remaining {
+                                scan.paths.extend(found.paths.into_iter().take(remaining));
+                                scan.truncated = true;
+                            } else {
+                                scan.paths.extend(found.paths);
+                                scan.truncated |= found.truncated;
+                            }
+                            scan.unreadable += found.unreadable;
+                        }
+                        Err(error) => {
+                            scan.unreadable += 1;
+                            failures.push(format!("{}: {error}", path.display()));
+                        }
                     }
                 }
-            }
-            let result = if failures.len() == paths.len() {
-                // Ни один путь не прочитался: сообщаем об ошибке.
-                Err(PoolError::Io(failures.join("; ")))
-            } else {
-                Ok(scan)
-            };
+                if failures.len() == paths.len() {
+                    // Ни один путь не прочитался: сообщаем об ошибке.
+                    Err(PoolError::Io(failures.join("; ")))
+                } else {
+                    Ok(scan)
+                }
+            }))
+            .unwrap_or_else(|_| {
+                Err(PoolError::Io(
+                    "внутренняя ошибка обхода каталога".to_owned(),
+                ))
+            });
             // Приёмника больше нет — доставлять некуда.
             let _ = sender.send(LibraryEvent::Scan(result));
         });
@@ -247,8 +247,16 @@ impl LibraryPool {
         let sender = self.sender.clone();
 
         self.pool.spawn(move || {
-            let result = read_report(&path)
-                .map_err(|error| PoolError::Io(format!("{}: {error}", path.display())));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                read_report(&path)
+                    .map_err(|error| PoolError::Io(format!("{}: {error}", path.display())))
+            }))
+            .unwrap_or_else(|_| {
+                Err(PoolError::Io(format!(
+                    "{}: внутренняя ошибка разбора плейлиста",
+                    path.display()
+                )))
+            });
             // Приёмника больше нет — доставлять некуда.
             let _ = sender.send(LibraryEvent::M3u(result));
         });
@@ -262,7 +270,9 @@ impl LibraryPool {
         let reader = Arc::clone(&self.reader);
         let sender = self.sender.clone();
         self.pool.spawn(move || {
-            let image = reader.read_cover(&path).ok().flatten();
+            let image = catch_unwind(AssertUnwindSafe(|| reader.read_cover(&path).ok().flatten()))
+                .ok()
+                .flatten();
             // Приёмника больше нет — доставлять некуда.
             let _ = sender.send(LibraryEvent::Cover { track, image });
         });
@@ -290,4 +300,96 @@ impl fmt::Debug for LibraryPool {
             .field("batch_size", &BATCH_SIZE)
             .finish_non_exhaustive()
     }
+}
+
+/// Заблокировать накопитель, восстановив состояние при отравлении мьютекса.
+fn lock_pending(pending: &Mutex<Pending>) -> std::sync::MutexGuard<'_, Pending> {
+    pending
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Поставить в пул порцию чтения тегов: обрабатывает до [`TAG_SLICE`] записей
+/// и перевыставляет себя в хвост, чтобы интерактивные задачи (обложка, скан,
+/// M3U) не стояли в очереди за десятками тысяч тегов.
+fn spawn_tag_worker(
+    pool: Arc<ThreadPool>,
+    reader: Arc<dyn TagReader>,
+    pending: Arc<Mutex<Pending>>,
+    sender: Sender<LibraryEvent>,
+) {
+    let pool_next = Arc::clone(&pool);
+    pool.spawn(move || {
+        let mut channel_closed = false;
+        for _ in 0..TAG_SLICE {
+            let next = {
+                let mut state = lock_pending(&pending);
+                state.queue.pop_front()
+            };
+            let Some((id, path)) = next else {
+                break;
+            };
+            // Чтение — вне блокировки: накопитель не должен ждать диск.
+            let result =
+                catch_unwind(AssertUnwindSafe(|| reader.read(&path))).unwrap_or_else(|_| {
+                    Err(TagError::Unsupported(format!(
+                        "{}: внутренняя ошибка чтения тегов",
+                        path.display()
+                    )))
+                });
+
+            let mut ready = Vec::new();
+            {
+                let mut state = lock_pending(&pending);
+                state.items.push((id, result));
+                state.tasks = state.tasks.saturating_sub(1);
+
+                // Пачка уходит, когда набралось [`BATCH_SIZE`] записей…
+                while state.items.len() >= BATCH_SIZE {
+                    let rest = state.items.split_off(BATCH_SIZE);
+                    ready.push(TagBatch {
+                        items: std::mem::replace(&mut state.items, rest),
+                    });
+                }
+                // …или когда последняя задача закончила работу.
+                if state.tasks == 0 {
+                    let rest = std::mem::take(&mut state.items);
+                    if !rest.is_empty() {
+                        ready.push(TagBatch { items: rest });
+                    }
+                }
+            }
+
+            for batch in ready {
+                if sender.send(LibraryEvent::Tags(batch)).is_err() {
+                    channel_closed = true;
+                    break;
+                }
+            }
+            if channel_closed {
+                break;
+            }
+        }
+
+        let respawn = {
+            let mut state = lock_pending(&pending);
+            if channel_closed {
+                let dropped = state.queue.len();
+                state.queue.clear();
+                state.items.clear();
+                state.tasks = state.tasks.saturating_sub(dropped);
+                state.workers = state.workers.saturating_sub(1);
+                false
+            } else if !state.queue.is_empty() {
+                true
+            } else {
+                state.workers = state.workers.saturating_sub(1);
+                false
+            }
+        };
+
+        if respawn {
+            spawn_tag_worker(pool_next, reader, pending, sender);
+        }
+    });
 }

@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod eq_presets;
+mod io;
 pub mod paths;
 pub mod session;
 

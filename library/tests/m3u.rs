@@ -223,3 +223,47 @@ fn display_title_composes_artist_and_title() {
     );
     assert_eq!(display_title(None, None), None);
 }
+
+#[test]
+fn write_sanitizes_newlines_and_hash_prefix() {
+    let dir = std::env::temp_dir().join(format!("gladplayer-m3u-sanitize-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("list.m3u8");
+    let entries = vec![gladplayer_library::m3u::M3uEntry {
+        path: dir.join("#01 Intro.mp3"),
+        title: Some("Line1\nLine2\r\nLine3".to_owned()),
+        duration: Some(std::time::Duration::from_secs(42)),
+    }];
+    gladplayer_library::m3u::write(&path, &entries).expect("M3U записывается");
+    let read_back = gladplayer_library::m3u::read(&path).expect("M3U читается");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(read_back.len(), 1);
+    assert_eq!(read_back[0].title.as_deref(), Some("Line1 Line2  Line3"));
+    assert_eq!(
+        read_back[0].duration,
+        Some(std::time::Duration::from_secs(42))
+    );
+}
+
+#[test]
+fn fractional_extinf_and_self_referencing_nested_m3u() {
+    let dir = std::env::temp_dir().join(format!("gladplayer-m3u-nested-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("self.m3u");
+    std::fs::write(
+        &path,
+        "#EXTM3U\n#EXTINF:12.5 tvg-id=\"x\",Fractional\ntrack.mp3\nself.m3u\nself.m3u\n",
+    )
+    .expect("файл пишется");
+    let report = gladplayer_library::m3u::read_report(&path).expect("M3U читается");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(report.broken.is_empty());
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.entries[0].title.as_deref(), Some("Fractional"));
+    assert_eq!(
+        report.entries[0].duration,
+        Some(std::time::Duration::from_millis(12_500))
+    );
+}

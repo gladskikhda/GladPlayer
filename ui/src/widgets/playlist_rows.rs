@@ -120,7 +120,13 @@ pub fn visible_range(
     list_height: f32,
     scroll_y: f32,
 ) -> Range<usize> {
-    if rows == 0 || row_height <= 0.0 || list_height <= 0.0 {
+    if rows == 0
+        || !row_height.is_finite()
+        || !list_height.is_finite()
+        || !scroll_y.is_finite()
+        || row_height <= 0.0
+        || list_height <= 0.0
+    {
         return 0..0;
     }
     let scroll_y = scroll_y.max(0.0);
@@ -202,7 +208,12 @@ pub fn list_rect(origin: Pos2, width: f32, height: f32) -> Rect {
 /// только ползунок.
 pub fn scrollbar_thumb(list: Rect, content_height: f32, offset: f32) -> Option<Rect> {
     let viewport = list.height();
-    if viewport <= 0.0 || content_height <= viewport {
+    if !viewport.is_finite()
+        || !content_height.is_finite()
+        || !offset.is_finite()
+        || viewport <= 0.0
+        || content_height <= viewport
+    {
         return None;
     }
     let length = (viewport * viewport / content_height)
@@ -442,15 +453,24 @@ pub fn draw_rows(
                     pos,
                 });
             }
+            if response.drag_started() {
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(ui.id().with("playlist.row.active_drag"), index as u32);
+                });
+            }
             if response.drag_started() || response.dragged() || response.drag_stopped() {
                 // Перетаскивание: у края области список прокручивается сам
                 // (`docs/02-ui-spec.md`, §4.1).
                 interaction.auto_scroll = auto_scroll_delta(response.interact_pointer_pos, list);
-                if response.drag_stopped()
-                    && let Some(to) =
+                if response.drag_stopped() {
+                    ui.ctx().data_mut(|data| {
+                        data.remove_temp::<u32>(ui.id().with("playlist.row.active_drag"));
+                    });
+                    if let Some(to) =
                         drop_index(response.interact_pointer_pos, list, scroll, row_height)
-                {
-                    interaction.moved = Some((index as u32, to));
+                    {
+                        interaction.moved = Some((index as u32, to));
+                    }
                 }
             }
         }
@@ -563,6 +583,44 @@ pub fn draw_rows(
             duration_font,
             duration_color,
         );
+    }
+
+    // Продолжение перетаскивания, когда исходная строка уже ушла за пределы
+    // виртуализированного окна (`visible_range`) при автопрокрутке: следим за
+    // указателем на уровне области списка, пока кнопка мыши удерживается.
+    let drag_key = ui.id().with("playlist.row.active_drag");
+    if interaction.moved.is_none()
+        && let Some(source_index) = ui.ctx().data(|data| data.get_temp::<u32>(drag_key))
+    {
+        let (primary_down, escape, pointer_pos) = ui.input(|input| {
+            (
+                input.pointer.primary_down(),
+                input.key_pressed(egui::Key::Escape),
+                input
+                    .pointer
+                    .interact_pos()
+                    .or_else(|| input.pointer.hover_pos()),
+            )
+        });
+        if escape {
+            ui.ctx().data_mut(|data| {
+                data.remove_temp::<u32>(drag_key);
+            });
+            interaction.auto_scroll = 0.0;
+        } else if primary_down {
+            if interaction.auto_scroll == 0.0 {
+                interaction.auto_scroll = auto_scroll_delta(pointer_pos, list);
+            }
+        } else {
+            ui.ctx().data_mut(|data| {
+                data.remove_temp::<u32>(drag_key);
+            });
+            if let Some(to) = drop_index(pointer_pos, list, scroll, row_height)
+                && to != source_index
+            {
+                interaction.moved = Some((source_index, to));
+            }
+        }
     }
 
     // Скроллбар L-10: только ползунок, без трека. Цвет — `border`, при

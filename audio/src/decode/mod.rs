@@ -69,7 +69,11 @@ pub struct SilenceDecoder {
 
 impl SilenceDecoder {
     /// Тишина заданной длительности.
+    ///
+    /// Нулевая частота зажимается до `1 Гц`, чтобы `duration_hint` и `seek`
+    /// не делили на ноль.
     pub fn new(duration: Duration, sample_rate: u32) -> Self {
+        let sample_rate = sample_rate.max(1);
         let total = (duration.as_secs_f64() * f64::from(sample_rate)) as u64;
         Self {
             total,
@@ -304,32 +308,51 @@ impl SymphoniaDecoder {
 
 impl TrackDecoder for SymphoniaDecoder {
     fn decode_next(&mut self) -> Result<Option<Vec<f32>>, AudioError> {
-        let packet = match self.format.next_packet() {
-            Ok(packet) => packet,
-            Err(symphonia::core::errors::Error::IoError(err))
-                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
-            {
-                // Конец файла: хвост ресемплера — отдельным блоком, потом
-                // конец потока.
-                if !self.flushed {
-                    self.flushed = true;
-                    let tail = match self.resampler.as_mut() {
-                        Some(resampler) => resampler.flush()?,
-                        None => Vec::new(),
-                    };
-                    if !tail.is_empty() {
-                        return Ok(Some(tail));
+        let decoded = loop {
+            let packet = match self.format.next_packet() {
+                Ok(packet) => packet,
+                Err(symphonia::core::errors::Error::IoError(err))
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                {
+                    // Конец файла: хвост ресемплера — отдельным блоком, потом
+                    // конец потока.
+                    if !self.flushed {
+                        self.flushed = true;
+                        let tail = match self.resampler.as_mut() {
+                            Some(resampler) => resampler.flush()?,
+                            None => Vec::new(),
+                        };
+                        if !tail.is_empty() {
+                            return Ok(Some(tail));
+                        }
                     }
+                    return Ok(None);
                 }
-                return Ok(None);
-            }
-            Err(err) => return Err(AudioError::Decode(err.to_string())),
-        };
+                Err(symphonia::core::errors::Error::ResetRequired) => {
+                    // Граница логического потока (например, склеенный OGG):
+                    // сбрасываем декодер и продолжаем чтение.
+                    self.decoder.reset();
+                    continue;
+                }
+                Err(err) => return Err(AudioError::Decode(err.to_string())),
+            };
 
-        let decoded = self
-            .decoder
-            .decode(&packet)
-            .map_err(|err| AudioError::Decode(err.to_string()))?;
+            // Многодорожечные контейнеры (MP4/M4A с главами/обложками, MKV,
+            // мультиплексированный OGG) содержат пакеты чужих дорожек —
+            // пропускаем их, иначе декодер упадёт с ошибкой.
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => break decoded,
+                Err(symphonia::core::errors::Error::ResetRequired) => {
+                    self.decoder.reset();
+                    continue;
+                }
+                Err(err) => return Err(AudioError::Decode(err.to_string())),
+            }
+        };
 
         // Промежуточное представление: кадры по каналам. Наружу декодер
         // отдаёт перемеженные кадры (docs/04-audio.md, §1) — см. ниже.
@@ -364,9 +387,11 @@ impl TrackDecoder for SymphoniaDecoder {
         // (docs/04-audio.md, §1).
         let frames = left.len();
         let mut output = Vec::with_capacity(frames * DECODER_CHANNELS);
-        for (first, second) in left.iter().zip(right.iter()) {
-            output.push(*first);
-            output.push(*second);
+        for (&first, &second) in left.iter().zip(right.iter()) {
+            // Битые 32-битные float WAV могут содержать NaN/Inf: гасим их до
+            // ресемплера и эквалайзера, чтобы не отравлять фильтры.
+            output.push(if first.is_finite() { first } else { 0.0 });
+            output.push(if second.is_finite() { second } else { 0.0 });
         }
 
         // Досылка до точной позиции: контейнер встаёт на границу пакета,

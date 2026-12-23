@@ -252,3 +252,23 @@ fn session_file_lives_in_config_dir() {
         Some("session.json")
     );
 }
+
+#[test]
+fn non_finite_eq_values_do_not_corrupt_session() {
+    let dir = temp_dir("non_finite_eq_values_do_not_corrupt_session");
+    let path = dir.join("session.json");
+    let mut session = Session::default();
+    session.eq.enabled = true;
+    session.eq.preamp = f32::NAN;
+    session.eq.bands = vec![f32::INFINITY, f32::NEG_INFINITY, 35.0, -35.0];
+
+    save_session(&path, &session).expect("сессия записывается");
+    let loaded = load_session(&path).expect("сессия с неконечным EQ читается без ошибки");
+
+    assert_eq!(loaded.eq.preamp, 0.0);
+    assert_eq!(loaded.eq.bands.len(), 10);
+    assert_eq!(loaded.eq.bands[0], 0.0);
+    assert_eq!(loaded.eq.bands[1], 0.0);
+    assert_eq!(loaded.eq.bands[2], 20.0);
+    assert_eq!(loaded.eq.bands[3], -20.0);
+}

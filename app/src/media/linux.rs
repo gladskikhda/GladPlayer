@@ -12,9 +12,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use egui::Context;
-use zbus::zvariant::{OwnedValue, Str, Value};
+use zbus::zvariant::{ObjectPath, OwnedValue, Str, Value};
 
 use super::{MediaAction, MediaBackend, MediaSnapshot};
+
+/// Путь текущего трека для обязательного поля `mpris:trackid`.
+const TRACK_OBJECT_PATH: &str = "/dev/gladskikh/gladplayer/track/current";
 
 /// Имя сервиса MPRIS.
 const BUS_NAME: &str = "org.mpris.MediaPlayer2.gladplayer";
@@ -231,25 +234,63 @@ pub(super) fn start(ctx: &Context) -> Result<Box<dyn MediaBackend>, String> {
 
     Ok(Box::new(MprisBackend {
         snapshot,
+        last_published: None,
         actions: actions_rx,
         notify: notify_tx,
     }))
 }
 
+/// Какие свойства MPRIS реально изменились (позиция не рассылает
+/// `PropertiesChanged` по спецификации MPRIS2).
+#[derive(Clone, Copy, Debug, Default)]
+struct ChangedProps {
+    status: bool,
+    metadata: bool,
+    can_next: bool,
+    can_previous: bool,
+}
+
+impl ChangedProps {
+    fn any(self) -> bool {
+        self.status || self.metadata || self.can_next || self.can_previous
+    }
+}
+
 /// Бэкенд MPRIS: общий снимок, канал действий и сигнал потоку D-Bus.
 struct MprisBackend {
     snapshot: Arc<Mutex<Option<MediaSnapshot>>>,
+    last_published: Option<MediaSnapshot>,
     actions: Receiver<MediaAction>,
-    notify: Sender<()>,
+    notify: Sender<ChangedProps>,
 }
 
 impl MediaBackend for MprisBackend {
     fn publish(&mut self, snapshot: &MediaSnapshot) {
+        let changed = match &self.last_published {
+            Some(prev) => ChangedProps {
+                status: playback_status(prev) != playback_status(snapshot),
+                metadata: prev.title != snapshot.title
+                    || prev.artist != snapshot.artist
+                    || prev.album != snapshot.album
+                    || prev.duration != snapshot.duration,
+                can_next: prev.can_next != snapshot.can_next,
+                can_previous: prev.can_previous != snapshot.can_previous,
+            },
+            None => ChangedProps {
+                status: true,
+                metadata: true,
+                can_next: true,
+                can_previous: true,
+            },
+        };
         match self.snapshot.lock() {
             Ok(mut guard) => *guard = Some(snapshot.clone()),
             Err(poison) => *poison.into_inner() = Some(snapshot.clone()),
         }
-        let _ = self.notify.send(());
+        self.last_published = Some(snapshot.clone());
+        if changed.any() {
+            let _ = self.notify.send(changed);
+        }
     }
 
     fn actions(&mut self) -> Vec<MediaAction> {
@@ -261,30 +302,42 @@ impl MediaBackend for MprisBackend {
     }
 }
 
-/// Поток D-Bus: по команде публикации рассылает `PropertiesChanged`.
+/// Поток D-Bus: по команде публикации рассылает `PropertiesChanged` только для
+/// изменившихся свойств (тики позиции сигналы не шлют).
 ///
 /// Завершается, когда `MediaService` отбрасывает бэкенд (канал закрыт);
 /// поток отсоединён, в `Drop` UI-потока его не ждут (INV-4).
-fn serve(connection: zbus::blocking::Connection, notify: Receiver<()>) {
-    while notify.recv().is_ok() {
-        if let Err(error) = emit_properties_changed(&connection) {
+fn serve(connection: zbus::blocking::Connection, notify: Receiver<ChangedProps>) {
+    while let Ok(changed) = notify.recv() {
+        if let Err(error) = emit_properties_changed(&connection, changed) {
             tracing::warn!(%error, "не удалось разослать PropertiesChanged MPRIS");
         }
     }
 }
 
-/// Разослать `PropertiesChanged` для изменяемых свойств плеера.
-fn emit_properties_changed(connection: &zbus::blocking::Connection) -> zbus::Result<()> {
+/// Разослать `PropertiesChanged` для изменившихся свойств плеера.
+fn emit_properties_changed(
+    connection: &zbus::blocking::Connection,
+    changed: ChangedProps,
+) -> zbus::Result<()> {
     let iface = connection
         .object_server()
         .interface::<_, MprisPlayer>(MPRIS_PATH)?;
     let player = iface.get();
     let emitter = iface.signal_emitter();
     zbus::block_on(async {
-        player.playback_status_changed(emitter).await?;
-        player.metadata_changed(emitter).await?;
-        player.can_go_next_changed(emitter).await?;
-        player.can_go_previous_changed(emitter).await?;
+        if changed.status {
+            player.playback_status_changed(emitter).await?;
+        }
+        if changed.metadata {
+            player.metadata_changed(emitter).await?;
+        }
+        if changed.can_next {
+            player.can_go_next_changed(emitter).await?;
+        }
+        if changed.can_previous {
+            player.can_go_previous_changed(emitter).await?;
+        }
         Ok::<(), zbus::Error>(())
     })
 }
@@ -335,6 +388,10 @@ fn position_microseconds(position: Duration) -> i64 {
 /// Словарь `Metadata` для MPRIS из снимка.
 fn metadata(snapshot: &MediaSnapshot) -> HashMap<String, OwnedValue> {
     let mut map = HashMap::new();
+    // Обязательное поле спецификации MPRIS2 (`mpris:trackid`).
+    if let Ok(track_id) = ObjectPath::try_from(TRACK_OBJECT_PATH) {
+        map.insert("mpris:trackid".to_owned(), OwnedValue::from(track_id));
+    }
     map.insert(
         "xesam:title".to_owned(),
         OwnedValue::from(Str::from(snapshot.title.as_str())),

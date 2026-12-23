@@ -301,3 +301,21 @@ fn a_new_track_can_be_built_outside_the_crate() {
     assert_eq!(playlist.len(), 1);
     assert_eq!(playlist.items()[0].title, "one");
 }
+
+#[test]
+fn undo_move_preserves_tags_loaded_after_move() {
+    let mut playlist = playlist(3);
+    let first = playlist.items()[0].id;
+    let mut stack = UndoStack::new();
+
+    stack.move_row(&mut playlist, VisibleRow(0), VisibleRow(2));
+    // Теги подгрузились уже после перетаскивания.
+    let track = playlist.track_mut(first).expect("трек есть");
+    track.title = "Свежее название".to_owned();
+    track.artist = Some("Исполнитель".to_owned());
+
+    assert!(stack.undo(&mut playlist));
+    let restored = playlist.track(first).expect("трек вернулся");
+    assert_eq!(restored.title, "Свежее название");
+    assert_eq!(restored.artist.as_deref(), Some("Исполнитель"));
+}

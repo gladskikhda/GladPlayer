@@ -154,8 +154,8 @@ pub struct PlayerApp {
     library: Arc<Mutex<LibraryClient>>,
     /// Конфигурация: в неё пишется геометрия.
     config: Config,
-    /// Путь к файлу конфигурации.
-    config_path: Option<PathBuf>,
+    /// Поток записи конфигурации: диск не трогают в UI-потоке (INV-4).
+    config_writer: ConfigWriter,
     /// Момент последней записи конфигурации.
     last_save: Instant,
     /// Момент прошлого кадра: по нему считается `dt` затухания спектра.
@@ -168,6 +168,10 @@ pub struct PlayerApp {
     preset_writer: PresetWriter,
     /// Когда пора записать состояние сессии.
     schedule: SaveSchedule,
+    /// Окно эквалайзера уже создано и получило стартовую позицию.
+    eq_created: bool,
+    /// Окно плейлиста уже создано и получило стартовую позицию.
+    playlist_created: bool,
     /// Окно «О программе» уже поставлено по центру проигрывателя.
     about_created: bool,
     /// Проба холодного старта: пишет отчёт и закрывает окно, если задан флаг.
@@ -236,13 +240,21 @@ impl PlayerApp {
             client: Arc::new(Mutex::new(client)),
             library: Arc::new(Mutex::new(library)),
             config,
-            config_path,
+            config_writer: ConfigWriter::new(config_path),
             last_save: Instant::now(),
             last_update: Instant::now(),
             position_checked: false,
-            session: SessionWriter::new(gladplayer_store::paths::session_file()),
-            preset_writer: PresetWriter::new(gladplayer_store::paths::presets_file()),
+            session: SessionWriter::with_wake(
+                gladplayer_store::paths::session_file(),
+                Some(cc.egui_ctx.clone()),
+            ),
+            preset_writer: PresetWriter::with_wake(
+                gladplayer_store::paths::presets_file(),
+                Some(cc.egui_ctx.clone()),
+            ),
             schedule: SaveSchedule::new(Instant::now()),
+            eq_created: false,
+            playlist_created: false,
             about_created: false,
             startup: StartupProbe::from_env(started_at),
             media: MediaService::new(cc),
@@ -286,28 +298,14 @@ impl PlayerApp {
         let positions = layout::positions(&geometry, area, pp);
 
         for spec in [windows::EQUALIZER, windows::PLAYLIST] {
-            let visible = match spec.kind {
-                WindowKind::Equalizer => show_eq,
-                WindowKind::Playlist => show_playlist,
-                WindowKind::Player => true,
+            let (visible, created) = match spec.kind {
+                WindowKind::Equalizer => (show_eq, &mut self.eq_created),
+                WindowKind::Playlist => (show_playlist, &mut self.playlist_created),
+                WindowKind::Player => continue,
             };
             if !visible {
+                *created = false;
                 continue;
-            }
-            let mut position = positions
-                .iter()
-                .find(|(kind, _)| *kind == spec.kind)
-                .map(|(_, position)| *position)
-                .unwrap_or(Pos2::ZERO);
-            let saved = match spec.kind {
-                WindowKind::Player => geometry.player,
-                WindowKind::Equalizer => geometry.equalizer,
-                WindowKind::Playlist => geometry.playlist,
-            };
-            // Во время перетаскивания позиция — текущая (окно может быть за
-            // краем экрана), `positions` с проверкой области её бы отбросил.
-            if dragging && let Some(saved) = saved {
-                position = saved;
             }
             let mut builder = ViewportBuilder::default()
                 .with_title(gladplayer_ui::i18n::t(spec.title_key))
@@ -318,10 +316,29 @@ impl PlayerApp {
                 // проигрывателя; дочерние окна живут как вспомогательные.
                 .with_taskbar(false)
                 .with_icon(icon::window_icon());
-            if let Some(position) =
-                layout::apply_window_position(saved, position, positions_supported)
-            {
-                builder = builder.with_position(position);
+            // Позицию передаём один раз при создании вьюпорта (как для окна
+            // «О программе»): иначе `positions()` отбрасывал бы окно на втором
+            // мониторе или у края экрана и телепортировал его обратно.
+            if !*created {
+                let mut position = positions
+                    .iter()
+                    .find(|(kind, _)| *kind == spec.kind)
+                    .map(|(_, position)| *position)
+                    .unwrap_or(Pos2::ZERO);
+                let saved = match spec.kind {
+                    WindowKind::Player => geometry.player,
+                    WindowKind::Equalizer => geometry.equalizer,
+                    WindowKind::Playlist => geometry.playlist,
+                };
+                if dragging && let Some(saved) = saved {
+                    position = saved;
+                }
+                if let Some(position) =
+                    layout::apply_window_position(saved, position, positions_supported)
+                {
+                    builder = builder.with_position(position);
+                }
+                *created = true;
             }
             if let Some(minimum) = spec.minimum {
                 builder = builder.with_min_inner_size(minimum);
@@ -417,11 +434,8 @@ impl PlayerApp {
         self.last_save = Instant::now();
     }
 
-    /// Перенести состояние в конфигурацию и записать её на диск.
-    fn write_config(&mut self) {
-        let Some(path) = self.config_path.clone() else {
-            return;
-        };
+    /// Собрать актуальный снимок конфигурации из состояния.
+    fn snapshot_config(&mut self) -> Config {
         let geometry = {
             let state = lock(&self.state);
             sync_ui_config(&mut self.config, &state);
@@ -435,9 +449,13 @@ impl PlayerApp {
             geometry.playlist_size.map(|size| size.x),
             geometry.playlist_size.map(|size| size.y),
         );
-        if let Err(error) = self.config.save(&path) {
-            tracing::warn!(%error, "не удалось сохранить конфигурацию");
-        }
+        self.config.clone()
+    }
+
+    /// Перенести состояние в конфигурацию и отправить её в фоновый поток (INV-4).
+    fn write_config(&mut self) {
+        let config = self.snapshot_config();
+        self.config_writer.submit(config);
     }
 
     /// Сохранить состояние сессии, если пора.
@@ -447,25 +465,27 @@ impl PlayerApp {
     fn save_session_if_needed(&mut self, ctx: &egui::Context) {
         self.report_session_outcome();
         let now = Instant::now();
-        let playing = lock(&self.state).transport == Transport::Playing;
-        // Пока троттлинг или период не вышли, состояние не трогают: снимок
-        // плейлиста на каждый кадр собирать дорого.
-        let Some(wait) = self.schedule.wait(now, playing) else {
-            let state = lock(&self.state);
-            if self.schedule.due(now, &state.playlist, playing) {
-                let session = state.to_session();
-                let signature = Signature::of(&state.playlist);
-                self.session.submit(session);
-                self.schedule.mark_saved(now, signature);
-                // Результат записи придёт из потока: без перерисовки баннер об
-                // ошибке появился бы только при следующем действии пользователя.
-                ctx.request_repaint();
-            }
+        // Ждём только троттлинг 2 с, а не 30-секундный период: иначе смена
+        // трека и правки плейлиста во время воспроизведения не сохранялись бы
+        // по 30 с (`docs/06-persistence.md`, §5).
+        if let Some(wait) = self.schedule.throttle_wait(now) {
+            ctx.request_repaint_after(wait);
             return;
-        };
-        // Ждать до следующей проверки, но не забыть о ней: без перерисовки
-        // приложение перестанет обновляться и запись не случится.
-        ctx.request_repaint_after(wait);
+        }
+        let playing = lock(&self.state).transport == Transport::Playing;
+        let state = lock(&self.state);
+        if self.schedule.due_state(now, &state, playing) {
+            let session = state.to_session();
+            let signature = Signature::of_state(&state);
+            drop(state);
+            self.session.submit(session);
+            self.schedule.mark_saved(now, signature);
+            return;
+        }
+        drop(state);
+        if let Some(wait) = self.schedule.wait(now, playing) {
+            ctx.request_repaint_after(wait);
+        }
     }
 
     /// Показать или убрать баннер неудачной записи состояния.
@@ -609,6 +629,35 @@ impl App for PlayerApp {
             // следующем действии пользователя.
             ctx.request_repaint_after(DIALOG_POLL_INTERVAL);
         }
+        // Отслеживаем смену системной темы ОС в runtime (`ThemeMode::System`,
+        // `docs/07-platform.md`, §6).
+        let system_dark = draw::system_dark(ctx);
+        let theme_changed = {
+            let mut state = lock(&self.state);
+            if state.system_dark != system_dark {
+                state.system_dark = system_dark;
+                Some((
+                    gladplayer_ui::theme::Theme::resolve(state.theme, state.system_dark),
+                    state.show_eq,
+                    state.show_playlist,
+                    state.show_about,
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some((theme, show_eq, show_playlist, show_about)) = theme_changed {
+            draw::apply_theme(ctx, &theme);
+            if show_eq {
+                ctx.request_repaint_of(windows::EQUALIZER.viewport_id());
+            }
+            if show_playlist {
+                ctx.request_repaint_of(windows::PLAYLIST.viewport_id());
+            }
+            if show_about {
+                ctx.request_repaint_of(windows::about_viewport_id());
+            }
+        }
         draw_window(
             ctx,
             windows::PLAYER,
@@ -645,9 +694,11 @@ impl App for PlayerApp {
 
 impl Drop for PlayerApp {
     fn drop(&mut self) {
-        // Последняя запись геометрии при выходе из приложения.
+        // Последняя запись геометрии при выходе из приложения (синхронный
+        // сброс допустим при закрытии, как у `SessionWriter`).
         if take_dirty(&self.state) {
-            self.write_config();
+            let config = self.snapshot_config();
+            self.config_writer.flush(config);
         }
         // Последняя запись состояния: плейлист и позиция переживают перезапуск
         // (docs/06-persistence.md, §5). Здесь ожидание-disk допустимо: окно
@@ -666,6 +717,77 @@ impl Drop for PlayerApp {
         }
         let session = lock(&self.state).to_session();
         self.session.flush(session);
+    }
+}
+
+/// Команда фоновому потоку записи `config.toml`.
+enum ConfigCommand {
+    Save(Config),
+    Flush(Config, std::sync::mpsc::SyncSender<()>),
+}
+
+/// Фоновый поток записи `config.toml`: UI-поток никогда не ждёт `fsync` (INV-4).
+#[derive(Debug)]
+struct ConfigWriter {
+    commands: Option<std::sync::mpsc::Sender<ConfigCommand>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ConfigWriter {
+    fn new(path: Option<PathBuf>) -> Self {
+        let (commands, receiver) = std::sync::mpsc::channel();
+        let handle = path.and_then(|path| {
+            std::thread::Builder::new()
+                .name("config-writer".to_owned())
+                .spawn(move || {
+                    while let Ok(command) = receiver.recv() {
+                        match command {
+                            ConfigCommand::Save(config) => {
+                                if let Err(error) = config.save(&path) {
+                                    tracing::warn!(%error, "не удалось сохранить конфигурацию");
+                                }
+                            }
+                            ConfigCommand::Flush(config, ack) => {
+                                if let Err(error) = config.save(&path) {
+                                    tracing::warn!(%error, "не удалось сохранить конфигурацию");
+                                }
+                                let _ = ack.send(());
+                                break;
+                            }
+                        }
+                    }
+                })
+                .ok()
+        });
+        Self {
+            commands: Some(commands),
+            handle,
+        }
+    }
+
+    fn submit(&self, config: Config) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(ConfigCommand::Save(config));
+        }
+    }
+
+    fn flush(&self, config: Config) {
+        let Some(commands) = &self.commands else {
+            return;
+        };
+        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+        if commands.send(ConfigCommand::Flush(config, ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(3));
+        }
+    }
+}
+
+impl Drop for ConfigWriter {
+    fn drop(&mut self) {
+        self.commands = None;
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
     }
 }
 

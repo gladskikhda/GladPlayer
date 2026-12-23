@@ -280,7 +280,22 @@ fn parse_path(data: &str) -> Vec<SubPath> {
     let mut i = 0;
     while i < tokens.len() {
         if let Token::Cmd(c) = tokens[i] {
-            cmd = c;
+            if matches!(c, 'Z' | 'z') {
+                // `Z`/`z` не имеет числовых аргументов и завершает текущий
+                // подконтур немедленно: обработка здесь гарантирует замкнутость
+                // треугольников/прямоугольников/динамика/папки (`PathShape::closed_line`).
+                if !cur.is_empty() {
+                    out.push(SubPath {
+                        points: std::mem::take(&mut cur),
+                        closed: true,
+                    });
+                }
+                closed = false;
+                (cx, cy) = (sx, sy);
+                cmd = ' ';
+            } else {
+                cmd = c;
+            }
             i += 1;
             continue;
         }
@@ -392,19 +407,6 @@ fn parse_path(data: &str) -> Vec<SubPath> {
                 cur.extend(arc_points(start, rx, ry, rotation, large, sweep, end));
                 cx = end.x;
                 cy = end.y;
-            }
-            'Z' | 'z' => {
-                if !cur.is_empty() {
-                    closed = true;
-                    out.push(SubPath {
-                        points: std::mem::take(&mut cur),
-                        closed: true,
-                    });
-                }
-                (cx, cy) = (sx, sy);
-                // После `Z` набор Lucide всегда пишет новую команду; число
-                // на этом месте — мусор пути, пропускаем, чтобы не зациклиться.
-                i += 1;
             }
             _ => {
                 // Команда не из набора: пропускаем её координаты.

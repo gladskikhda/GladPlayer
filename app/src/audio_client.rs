@@ -28,6 +28,11 @@ use gladplayer_library::{RepeatMode, TrackId};
 /// события, случившиеся до перемотки. Допуск отделяет «догнал» от «устарело».
 const SEEK_TOLERANCE: Duration = Duration::from_secs(1);
 
+/// Максимальное время ожидания ответа движка на `Load`/`Play` (страховка
+/// от вечного 60 Гц опроса, если движок проигнорировал команду в расхождении
+/// состояний — G-2).
+const AWAITING_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Обёртка над движком для приложения.
 ///
 /// Клиент живёт между кадрами: команда уходит в движок, события приходят
@@ -35,13 +40,9 @@ const SEEK_TOLERANCE: Duration = Duration::from_secs(1);
 pub struct AudioClient {
     /// Движок; `None` — клиент без устройства вывода.
     engine: Option<Engine>,
-    /// Отправлена команда запуска (`Load` или `Play`), а ответ движка
+    /// Момент отправки команды запуска (`Load` или `Play`), пока ответ движка
     /// (`Playing`/`Stopped`/`Error`) ещё не получен.
-    ///
-    /// Пока флаг поднят, корневой вьюпорт должен регулярно опрашивать канал
-    /// событий движка: `audio` не знает про `egui` и сам разбудить окно не
-    /// может (`docs/03-architecture.md`, §1).
-    awaiting_playback: bool,
+    awaiting_playback: Option<Instant>,
     /// Отправленные команды — для тестов крейта.
     ///
     /// В обычной сборке поля нет: записывать команды в проде незачем.
@@ -72,7 +73,7 @@ impl AudioClient {
     pub fn with_engine(engine: Engine) -> Self {
         Self {
             engine: Some(engine),
-            awaiting_playback: false,
+            awaiting_playback: None,
             #[cfg(test)]
             sent: Vec::new(),
         }
@@ -85,7 +86,7 @@ impl AudioClient {
     pub fn new_null() -> Self {
         Self {
             engine: None,
-            awaiting_playback: false,
+            awaiting_playback: None,
             #[cfg(test)]
             sent: Vec::new(),
         }
@@ -97,8 +98,11 @@ impl AudioClient {
     /// Без опроса события `Loaded`/`Playing`, пришедшие между кадрами,
     /// оставались бы в канале до таймера сохранения сессии или движения мыши.
     pub fn is_busy(&self, state: &AppState) -> bool {
+        let awaiting = self
+            .awaiting_playback
+            .is_some_and(|since| since.elapsed() < AWAITING_TIMEOUT);
         self.engine.is_some()
-            && (self.awaiting_playback
+            && (awaiting
                 || state.transport == Transport::Loading
                 || state.pending_load_position.is_some())
     }
@@ -115,9 +119,9 @@ impl AudioClient {
         };
         if self.engine.is_some() && result.is_ok() {
             if starts {
-                self.awaiting_playback = true;
+                self.awaiting_playback = Some(Instant::now());
             } else if stops {
-                self.awaiting_playback = false;
+                self.awaiting_playback = None;
             }
         }
         result
@@ -158,7 +162,7 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
         Event::StateChanged(transport) => {
             state.transport = transport;
             if transport != Transport::Loading {
-                client.awaiting_playback = false;
+                client.awaiting_playback = None;
             }
             if transport == Transport::Stopped && state.ended {
                 // Движок встал на границе треков: следующего трека в pre-roll
@@ -184,14 +188,19 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             if let Some(current) = current
                 && let Some(track) = state.playlist.track_mut(current)
                 && track.duration.is_none()
+                && duration.is_some()
             {
                 track.duration = duration;
+                state.invalidate_total_duration();
             }
             // Новый трек — отсчёт с позиции, с которой его грузили: при
             // продолжении с сохранённой точки это не ноль (INV-5).
             state.position = state.pending_load_position.take().unwrap_or(Duration::ZERO);
             state.seek_target = None;
             state.track_switched = false;
+            // Переход состоялся (явный `Load` или gapless pre-roll): флаг
+            // ожидания `Stopped` после `TrackEnded` сбрасывается.
+            state.ended = false;
             // Успешная загрузка снимает ошибку предыдущего трека/устройства
             // (D7): она не должна висеть на новом треке.
             state.error = None;
@@ -228,7 +237,8 @@ fn apply_event(event: Event, state: &mut AppState, client: &mut AudioClient) {
             state.error = Some(AppError::new("player.error.device"));
         }
         Event::Error(error) => {
-            client.awaiting_playback = false;
+            client.awaiting_playback = None;
+            state.pending_load_position = None;
             // Текст ошибки движка — в лог; в интерфейс — ключ и подробность
             // (INV-9, спека M1, §6, D5).
             tracing::warn!("ошибка аудио-движка: {error}");
@@ -351,8 +361,10 @@ pub fn pause(client: &mut AudioClient, state: &mut AppState) {
 /// Остановить воспроизведение и вернуть позицию в ноль.
 pub fn stop_playback(client: &mut AudioClient, state: &mut AppState) {
     let _ = client.send(Command::Stop);
+    client.awaiting_playback = None;
     state.transport = Transport::Stopped;
     state.position = Duration::ZERO;
+    state.pending_load_position = None;
     state.seek_target = None;
     state.track_switched = false;
     state.ended = false;
@@ -461,7 +473,11 @@ pub fn load_current(client: &mut AudioClient, state: &mut AppState) {
     let Some(id) = ensure_current(state) else {
         return;
     };
-    let Some(path) = state.playlist.track(id).map(|track| track.path.clone()) else {
+    let Some((path, known_duration)) = state
+        .playlist
+        .track(id)
+        .map(|track| (track.path.clone(), track.duration))
+    else {
         return;
     };
     let source = TrackSource::Path(path);
@@ -471,6 +487,13 @@ pub fn load_current(client: &mut AudioClient, state: &mut AppState) {
         Some((track, saved)) if track == id => saved,
         _ => Duration::ZERO,
     };
+    // Сбрасываем параметры прежнего трека заранее: если новый не откроется,
+    // интерфейс не покажет кодек/частоту/длительность предыдущей песни.
+    state.duration = known_duration;
+    state.codec = None;
+    state.sample_rate = None;
+    state.channels = None;
+    state.underruns = 0;
     // Отсчёт прежнего трека больше не действует: движок начнёт счёт заново.
     // Прежняя позиция нужна, чтобы отличить отчёт нового трека от
     // запоздалого отчёта прежнего.
@@ -586,10 +609,13 @@ pub fn sync_spectrum(client: &mut AudioClient, state: &mut AppState, player_visi
     }
 }
 
-/// Отправить `Prefetch` для следующего трека: он ляжет в pre-roll-кольцо и
-/// даст переход без паузы.
+/// Отправить `Prefetch` для следующего трека или отменить устаревший pre-roll,
+/// если следующего трека больше нет.
 pub(crate) fn prefetch_next(client: &mut AudioClient, state: &mut AppState) {
     let Some(next) = next_track(state) else {
+        if let Err(error) = client.send(Command::CancelPrefetch) {
+            tracing::warn!("команда отмены prefetch не доставлена: {error}");
+        }
         return;
     };
     let Some(track) = state.playlist.track(next) else {
@@ -610,7 +636,9 @@ pub(crate) fn prefetch_next(client: &mut AudioClient, state: &mut AppState) {
 /// после него.
 fn advance(client: &mut AudioClient, state: &mut AppState) {
     let Some(next) = next_track(state) else {
-        // Список кончился: воспроизведение останавливается.
+        // Список кончился: гарантированно останавливаем движок, даже если в
+        // pre-roll оставался устаревший трек.
+        let _ = client.send(Command::Stop);
         state.transport = Transport::Stopped;
         state.ended = false;
         return;

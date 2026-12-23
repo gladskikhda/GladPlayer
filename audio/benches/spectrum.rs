@@ -26,12 +26,10 @@ fn spectrum_1s(c: &mut Criterion) {
             || {
                 let analyzer = SpectrumAnalyzer::new(RATE);
                 let mut samples = vec![0.0_f32; CHUNK * CHANNELS];
-                for (index, frame) in samples.chunks_exact_mut(CHANNELS).enumerate() {
+                for (index, frame) in samples.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
                     let value =
                         (2.0 * std::f32::consts::PI * 1000.0 * index as f32 / RATE as f32).sin();
-                    for sample in frame {
-                        *sample = value;
-                    }
+                    frame.fill(value);
                 }
                 (analyzer, samples)
             },

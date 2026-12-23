@@ -338,18 +338,32 @@ fn the_playback_order_follows_the_sorted_list() {
         shuffle: false,
     };
 
-    // Порядок воспроизведения переведён на новые индексы: после последнего по
-    // алфавиту трека играет первый, а перед первым — последний. Без перевода
-    // индексов «Gamma» играл бы сам себя и следующим был бы «Beta».
-    playlist.set_current(gamma);
-    assert_eq!(playlist.next_index(&policy), Some(0));
+    // При выключенном перемешивании «дальше» и «назад» идут по новому
+    // отсортированному порядку списка (`docs/05-playlist.md`, §9):
+    // Alpha (0) → Beta (1) → Gamma (2) → None.
+    let alpha = playlist.items()[0].id;
+    playlist.set_current(alpha);
+    assert_eq!(playlist.next_index(&policy), Some(1));
+    assert_eq!(playlist.prev_index(&policy), None);
 
     playlist.set_current(beta);
     assert_eq!(playlist.next_index(&policy), Some(2));
+    assert_eq!(playlist.prev_index(&policy), Some(0));
 
-    let alpha = playlist.items()[0].id;
-    playlist.set_current(alpha);
-    assert_eq!(playlist.prev_index(&policy), Some(2));
+    playlist.set_current(gamma);
+    assert_eq!(playlist.next_index(&policy), None);
+    assert_eq!(playlist.prev_index(&policy), Some(1));
+
+    // При включённом перемешивании сохранённый порядок `order` переживает
+    // сортировку, переводясь на новые индексы.
+    let shuffled = PlaybackPolicy {
+        repeat: RepeatMode::Sequential,
+        shuffle: true,
+    };
+    playlist.set_current(gamma);
+    assert_eq!(playlist.next_index(&shuffled), Some(0));
+    playlist.set_current(beta);
+    assert_eq!(playlist.next_index(&shuffled), Some(2));
 }
 
 #[test]

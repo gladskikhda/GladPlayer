@@ -59,9 +59,12 @@ pub fn draw_window(
     client: &Arc<Mutex<AudioClient>>,
     library: &Arc<Mutex<LibraryClient>>,
 ) {
-    let theme = {
+    let (theme, positions_supported) = {
         let guard = lock(state);
-        Theme::resolve(guard.theme, guard.system_dark)
+        (
+            Theme::resolve(guard.theme, guard.system_dark),
+            guard.window_positions_supported,
+        )
     };
 
     handle_shortcuts(ctx, state, client);
@@ -73,12 +76,16 @@ pub fn draw_window(
             let palette = theme.palette;
             // Корпус окна рисует рамка (`ui::widgets::frame`) — так же, как
             // в golden-снимках: один код на оба случая.
+            // На Wayland позиции окон не управляются (`positions_supported == false`),
+            // поэтому включаем нативное перетаскивание (`ViewportCommand::StartDrag`).
             let outcome = WindowFrame::new(i18n::t(spec.title_key))
                 .with_maximize(spec.kind == WindowKind::Playlist)
-                .with_native_drag(false)
+                .with_native_drag(!positions_supported)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
-            crate::window::handle_window_drag(ctx, spec.kind, state, &outcome.drag);
+            if positions_supported {
+                crate::window::handle_window_drag(ctx, spec.kind, state, &outcome.drag);
+            }
             crate::window::handle_group_raise(ctx, spec.kind, state);
             let now = Instant::now();
             {
@@ -621,13 +628,15 @@ fn playlist_hover(ui: &egui::Ui, state: &AppState, data: &PlaylistData) -> Optio
     }
     let absolute = ((pointer.y - list.top() + data.scroll.offset) / row_height).floor();
     let total = data.scroll.total_rows;
-    if total == 0 || absolute < 0.0 {
+    if total == 0 || !absolute.is_finite() || absolute < 0.0 {
         return None;
     }
-    let absolute = (absolute as usize).min(total - 1);
-    let row = data
-        .rows
-        .get(absolute.saturating_sub(data.scroll.first_row))?;
+    let absolute = absolute as usize;
+    if absolute >= total {
+        return None;
+    }
+    let local = absolute.checked_sub(data.scroll.first_row)?;
+    let row = data.rows.get(local)?;
     if text::is_truncated(
         ui,
         &row.title,
@@ -835,7 +844,10 @@ fn context_menu_view(state: &AppState) -> Option<ContextMenuView> {
         pos: menu.pos,
         can_play: playable,
         can_play_next: playable && !current,
-        can_remove: !state.playlist.selected_ids().is_empty(),
+        can_remove: !matches!(
+            state.playlist.selection(),
+            gladplayer_library::Selection::None
+        ),
         can_clear: !state.playlist.is_empty(),
     })
 }
@@ -879,8 +891,9 @@ fn playlist_data(state: &mut AppState, ui: &egui::Ui) -> PlaylistData {
 /// «M треков · суммарное время» (`docs/02-ui-spec.md` §4.2, L-2).
 ///
 /// Числа — данные, формат — переводимая строка (INV-9): формат лежит в
-/// ключе i18n, числа подставляются.
-fn playlist_counter(state: &AppState) -> String {
+/// ключе i18n, числа подставляются. Суммарное время берётся из кэша `AppState`
+/// за O(1), без обхода всех треков при отрисовке (INV-10).
+fn playlist_counter(state: &mut AppState) -> String {
     if state.scan.is_running() {
         // Идёт сканирование: счётчик показывает ход работы
         // (`docs/02-ui-spec.md` §4.2, L-2).
@@ -898,13 +911,7 @@ fn playlist_counter(state: &AppState) -> String {
             &[("visible", visible.as_str()), ("total", total.as_str())],
         )
     } else {
-        // Суммарное время плейлиста — сумма длительностей треков.
-        let time: Duration = state
-            .playlist
-            .items()
-            .iter()
-            .filter_map(|track| track.duration)
-            .sum();
+        let time = state.total_duration();
         let total = state.playlist.len().to_string();
         let tracks = i18n::t("window.playlist.tracks");
         let time = format_time(time);
@@ -1069,6 +1076,10 @@ fn apply_playlist_action(
         }
         PlaylistAction::RowMoved { from, to } => {
             state.move_row(from, to);
+            if state.transport != Transport::Stopped && state.playlist.current().is_some() {
+                let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+                audio_client::prefetch_next(&mut client, state);
+            }
             changed = true;
         }
         PlaylistAction::FilesDropped { paths, index } => {
@@ -1191,13 +1202,45 @@ fn apply_playlist_button(
                 false
             }
         }
-        // `Ctrl+Z`: отменить последнее действие.
-        PlaylistButton::Undo => state.undo_last(),
+        // `Ctrl+Z`: отменить последнее действие, согласуя играющий трек и
+        // pre-roll с аудио-движком и пробуждая главное окно.
+        PlaylistButton::Undo => {
+            let active_track = state.playlist.current().map(|track| track.id);
+            let was_active = state.transport != Transport::Stopped;
+            if !state.undo_last() {
+                return false;
+            }
+            if was_active {
+                let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+                if let Some(id) = active_track
+                    && state.playlist.track(id).is_some()
+                {
+                    state.playlist.set_current(id);
+                    audio_client::prefetch_next(&mut client, state);
+                } else {
+                    audio_client::stop_playback(&mut client, state);
+                    clear_track_telemetry(state);
+                }
+            }
+            ctx.request_repaint_of(ViewportId::ROOT);
+            true
+        }
     }
 }
 
+/// Сбросить телеметрию трека (длительность, кодек, параметры потока), когда
+/// текущего трека больше нет.
+fn clear_track_telemetry(state: &mut AppState) {
+    state.duration = None;
+    state.codec = None;
+    state.sample_rate = None;
+    state.channels = None;
+    state.underruns = 0;
+}
+
 /// Убрать выделенное из списка; удаление играющего трека останавливает
-/// воспроизведение (`docs/05-playlist.md`, §8).
+/// воспроизведение (`docs/05-playlist.md`, §8). Удаление прочих треков
+/// обновляет или отменяет pre-roll, чтобы движок не сыграл удалённый трек.
 fn remove_selected_tracks(
     ctx: &egui::Context,
     state: &mut AppState,
@@ -1211,7 +1254,11 @@ fn remove_selected_tracks(
     if removes_current {
         let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
         audio_client::stop_playback(&mut client, state);
+        clear_track_telemetry(state);
         ctx.request_repaint_of(ViewportId::ROOT);
+    } else if state.transport != Transport::Stopped && state.playlist.current().is_some() {
+        let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+        audio_client::prefetch_next(&mut client, state);
     }
 }
 
@@ -1428,7 +1475,7 @@ fn format_params(track: Option<&Track>, state: &AppState) -> String {
 
 /// Частота в кГц: целая, если делится на 1000, иначе с одним знаком.
 fn format_khz(rate: u32) -> String {
-    if rate % 1000 == 0 {
+    if rate.is_multiple_of(1000) {
         format!("{}", rate / 1000)
     } else {
         format!("{:.1}", f64::from(rate) / 1000.0)
@@ -1842,15 +1889,16 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
     let mut dismiss = false;
     let mut toggle_about = false;
     ctx.input(|input| {
-        if input.key_pressed(egui::Key::E) {
+        let no_mods = !input.modifiers.command && !input.modifiers.ctrl && !input.modifiers.alt;
+        if no_mods && input.key_pressed(egui::Key::E) {
             changed = Some(WindowKind::Equalizer);
-        } else if input.key_pressed(egui::Key::L) {
+        } else if no_mods && input.key_pressed(egui::Key::L) {
             changed = Some(WindowKind::Playlist);
         } else if input.key_pressed(egui::Key::O) {
             // `Ctrl+O` — файлы, `Ctrl+Shift+O` — каталог. Без `Ctrl` клавиша
             // «O» — обычный текст, и диалог не открывается.
             open = open_dialog_mode(input.modifiers);
-        } else if input.key_pressed(egui::Key::M) {
+        } else if no_mods && input.key_pressed(egui::Key::M) {
             // `M` — звук: то же, что клик по иконке динамика (P-15).
             mute = true;
         }
@@ -2160,7 +2208,7 @@ mod tests {
             &[("visible", "1"), ("total", "2")],
         );
         assert_eq!(
-            playlist_counter(&state),
+            playlist_counter(&mut state),
             expected,
             "счётчик показывает «N из M»"
         );
@@ -2192,7 +2240,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            playlist_counter(&state),
+            playlist_counter(&mut state),
             expected,
             "счётчик показывает «M треков · время»"
         );
@@ -2207,7 +2255,7 @@ mod tests {
 
         let expected = i18n::t_with("window.playlist.counter_scanning", &[("total", "2")]);
         assert_eq!(
-            playlist_counter(&state),
+            playlist_counter(&mut state),
             expected,
             "счётчик показывает ход сканирования"
         );
@@ -2399,7 +2447,7 @@ mod tests {
         state.finish_scan();
 
         assert_ne!(
-            playlist_counter(&state),
+            playlist_counter(&mut state),
             i18n::t_with("window.playlist.counter_scanning", &[("total", "2")]),
             "после сканирования счётчик обычный"
         );

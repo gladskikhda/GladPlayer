@@ -8,7 +8,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Dmitriy Gladskikh"]
 repository = "https://github.com/gladskikhda/GladPlayer"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "GladPlayer — desktop audio player for a local music library"
 
 [workspace.dependencies]

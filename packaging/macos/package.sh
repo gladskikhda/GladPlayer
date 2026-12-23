@@ -86,7 +86,11 @@ notary_count=0
 signing=0
 sign_identity=""
 keychain=""
+prev_keychains=()
 cleanup() {
+    if [ "${#prev_keychains[@]}" -gt 0 ]; then
+        security list-keychains -d user -s "${prev_keychains[@]}" >/dev/null 2>&1 || true
+    fi
     if [ -n "$keychain" ]; then
         security delete-keychain "$keychain" >/dev/null 2>&1 || true
         rm -rf "$(dirname "$keychain")"
@@ -114,10 +118,18 @@ else
             kc_dir="$(mktemp -d)"
             keychain="$kc_dir/build.keychain-db"
             kc_password="gladplayer-$$"
+            while IFS= read -r kc_line; do
+                kc_line="$(printf '%s' "$kc_line" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+                [ -n "$kc_line" ] && prev_keychains+=("$kc_line")
+            done < <(security list-keychains -d user)
             security create-keychain -p "$kc_password" "$keychain"
             security set-keychain-settings -lut 21600 "$keychain"
             security unlock-keychain -p "$kc_password" "$keychain"
             security import "$APPLE_CERT_P12" -k "$keychain" -P "${APPLE_CERT_PASSWORD:-}" -T /usr/bin/codesign -A >/dev/null
+            # На headless CI без partition-list и включения связки в search-list
+            # `codesign` зависает в ожидании GUI-диалога или падает с errSecInternalComponent.
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_password" "$keychain" >/dev/null
+            security list-keychains -d user -s "$keychain" "${prev_keychains[@]}"
         fi
     elif [ -n "${APPLE_CERT_P12:-}" ]; then
         echo 'package: APPLE_CERT_P12 задан, но APPLE_SIGN_IDENTITY не указан' >&2
@@ -131,26 +143,29 @@ else
 fi
 
 if [ "$signing" -eq 1 ]; then
-    codesign_args=(--force --deep --options runtime --sign "$sign_identity")
+    # `--timestamp` обязателен для нотаризации Apple (`notarytool`).
+    app_codesign_args=(--force --deep --options runtime --timestamp --sign "$sign_identity")
+    dmg_codesign_args=(--force --timestamp --sign "$sign_identity")
     if [ -n "$keychain" ]; then
-        codesign_args+=(--keychain "$keychain")
+        app_codesign_args+=(--keychain "$keychain")
+        dmg_codesign_args+=(--keychain "$keychain")
     fi
-    codesign "${codesign_args[@]}" "$app"
+    codesign "${app_codesign_args[@]}" "$app"
     codesign --verify --deep --strict --verbose=2 "$app"
     codesign -dv "$app" 2>&1 || true
 fi
 
-# DMG: GladPlayer.app + ярлык Applications.
+# DMG: GladPlayer.app + ярлык Applications (`ditto` сохраняет подписи, права и xattrs).
 staging="$out_dir/dmg-staging"
 mkdir -p "$staging"
-cp -R "$app" "$staging/GladPlayer.app"
+ditto "$app" "$staging/GladPlayer.app"
 ln -s /Applications "$staging/Applications"
 dmg="$out_dir/GladPlayer-$version-universal.dmg"
 hdiutil create -volname GladPlayer -srcfolder "$staging" -ov -format UDZO -imagekey zlib-level=9 "$dmg"
 rm -rf "$staging"
 
 if [ "$signing" -eq 1 ]; then
-    codesign "${codesign_args[@]}" "$dmg"
+    codesign "${dmg_codesign_args[@]}" "$dmg"
     codesign --verify --verbose=2 "$dmg"
 fi
 

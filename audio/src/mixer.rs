@@ -44,14 +44,22 @@ impl Mixer {
     }
 
     /// Громкость 0.0..=1.0 (линейная шкала UI).
+    ///
+    /// Неконечные значения (`NaN`, `±Inf`) трактуются как тишина `0.0`, чтобы
+    /// в RT-путь и драйвер не попадал `NaN`.
     pub fn set_volume(&self, volume: f32) {
-        self.volume
-            .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        let safe = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.volume.store(safe.to_bits(), Ordering::Relaxed);
     }
 
     /// Текущая громкость.
     pub fn volume(&self) -> f32 {
-        f32::from_bits(self.volume.load(Ordering::Relaxed))
+        let value = f32::from_bits(self.volume.load(Ordering::Relaxed));
+        if value.is_finite() { value } else { 0.0 }
     }
 
     /// Флаг mute: значение громкости сохраняется, выход умножается на ноль.
@@ -105,10 +113,38 @@ impl Mixer {
 }
 
 /// Мягкий лимитер: tanh-предел на ±0.98.
+///
+/// Неконечные сэмплы (`NaN`/`±Inf`) обнуляются, чтобы не попадать в драйвер.
 fn limit(value: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
     if value.abs() > LIMIT {
         LIMIT * (value / LIMIT).tanh()
     } else {
         value
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nan_volume_and_samples_produce_finite_silence() {
+        let mixer = Mixer::new(2);
+        mixer.set_volume(f32::NAN);
+        assert_eq!(mixer.volume(), 0.0);
+
+        mixer.set_volume(1.0);
+        let input = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.25];
+        let mut out = [99.0_f32; 4];
+        mixer.mix(&input, 2, &mut out);
+
+        assert!(out.iter().all(|sample| sample.is_finite()));
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 0.0);
+        assert_eq!(out[2], 0.0);
+        assert!((out[3] - 0.25).abs() < 1e-6);
     }
 }

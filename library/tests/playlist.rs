@@ -534,3 +534,28 @@ fn next_wraps_only_with_repeat_all() {
     assert_eq!(playlist.next_index(&sequential), None);
     assert_eq!(playlist.next_index(&repeat_all), Some(0));
 }
+
+#[test]
+fn select_all_under_filter_selects_only_visible() {
+    let mut playlist = Playlist::new();
+    let keep = playlist.push(Path::new("/music/alpha.mp3"));
+    let _hidden = playlist.push(Path::new("/music/beta.mp3"));
+    playlist.set_filter(Some("alpha"));
+
+    playlist.select_all();
+
+    assert_eq!(playlist.selected_ids(), vec![keep]);
+}
+
+#[test]
+fn select_many_selects_valid_batch() {
+    let mut playlist = playlist(5);
+    let ids = ids(&playlist);
+
+    playlist.select_many([ids[3], ids[1], ids[3]]);
+
+    assert_eq!(playlist.selected_ids(), vec![ids[1], ids[3]]);
+    assert!(playlist.is_selected(ids[1]));
+    assert!(playlist.is_selected(ids[3]));
+    assert!(!playlist.is_selected(ids[2]));
+}

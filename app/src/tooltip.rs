@@ -186,6 +186,15 @@ pub fn draw(ui: &egui::Ui, palette: &Palette, state: &AppState, window: WindowKi
     };
     if visible(tip, now) {
         tooltip::draw(ui, palette, ui.max_rect(), tip.anchor, &tip.text);
+        // Если указатель уже ушёл с цели, тултип ещё виден на время `HIDE`:
+        // планируем перерисовку на момент скрытия, иначе в простое он зависнет
+        // на экране навсегда.
+        if let Some(left) = tip.left_at {
+            let elapsed = now.saturating_duration_since(left);
+            if elapsed < tooltip::HIDE {
+                ui.ctx().request_repaint_after(tooltip::HIDE - elapsed);
+            }
+        }
         return;
     }
     if tip.dismissed {

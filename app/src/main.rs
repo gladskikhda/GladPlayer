@@ -91,7 +91,13 @@ fn parse_args<I: Iterator<Item = OsString>>(args: I) -> Startup {
 fn push_path(files: &mut Vec<PathBuf>, arg: OsString) {
     let path = match arg.to_str() {
         Some(text) => {
-            let trimmed = text.trim_matches('"');
+            // Снимаем только парные внешние кавычки переноса из командной
+            // строки (Windows); одиночная кавычка в имени файла на Unix не
+            // трогается.
+            let trimmed = text
+                .strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+                .unwrap_or(text);
             if trimmed.is_empty() {
                 return;
             }

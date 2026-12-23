@@ -407,7 +407,7 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
         view,
         origin,
         height,
-        view.context_menu.is_none() && !modal,
+        view.context_menu.is_none() && !view.import_menu && !modal,
     );
     // Строки рисует модуль строк: там виртуализация (INV-10), ползунок
     // скроллбара (L-6) и пустое состояние (§4.2) — здесь они не дублируются.
@@ -427,9 +427,9 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     // указателю над списком (`docs/05-playlist.md` §2).
     let dropped = dropped_files(ui, view, origin, width, height);
 
-    // Клавиатура списка: пока фокус в поле поиска, клавиши остаются
-    // текстовыми (`docs/02-ui-spec.md`, §4.1; спека вехи, §10.3).
-    let keys = if search.focused {
+    // Клавиатура списка: пока фокус в поле поиска или открыто меню импорта,
+    // клавиши списка не перехватываются (`docs/02-ui-spec.md`, §4.1).
+    let keys = if search.focused || view.import_menu {
         PlaylistAction::None
     } else {
         keyboard_action(ui, &view.nav)
@@ -443,8 +443,6 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
     if view.clear_confirm {
         return draw_clear_confirm_dialog(ui, palette, window);
     }
-    // Открытое меню импорта закрывается по `Esc` (§7).
-    let menu_closed = view.import_menu && ui.input(|input| input.key_pressed(egui::Key::Escape));
     // Контекстное меню рисуется поверх содержимого: его пункты регистрируются
     // последними и перехватывают клик раньше строк и подвала (D2).
     let context = view
@@ -458,9 +456,22 @@ pub fn draw(ui: &mut egui::Ui, palette: &Palette, view: &PlaylistView) -> Playli
             ContextOutcome::Open => PlaylistAction::None,
         };
     }
-    if menu_closed {
-        PlaylistAction::MenuClosed
-    } else if let Some(action) = dropped {
+    // Меню импорта рисуется поверх списка и перехватывает ввод: клик/скролл
+    // снаружи и `Esc` закрывают меню, не пропуская клик к строкам позади.
+    if view.import_menu {
+        return match draw_import_menu(ui, palette, origin, width, height) {
+            ImportOutcome::Choice(choice) => PlaylistAction::Import(choice),
+            ImportOutcome::Closed => PlaylistAction::MenuClosed,
+            ImportOutcome::Open => {
+                if let Some(action) = footer {
+                    action
+                } else {
+                    PlaylistAction::None
+                }
+            }
+        };
+    }
+    if let Some(action) = dropped {
         action
     } else if search.action != PlaylistAction::None {
         search.action
@@ -842,14 +853,17 @@ fn draw_footer(
         }
     }
 
-    // Меню импорта — над значком «добавить» (§7). Показывает его
-    // приложение: пока меню открыто, виджет рисует его и ловит выбор пункта.
-    if view.import_menu {
-        if let Some(choice) = draw_import_menu(ui, palette, origin, width, height) {
-            return Some(PlaylistAction::Import(choice));
-        }
-    }
     pressed.map(PlaylistAction::Button)
+}
+
+/// Исход кадра с открытым меню импорта.
+enum ImportOutcome {
+    /// Выбран пункт меню.
+    Choice(ImportChoice),
+    /// Меню закрыто (`Esc`, клик или прокрутка снаружи).
+    Closed,
+    /// Меню остаётся открытым.
+    Open,
 }
 
 /// Исход кадра с открытым контекстным меню.
@@ -1043,30 +1057,52 @@ fn draw_properties_dialog(
             i18n::t(track_state_key(view.state)),
         ),
     ];
-    let row_top = card.top() + DIALOG_PAD + PROPERTIES_TITLE_H;
-    for (index, (label_key, value)) in rows.iter().enumerate() {
-        let y = row_top + PROPERTIES_ROW_H * index as f32 + PROPERTIES_ROW_H / 2.0;
-        painter.text(
-            Pos2::new(card.left() + DIALOG_PAD, y),
-            Align2::LEFT_CENTER,
-            i18n::t(label_key),
-            body_font(TypeScale::caption()),
-            theme::to_color32(palette.text_muted),
-        );
-        let value_x = card.left() + PROPERTIES_VALUE_X;
-        let max_width = (card.right() - DIALOG_PAD - value_x).max(0.0);
-        draw_truncated(
-            ui,
-            Pos2::new(value_x, y),
-            Align2::LEFT_CENTER,
-            value,
-            body_font(TypeScale::body_small()),
-            theme::to_color32(palette.text_primary),
-            max_width,
-        );
-    }
-
     let close = dialog_button_rect(card, 0);
+    let row_top = card.top() + DIALOG_PAD + PROPERTIES_TITLE_H;
+    let rows_bottom = (close.top() - theme::space::BASE).max(row_top);
+    let rows_area = Rect::from_min_max(
+        Pos2::new(card.left() + DIALOG_PAD, row_top),
+        Pos2::new(card.right() - DIALOG_PAD, rows_bottom),
+    );
+    // При минимальной высоте окна плейлиста (`PLAYLIST_MIN_H = 200 px`) 6 строк
+    // не помещаются целиком над кнопкой «Закрыть»: прокручиваем и обрезаем
+    // их внутри `rows_area`, чтобы кнопка не перекрывала текст.
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rows_area), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("playlist.properties.rows")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let row_w = rows_area.width().max(0.0);
+                let value_offset = (PROPERTIES_VALUE_X - DIALOG_PAD).max(0.0);
+                for (label_key, value) in &rows {
+                    let (row_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(row_w, PROPERTIES_ROW_H),
+                        egui::Sense::hover(),
+                    );
+                    let y = row_rect.center().y;
+                    ui.painter().text(
+                        Pos2::new(row_rect.left(), y),
+                        Align2::LEFT_CENTER,
+                        i18n::t(label_key),
+                        body_font(TypeScale::caption()),
+                        theme::to_color32(palette.text_muted),
+                    );
+                    let value_x = row_rect.left() + value_offset;
+                    let max_width = (row_rect.right() - value_x).max(0.0);
+                    draw_truncated(
+                        ui,
+                        Pos2::new(value_x, y),
+                        Align2::LEFT_CENTER,
+                        value,
+                        body_font(TypeScale::body_small()),
+                        theme::to_color32(palette.text_primary),
+                        max_width,
+                    );
+                }
+            });
+    });
+
     let closed = dialog_primary_button(
         ui,
         palette,
@@ -1243,11 +1279,11 @@ fn draw_context_menu(
             input.pointer.is_decidedly_dragging(),
         )
     });
-    if escape || dragging {
+    if escape {
         return ContextOutcome::Closed;
     }
     if let Some(pointer) = pointer {
-        if scroll && !card.contains(pointer) {
+        if (scroll || dragging) && !card.contains(pointer) {
             return ContextOutcome::Closed;
         }
         let clicked =
@@ -1270,7 +1306,7 @@ fn draw_import_menu(
     origin: Pos2,
     width: f32,
     height: f32,
-) -> Option<ImportChoice> {
+) -> ImportOutcome {
     let painter = ui.painter();
     let right = origin.x + width - theme::space::MEDIUM;
     let left = right - IMPORT_MENU_W;
@@ -1320,5 +1356,36 @@ fn draw_import_menu(
             chosen = Some(choice);
         }
     }
-    chosen
+    if let Some(choice) = chosen {
+        return ImportOutcome::Choice(choice);
+    }
+    let add_top = origin.y + height - FOOTER_TOP_OFFSET - theme::TITLE_BAR_H;
+    let add_bottom = origin.y + height - FOOTER_BOTTOM_OFFSET - theme::TITLE_BAR_H;
+    let add_button = Rect::from_min_max(
+        Pos2::new(
+            origin.x + width - BUTTON_ADD_RIGHT_OFFSET - BUTTON_SIZE,
+            add_top,
+        ),
+        Pos2::new(origin.x + width - BUTTON_ADD_RIGHT_OFFSET, add_bottom),
+    );
+    let (pointer, escape, scroll, clicked) = ui.input(|input| {
+        (
+            input.pointer.interact_pos().or(input.pointer.hover_pos()),
+            input.key_pressed(egui::Key::Escape),
+            input.raw_scroll_delta.y != 0.0 || input.smooth_scroll_delta.y != 0.0,
+            input.pointer.primary_clicked() || input.pointer.secondary_clicked(),
+        )
+    });
+    if escape {
+        return ImportOutcome::Closed;
+    }
+    if let Some(pointer) = pointer {
+        if scroll && !card.contains(pointer) {
+            return ImportOutcome::Closed;
+        }
+        if clicked && !card.contains(pointer) && !add_button.contains(pointer) {
+            return ImportOutcome::Closed;
+        }
+    }
+    ImportOutcome::Open
 }

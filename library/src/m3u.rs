@@ -20,10 +20,16 @@
 //! (INV-11).
 
 use std::borrow::Cow;
-use std::fs;
-use std::io;
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::time::Duration;
+
+use crate::import::MAX_FILES;
+
+/// Максимальный размер одного файла M3U/M3U8 (16 МБ).
+const MAX_M3U_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Запись плейлиста M3U.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,12 +87,48 @@ pub fn read(path: &Path) -> io::Result<Vec<M3uEntry>> {
 /// Приложение печатает по [`ReadReport::broken`] лог `warn` — в крейте
 /// `library` логов нет.
 pub fn read_report(path: &Path) -> io::Result<ReadReport> {
-    let bytes = fs::read(path)?;
+    let bytes = read_file_limited(path, MAX_M3U_BYTES)?;
     let text = decode_text(&bytes);
     let base = base_dir(path);
     let mut report = ReadReport::default();
-    parse_playlist(&text, path, &base, 0, &mut report);
+    let mut seen_nested = HashSet::new();
+    seen_nested.insert(canonical_or_raw(path));
+    parse_playlist(&text, path, &base, 0, &mut seen_nested, &mut report);
     Ok(report)
+}
+
+/// Прочитать обычный файл с ограничением размера `max_bytes`.
+fn read_file_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "плейлист не является обычным файлом",
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("файл плейлиста больше {max_bytes} байт"),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len().min(max_bytes) as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("файл плейлиста больше {max_bytes} байт"),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Канонический путь файла (если доступен) — для защиты от повторного
+/// разворачивания одного и того же вложенного плейлиста.
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Записать плейлист: UTF-8 без BOM, `#EXTM3U`, `#EXTINF` и путь.
@@ -128,11 +170,21 @@ pub fn display_title(artist: Option<&str>, title: Option<&str>) -> Option<String
 ///
 /// `depth` — глубина разворачивания вложенных плейлистов: на верхнем уровне
 /// (`0`) вложенный плейлист разворачивается, глубже — нет.
-fn parse_playlist(text: &str, file: &Path, base: &Path, depth: u32, report: &mut ReadReport) {
+fn parse_playlist(
+    text: &str,
+    file: &Path,
+    base: &Path,
+    depth: u32,
+    seen_nested: &mut HashSet<PathBuf>,
+    report: &mut ReadReport,
+) {
     let mut duration: Option<Duration> = None;
     let mut title: Option<String> = None;
 
     for (index, raw) in text.lines().enumerate() {
+        if report.entries.len() >= MAX_FILES {
+            break;
+        }
         let number = index + 1;
         let line = raw.trim();
         if line.is_empty() {
@@ -170,8 +222,19 @@ fn parse_playlist(text: &str, file: &Path, base: &Path, depth: u32, report: &mut
             continue;
         };
         if depth == 0 && is_playlist_path(&resolved) {
-            if let Some(nested) = read_nested(&resolved) {
-                report.entries.extend(nested.entries);
+            let key = canonical_or_raw(&resolved);
+            if !seen_nested.insert(key) {
+                // Повторная ссылка или ссылка на самого себя: не разворачиваем
+                // повторно, чтобы исключить лавинообразный рост памяти.
+                duration = None;
+                title = None;
+                continue;
+            }
+            if let Some(nested) = read_nested(&resolved, seen_nested, report.entries.len()) {
+                let remaining = MAX_FILES.saturating_sub(report.entries.len());
+                report
+                    .entries
+                    .extend(nested.entries.into_iter().take(remaining));
                 report.broken.extend(nested.broken);
                 duration = None;
                 title = None;
@@ -190,13 +253,20 @@ fn parse_playlist(text: &str, file: &Path, base: &Path, depth: u32, report: &mut
 ///
 /// Файл, который не читается или не текст, треком не разворачивается: он
 /// остаётся обычной записью, и приложение пометит его как отсутствующий.
-fn read_nested(path: &Path) -> Option<ReadReport> {
-    let bytes = fs::read(path).ok()?;
+fn read_nested(
+    path: &Path,
+    seen_nested: &mut HashSet<PathBuf>,
+    already: usize,
+) -> Option<ReadReport> {
+    if already >= MAX_FILES {
+        return Some(ReadReport::default());
+    }
+    let bytes = read_file_limited(path, MAX_M3U_BYTES).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let base = base_dir(path);
     let mut report = ReadReport::default();
-    parse_playlist(text, path, &base, 1, &mut report);
+    parse_playlist(text, path, &base, 1, seen_nested, &mut report);
     Some(report)
 }
 
@@ -222,24 +292,31 @@ fn extinf_rest(line: &str) -> Option<&str> {
 /// Разобрать `#EXTINF:<сек>,<title>`: длительность и название.
 ///
 /// Отрицательная длительность — это «неизвестно» (`-1` так пишут многие
-/// плееры), а не ошибка. Ошибка — только нечисловая длительность.
+/// плееры), а не ошибка. Поддерживаются дробные секунды и расширенные атрибуты
+/// после длительности (например, `#EXTINF:183.5 tvg-id="...",Title`). Ошибка —
+/// только нечисловая длительность.
 fn parse_extinf(rest: &str) -> Result<(Option<Duration>, Option<String>), ()> {
-    let (seconds, title) = match rest.split_once(',') {
-        Some((seconds, title)) => (seconds.trim(), Some(title.trim())),
+    let (head, title) = match rest.split_once(',') {
+        Some((head, title)) => (head.trim(), Some(title.trim())),
         None => (rest.trim(), None),
     };
-    let duration = if let Some(rest) = seconds.strip_prefix('-') {
-        if rest.parse::<u64>().is_err() {
+    let seconds = head.split_whitespace().next().unwrap_or("");
+    let duration = if seconds.is_empty() {
+        None
+    } else if let Some(abs) = seconds.strip_prefix('-') {
+        let parsed: f64 = abs.parse().map_err(|_| ())?;
+        if !parsed.is_finite() {
             return Err(());
         }
         None
-    } else if seconds.is_empty() {
-        None
+    } else if let Ok(whole) = seconds.parse::<u64>() {
+        Some(Duration::from_secs(whole))
     } else {
-        match seconds.parse::<u64>() {
-            Ok(value) => Some(Duration::from_secs(value)),
-            Err(_) => return Err(()),
+        let parsed: f64 = seconds.parse().map_err(|_| ())?;
+        if !parsed.is_finite() || parsed < 0.0 || parsed > Duration::MAX.as_secs_f64() {
+            return Err(());
         }
+        Some(Duration::from_secs_f64(parsed))
     };
     Ok((
         duration,
@@ -281,7 +358,8 @@ fn base_dir(path: &Path) -> PathBuf {
 /// Строка `#EXTINF:` для записи: длительность и название.
 ///
 /// Длительность неизвестна — `-1` (так пишут многие плееры); названия нет —
-/// строка без запятой.
+/// строка без запятой. Переводы строк в названии заменяются на пробел, чтобы
+/// строка не разваливалась на две записи при обратном чтении.
 fn extinf_directive(entry: &M3uEntry) -> Option<String> {
     let (duration, title) = (entry.duration, entry.title.as_deref());
     if duration.is_none() && title.is_none() {
@@ -292,8 +370,12 @@ fn extinf_directive(entry: &M3uEntry) -> Option<String> {
     });
     let mut directive = format!("#EXTINF:{seconds}");
     if let Some(title) = title {
+        let sanitized: String = title
+            .chars()
+            .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+            .collect();
         directive.push(',');
-        directive.push_str(title);
+        directive.push_str(&sanitized);
     }
     Some(directive)
 }
@@ -301,7 +383,8 @@ fn extinf_directive(entry: &M3uEntry) -> Option<String> {
 /// Путь записи в файле: относительный к каталогу плейлиста, если возможно.
 ///
 /// Относительный путь записи считается заданным от каталога плейлиста — так
-/// его и прочитает [`read`].
+/// его и прочитает [`read`]. Если относительный путь начинается с `#`, к нему
+/// добавляется `./`, чтобы при чтении строка не считалась комментарием.
 fn playlist_path(base: &Path, path: &Path) -> String {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -312,5 +395,10 @@ fn playlist_path(base: &Path, path: &Path) -> String {
         Ok(stripped) => stripped.to_path_buf(),
         Err(_) => absolute,
     };
-    relative.to_string_lossy().replace(MAIN_SEPARATOR, "/")
+    let formatted = relative.to_string_lossy().replace(MAIN_SEPARATOR, "/");
+    if formatted.starts_with('#') {
+        format!("./{formatted}")
+    } else {
+        formatted
+    }
 }

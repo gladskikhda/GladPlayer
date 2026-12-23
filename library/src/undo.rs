@@ -68,11 +68,41 @@ impl PlaybackState {
         }
     }
 
-    /// Вернуть состояние в список.
+    /// Вернуть состояние в список, отсеяв идентификаторы, которых в списке нет.
     fn restore(&self, playlist: &mut Playlist) {
-        playlist.current = self.current;
-        playlist.selection = self.selection.clone();
-        playlist.history = self.history.clone();
+        playlist.current = self
+            .current
+            .filter(|id| playlist.position_of(*id).is_some());
+        playlist.selection = match &self.selection {
+            Selection::None => Selection::None,
+            Selection::One(id) => {
+                if playlist.position_of(*id).is_some() {
+                    Selection::One(*id)
+                } else {
+                    Selection::None
+                }
+            }
+            Selection::Many(ids) => {
+                let mut valid: Vec<TrackId> = ids
+                    .iter()
+                    .copied()
+                    .filter(|id| playlist.position_of(*id).is_some())
+                    .collect();
+                valid.sort_unstable();
+                valid.dedup();
+                match valid.len() {
+                    0 => Selection::None,
+                    1 => Selection::One(valid[0]),
+                    _ => Selection::Many(valid),
+                }
+            }
+        };
+        playlist.history = self
+            .history
+            .iter()
+            .copied()
+            .filter(|id| playlist.position_of(*id).is_some())
+            .collect();
     }
 }
 
@@ -209,29 +239,73 @@ impl PlaylistOp {
                 if tracks.len() != positions.len() || tracks.len() != order_slots.len() {
                     return false;
                 }
-                // Запись, которую надо вернуть, уже в списке: вернуть её
-                // некуда.
-                if tracks
-                    .iter()
-                    .any(|track| playlist.position_of(track.id).is_some())
-                {
+                // Записи, которые надо вернуть, не должны дублироваться между
+                // собой или уже быть в списке.
+                let mut unique = HashSet::with_capacity(tracks.len());
+                if tracks.iter().any(|track| {
+                    !unique.insert(track.id) || playlist.position_of(track.id).is_some()
+                }) {
                     return false;
                 }
-                // Записи возвращаются на прежние места по возрастанию: так
-                // список собирается ровно тот, что был до удаления.
-                for (track, position) in tracks.iter().cloned().zip(positions.iter().copied()) {
-                    if !playlist.insert_at(position.0, track) {
-                        return false;
+                if positions.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+                    // Пакетное слияние за O(N): один `reindex`, один проход по
+                    // `order` и один `recompute_visible` вместо квадратичного
+                    // цикла по `insert_at`.
+                    let old_items = std::mem::take(&mut playlist.items);
+                    let old_len = old_items.len();
+                    let mut merged = Vec::with_capacity(old_len + tracks.len());
+                    let mut mapping = vec![0u32; old_len];
+                    let mut restored_final = Vec::with_capacity(tracks.len());
+                    let mut old_iter = old_items.into_iter().enumerate().peekable();
+
+                    for (step, (track, position)) in tracks
+                        .into_iter()
+                        .zip(positions.iter().copied())
+                        .enumerate()
+                    {
+                        playlist.next_id = playlist.next_id.max(track.id.0.saturating_add(1));
+                        let target = position.0.min(old_len + step);
+                        while merged.len() < target {
+                            let Some((old_idx, old_track)) = old_iter.next() else {
+                                break;
+                            };
+                            mapping[old_idx] = merged.len() as u32;
+                            merged.push(old_track);
+                        }
+                        restored_final.push(merged.len() as u32);
+                        merged.push(track);
                     }
+                    for (old_idx, old_track) in old_iter {
+                        mapping[old_idx] = merged.len() as u32;
+                        merged.push(old_track);
+                    }
+                    playlist.items = merged;
+                    playlist.reindex();
+
+                    // Переводим индексы оставшихся записей в `order` и сливаем
+                    // восстановленные на их слоты за один проход O(N).
+                    let old_order: Vec<u32> = playlist
+                        .order
+                        .iter()
+                        .filter_map(|index| mapping.get(*index as usize).copied())
+                        .collect();
+                    let restored: Vec<(OrderSlot, u32)> =
+                        order_slots.into_iter().zip(restored_final).collect();
+                    playlist.order = merge_order(old_order, restored);
+                    playlist.recompute_visible();
+                } else {
+                    for (track, position) in tracks.iter().cloned().zip(positions.iter().copied()) {
+                        if !playlist.insert_at(position.0, track) {
+                            return false;
+                        }
+                    }
+                    let restored: Vec<(OrderSlot, u32)> = order_slots
+                        .iter()
+                        .copied()
+                        .zip(order_tail(playlist, tracks.len()))
+                        .collect();
+                    restore_order(playlist, restored);
                 }
-                // Порядок воспроизведения: вставка дописала записи в хвост
-                // `order` — их надо вернуть на записанные места.
-                let restored: Vec<(OrderSlot, u32)> = order_slots
-                    .iter()
-                    .copied()
-                    .zip(order_tail(playlist, tracks.len()))
-                    .collect();
-                restore_order(playlist, restored);
                 state.restore(playlist);
                 true
             }
@@ -261,16 +335,19 @@ impl PlaylistOp {
                 if playlist.position_of(track.id).is_none() {
                     return false;
                 }
-                // Запись уходит из списка и вернётся на прежнее место — по
-                // якорям, а не по номеру видимой строки: под активным
-                // фильтром видимый индекс ничего не значит.
-                playlist.remove(&[track.id]);
+                // Забираем актуальную запись из списка (в ней могли обновиться
+                // теги или длительность уже после перетаскивания).
+                let live = playlist
+                    .remove(&[track.id])
+                    .into_iter()
+                    .next()
+                    .unwrap_or(track);
                 let target = match predecessor.and_then(|id| playlist.position_of(id)) {
                     Some(index) => index + 1,
                     // Предшественника нет: вернуть запись на записанное место.
                     None => position.0.min(playlist.len()),
                 };
-                if !playlist.insert_at(target, track.clone()) {
+                if !playlist.insert_at(target, live) {
                     return false;
                 }
                 // Порядок воспроизведения: запись возвращается на записанное
@@ -286,24 +363,30 @@ impl PlaylistOp {
             } => {
                 // Очищенные записи не должны быть в списке: очистка их
                 // убрала.
-                if tracks
-                    .iter()
-                    .any(|track| playlist.position_of(track.id).is_some())
-                {
+                let mut unique = HashSet::with_capacity(tracks.len());
+                if tracks.iter().any(|track| {
+                    !unique.insert(track.id) || playlist.position_of(track.id).is_some()
+                }) {
                     return false;
                 }
-                // Очищенные записи возвращаются на свои места по порядку.
-                for (position, track) in tracks.into_iter().enumerate() {
-                    if !playlist.insert_at(position, track) {
-                        return false;
-                    }
+                // Пакетное восстановление за O(N): очищенные записи встают в
+                // начало, добавленные после очистки — вслед за ними.
+                for track in &tracks {
+                    playlist.next_id = playlist.next_id.max(track.id.0.saturating_add(1));
                 }
+                let added_after = std::mem::take(&mut playlist.items);
+                let mut merged = Vec::with_capacity(tracks.len() + added_after.len());
+                merged.extend(tracks);
+                merged.extend(added_after);
+                playlist.items = merged;
+                playlist.reindex();
                 // Порядок воспроизведения возвращается дословно: очистка сама
                 // по себе O(n), и это точнее, чем сборка порядка по местам.
                 playlist.order = order;
                 // Записи, добавленные после очистки, в сохранённом порядке не
                 // знались: их места дописываются в конец.
                 append_missing_order(playlist);
+                playlist.recompute_visible();
                 state.restore(playlist);
                 true
             }
@@ -367,6 +450,14 @@ impl UndoStack {
     /// Возвращает удалённые записи — как `Playlist::remove`.
     pub fn remove_tracks(&mut self, playlist: &mut Playlist, ids: &[TrackId]) -> Vec<Track> {
         let wanted: HashSet<TrackId> = ids.iter().copied().collect();
+        // Обратная таблица «индекс в items → слот в order» за один проход O(N),
+        // чтобы массовое удаление не становилось квадратичным.
+        let mut slot_of = vec![playlist.order.len(); playlist.items.len()];
+        for (slot, &item_index) in playlist.order.iter().enumerate() {
+            if let Some(cell) = slot_of.get_mut(item_index as usize) {
+                *cell = slot;
+            }
+        }
         // Места записей и их места в порядке воспроизведения — до удаления:
         // после него их индексов нет.
         let mut positions = Vec::new();
@@ -374,7 +465,7 @@ impl UndoStack {
         for (index, track) in playlist.items.iter().enumerate() {
             if wanted.contains(&track.id) {
                 positions.push(ItemIndex(index));
-                order_slots.push(order_slot(playlist, index));
+                order_slots.push(OrderSlot(slot_of[index]));
             }
         }
         // Состояние снимается до удаления: `Playlist::remove` обнуляет
@@ -505,10 +596,28 @@ fn restore_order(playlist: &mut Playlist, restored: Vec<(OrderSlot, u32)>) {
         return;
     }
     playlist.order.truncate(len - pairs.len());
-    for (slot, index) in pairs {
-        let position = slot.0.min(playlist.order.len());
-        playlist.order.insert(position, index);
+    let old_order = std::mem::take(&mut playlist.order);
+    playlist.order = merge_order(old_order, pairs);
+}
+
+/// Вставить восстановленные записи в `old_order` на заданные слоты за O(N).
+fn merge_order(old_order: Vec<u32>, mut restored: Vec<(OrderSlot, u32)>) -> Vec<u32> {
+    restored.sort_by_key(|(slot, _)| slot.0);
+    let old_len = old_order.len();
+    let mut merged = Vec::with_capacity(old_len + restored.len());
+    let mut old_iter = old_order.into_iter();
+    for (step, (slot, index)) in restored.into_iter().enumerate() {
+        let target = slot.0.min(old_len + step);
+        while merged.len() < target {
+            let Some(existing) = old_iter.next() else {
+                break;
+            };
+            merged.push(existing);
+        }
+        merged.push(index);
     }
+    merged.extend(old_iter);
+    merged
 }
 
 /// Дописать в порядок воспроизведения записи, которых в нём нет.

@@ -128,15 +128,22 @@ pub fn run(root: &Path, os: PackageOs, no_sign: bool) -> Result<Vec<PathBuf>, St
 
     let version = workspace_version(root)?;
     let out_dir = root.join("target").join("package");
-    let artifacts: Vec<PathBuf> = artifact_names(&version, os)
+    let expected: Vec<PathBuf> = artifact_names(&version, os)
         .into_iter()
         .map(|name| out_dir.join(name))
-        .filter(|path| path.exists())
         .collect();
-    if artifacts.is_empty() {
-        return Err(format!("артефакты не найдены в {}", out_dir.display()));
+    let missing: Vec<String> = expected
+        .iter()
+        .filter(|path| !path.exists())
+        .map(|path| path.display().to_string())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "не найдены ожидаемые артефакты упаковки: {}",
+            missing.join(", ")
+        ));
     }
-    Ok(artifacts)
+    Ok(expected)
 }
 
 /// Версия из секции `[workspace.package]` корневого `Cargo.toml`.
@@ -255,7 +262,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     }
     message.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in message.chunks_exact(64) {
+    for chunk in message.as_chunks::<64>().0 {
         let mut words = [0_u32; 64];
         for (index, word) in words.iter_mut().take(16).enumerate() {
             let start = index * 4;

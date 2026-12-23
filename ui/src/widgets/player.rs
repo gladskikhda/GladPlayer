@@ -217,7 +217,16 @@ fn draw_cover(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Pos2)
         CornerRadius::same(theme::radius::CONTROL as u8),
         theme::to_color32(palette.surface_sunken),
     );
-    match view.cover {
+    let valid_cover = view.cover.filter(|cover| {
+        let image = cover.image;
+        image.width > 0
+            && image.height > 0
+            && (image.width as usize)
+                .checked_mul(image.height as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                == Some(image.rgba.len())
+    });
+    match valid_cover {
         Some(cover) => {
             let image = cover.image;
             let texture = cached_texture(ui.ctx(), cover.key, || {
@@ -406,7 +415,11 @@ fn draw_spectrum(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: Po
             // цветом `text_muted`; значения спектра из движка не используются.
             (SPECTRUM_BAR_MIN, theme::to_color32(palette.text_muted))
         } else {
-            let value = value.clamp(0.0, 1.0);
+            let value = if value.is_finite() {
+                value.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             let color = if value > 0.62 {
                 theme::to_color32(palette.accent)
             } else {

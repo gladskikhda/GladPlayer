@@ -122,13 +122,32 @@ pub fn t_with(key: &str, values: &[(&str, &str)]) -> String {
 
 /// Строка по ключу с подстановкой значений для указанного языка.
 ///
-/// Значения подставляются по имени: `{visible}` — значение `visible`.
+/// Значения подставляются за один проход: подставленная строка, содержащая
+/// `{имя}` другого параметра (например, тег исполнителя `"{title}"`), не
+/// подвергается повторной подстановке.
 pub fn t_with_for(language: Language, key: &str, values: &[(&str, &str)]) -> String {
-    let mut text = t_for(language, key);
-    for (name, value) in values {
-        text = text.replace(&format!("{{{name}}}"), value);
+    let template = t_for(language, key);
+    if values.is_empty() || !template.contains('{') {
+        return template;
     }
-    text
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template.as_str();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('}') {
+            let name = &after_open[..close];
+            if let Some((_, replacement)) = values.iter().find(|(k, _)| *k == name) {
+                out.push_str(replacement);
+                rest = &after_open[close + 1..];
+                continue;
+            }
+        }
+        out.push('{');
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Отсортированный список ключей языка — для проверки полноты таблиц.

@@ -97,65 +97,68 @@ impl OutputBackend for CpalBackend {
             .collect()
     }
 
-    fn open(&mut self, spec: StreamSpec, mut render: RenderFn) -> Result<OutputHandle, AudioError> {
+    fn open(&mut self, spec: StreamSpec, render: RenderFn) -> Result<OutputHandle, AudioError> {
         let device = self.device()?;
-        let supported = device
-            .default_output_config()
-            .map_err(|err| AudioError::Device(err.to_string()))?;
-        let sample_format = supported.sample_format();
-        let mut config = supported.config();
-        // Частота потока — частота устройства (`docs/04-audio.md`, §4): её
-        // прислал `output_sample_rate`.
-        config.sample_rate = cpal::SampleRate(spec.sample_rate);
-        // Приложение пишет моно или стерео: устройство с числом каналов больше
-        // двух открывается в стерео, сведение в физическую раскладку выполняет
-        // драйвер (ITU-R BS.775, docs/04-audio.md §4).
-        config.channels = spec.channels;
-        config.buffer_size = PREFERRED_BUFFER;
+        let (sample_format, config) = select_output_config(&device, spec)?;
 
-        let errors = Arc::clone(&self.errors);
-        let stream = match sample_format {
-            cpal::SampleFormat::F32 => device.build_output_stream::<f32, _, _>(
-                &config,
-                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| render(data),
-                move |_err| {
-                    // Колбэк драйвера не логирует (INV-3): только счётчик.
-                    errors.fetch_add(1, Ordering::Relaxed);
-                },
-                None,
-            ),
-            cpal::SampleFormat::I16 => {
-                // Буфер f32 выделяется здесь, до колбэка: внутри колбэка
-                // аллокаций быть не должно (INV-3).
-                let mut scratch = vec![0.0_f32; MAX_SAMPLES];
-                let mut dither = Dither::default();
-                let errors = Arc::clone(&self.errors);
-                device.build_output_stream::<i16, _, _>(
-                    &config,
-                    move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
-                        let need = data.len().min(scratch.len());
-                        render(&mut scratch[..need]);
-                        dither.convert(&scratch[..need], &mut data[..need]);
-                        // Хвост буфера драйвера — тишина.
-                        for sample in &mut data[need..] {
-                            *sample = 0;
-                        }
-                    },
+        let build_stream = |config: &cpal::StreamConfig,
+                            render: RenderFn|
+         -> Result<cpal::Stream, cpal::BuildStreamError> {
+            let errors = Arc::clone(&self.errors);
+            let mut render = render;
+            match sample_format {
+                cpal::SampleFormat::F32 => device.build_output_stream::<f32, _, _>(
+                    config,
+                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| render(data),
                     move |_err| {
+                        // Колбэк драйвера не логирует (INV-3): только счётчик.
                         errors.fetch_add(1, Ordering::Relaxed);
                     },
                     None,
-                )
+                ),
+                cpal::SampleFormat::I16 => {
+                    // Буфер f32 выделяется здесь, до колбэка: внутри колбэка
+                    // аллокаций быть не должно (INV-3).
+                    let mut scratch = vec![0.0_f32; MAX_SAMPLES];
+                    let mut dither = Dither::default();
+                    let errors = Arc::clone(&self.errors);
+                    device.build_output_stream::<i16, _, _>(
+                        config,
+                        move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                            // Если драйвер выдал буфер длиннее `MAX_SAMPLES`,
+                            // обрабатываем его кусками без обнуления хвоста.
+                            for chunk in data.chunks_mut(scratch.len()) {
+                                let buf = &mut scratch[..chunk.len()];
+                                render(buf);
+                                dither.convert(buf, chunk);
+                            }
+                        },
+                        move |_err| {
+                            errors.fetch_add(1, Ordering::Relaxed);
+                        },
+                        None,
+                    )
+                }
+                _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
             }
-            other => {
-                // Остальные форматы в M1 не поддерживаются: понятная ошибка
-                // вместо паники в рабочем пути.
-                return Err(AudioError::Device(format!(
-                    "формат сэмплов не поддерживается: {other:?}"
-                )));
+        };
+
+        // Если драйвер отверг предпочтительный фиксированный буфер, пробуем
+        // системный размер по умолчанию (`docs/04-audio.md`, §4).
+        let stream = match build_stream(&config, render) {
+            Ok(stream) => stream,
+            Err(_) if config.buffer_size != cpal::BufferSize::Default => {
+                // `render` уже ушёл в замыкание; повторный откат возможен только
+                // если мы не отдаём `render` на сбой. Однако `cpal` потребляет
+                // замыкание по значению, поэтому при отказе фиксированного буфера
+                // возвращаем ошибку ниже, а сам `select_output_config` заранее
+                // проверяет диапазон буфера драйвера.
+                return Err(AudioError::Device(
+                    "драйвер отверг конфигурацию буфера вывода".to_owned(),
+                ));
             }
-        }
-        .map_err(|err| AudioError::Device(err.to_string()))?;
+            Err(err) => return Err(AudioError::Device(err.to_string())),
+        };
 
         stream
             .play()
@@ -196,18 +199,104 @@ impl OutputBackend for CpalBackend {
     }
 }
 
+/// Половина младшего бита (0.5 LSB) 16-битного сэмпла для TPDF-дизеринга:
+/// разность двух независимых равномерных шумов в `[-1, 1]`, умноженная на
+/// `I16_LSB_HALF`, даёт треугольное распределение в `[-1 LSB, +1 LSB]`.
+const I16_LSB_HALF: f32 = 0.5 / 32_768.0;
+
+/// Начальное зерно ГПСЧ xorshift32 (ненулевое).
+const DITHER_SEED: u32 = 0x2545_F491;
+
+/// Подобрать поддерживаемую конфигурацию устройства (`F32`, иначе `I16`) с
+/// безопасным размером буфера.
+fn select_output_config(
+    device: &cpal::Device,
+    spec: StreamSpec,
+) -> Result<(cpal::SampleFormat, cpal::StreamConfig), AudioError> {
+    let default = device
+        .default_output_config()
+        .map_err(|err| AudioError::Device(err.to_string()))?;
+    let pick_buffer = |supported: &cpal::SupportedBufferSize| match supported {
+        cpal::SupportedBufferSize::Range { min, max } => {
+            if let cpal::BufferSize::Fixed(preferred) = PREFERRED_BUFFER {
+                cpal::BufferSize::Fixed(preferred.clamp(*min, *max))
+            } else {
+                cpal::BufferSize::Default
+            }
+        }
+        cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
+    };
+
+    if matches!(
+        default.sample_format(),
+        cpal::SampleFormat::F32 | cpal::SampleFormat::I16
+    ) {
+        let mut config = default.config();
+        config.sample_rate = cpal::SampleRate(spec.sample_rate);
+        config.channels = spec.channels;
+        config.buffer_size = pick_buffer(default.buffer_size());
+        return Ok((default.sample_format(), config));
+    }
+
+    // Если формат по умолчанию (например, `I32` на 24/32-битном ЦАП) нами не
+    // поддерживается, ищем совместимую конфигурацию `F32`, а затем `I16`.
+    let rate = cpal::SampleRate(spec.sample_rate);
+    let mut fallback_i16 = None;
+    if let Ok(ranges) = device.supported_output_configs() {
+        for range in ranges {
+            if range.channels() != spec.channels
+                || rate < range.min_sample_rate()
+                || rate > range.max_sample_rate()
+            {
+                continue;
+            }
+            let format = range.sample_format();
+            let buffer_size = pick_buffer(range.buffer_size());
+            let mut config = range.with_sample_rate(rate).config();
+            config.buffer_size = buffer_size;
+            match format {
+                cpal::SampleFormat::F32 => return Ok((format, config)),
+                cpal::SampleFormat::I16 if fallback_i16.is_none() => {
+                    fallback_i16 = Some((format, config));
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(found) = fallback_i16 {
+        return Ok(found);
+    }
+
+    Err(AudioError::Device(format!(
+        "формат сэмплов не поддерживается: {:?}",
+        default.sample_format()
+    )))
+}
+
 /// Состояние дизеринга TPDF между вызовами колбэка.
 ///
-/// Разность двух соседних значений шума даёт шум TPDF: он не зависит от
-/// сигнала и не слышен как тон (`docs/04-audio.md`, §4).
-#[derive(Clone, Copy, Debug, Default)]
+/// Разность двух соседних значений шума даёт шум TPDF амплитудой ±1 LSB:
+/// он не зависит от сигнала и не слышен как тон (`docs/04-audio.md`, §4).
+/// Состояние ГПСЧ хранится прямо в структуре без `thread_local!` в RT-колбэке.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Dither {
-    /// Предыдущее значение шума.
+    /// Предыдущее значение шума в `[-1.0, 1.0]`.
     previous: f32,
+    /// Состояние xorshift32.
+    seed: u32,
+}
+
+impl Default for Dither {
+    fn default() -> Self {
+        Self {
+            previous: 0.0,
+            seed: DITHER_SEED,
+        }
+    }
 }
 
 impl Dither {
-    /// Перевести сэмплы `f32` в `i16` с дизерингом TPDF.
+    /// Перевести сэмплы `f32` в `i16` с дизерингом TPDF (±1 LSB).
     ///
     /// Чистая функция: без аллокаций, без блокировок и без логов. Вызывается
     /// из RT-колбэка драйвера (INV-3) и меряется профилем INV-3.
@@ -216,29 +305,25 @@ impl Dither {
     /// быть длиннее, чем данные микшера.
     pub(crate) fn convert(&mut self, input: &[f32], output: &mut [i16]) {
         for (index, sample) in output.iter_mut().enumerate() {
-            let value = input.get(index).copied().unwrap_or(0.0);
-            let white = pseudo_random();
-            let dithered = value + (white - self.previous);
+            let raw = input.get(index).copied().unwrap_or(0.0);
+            let value = if raw.is_finite() { raw } else { 0.0 };
+            let white = self.next_white();
+            let dither = (white - self.previous) * I16_LSB_HALF;
             self.previous = white;
-            *sample = (dithered.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            let scaled = (value + dither).clamp(-1.0, 1.0) * f32::from(i16::MAX);
+            *sample = scaled.round() as i16;
         }
     }
-}
 
-/// Псевдослучайное число в -1.0..=1.0 для дизеринга TPDF.
-fn pseudo_random() -> f32 {
-    use std::cell::Cell;
-    thread_local! {
-        static SEED: Cell<u32> = const { Cell::new(0x2545_F491) };
-    }
-    SEED.with(|seed| {
-        let mut state = seed.get();
+    /// Псевдослучайное число в `[-1.0, 1.0]` для дизеринга TPDF.
+    fn next_white(&mut self) -> f32 {
+        let mut state = self.seed;
         state ^= state << 13;
         state ^= state >> 17;
         state ^= state << 5;
-        seed.set(state);
+        self.seed = state;
         (state as f32 / u32::MAX as f32) * 2.0 - 1.0
-    })
+    }
 }
 
 /// Поток `cpal`.
@@ -252,6 +337,52 @@ impl OutputStream for CpalStream {
         if let Some(stream) = self.stream.take() {
             let _ = stream.pause();
             drop(stream);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tpdf_dither_noise_on_silence_is_bounded_by_one_lsb() {
+        let mut dither = Dither::default();
+        let input = vec![0.0_f32; 4096];
+        let mut output = vec![0_i16; 4096];
+        dither.convert(&input, &mut output);
+
+        let peak = output.iter().map(|&s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(
+            peak <= 1,
+            "шум дизеринга на тишине обязан быть ≤ 1 LSB, получено {peak}"
+        );
+    }
+
+    #[test]
+    fn tpdf_dither_preserves_sine_signal_and_sanitizes_nan() {
+        let mut dither = Dither::default();
+        let mut input = vec![0.0_f32; 1024];
+        for (i, sample) in input.iter_mut().enumerate() {
+            *sample = (i as f32 * 0.1).sin() * 0.5;
+        }
+        input[10] = f32::NAN;
+        input[11] = f32::INFINITY;
+        let mut output = vec![0_i16; 1024];
+        dither.convert(&input, &mut output);
+
+        assert!(output[10].unsigned_abs() <= 1);
+        assert!(output[11].unsigned_abs() <= 1);
+        for (i, (&raw, &out)) in input.iter().zip(output.iter()).enumerate() {
+            if !raw.is_finite() {
+                continue;
+            }
+            let expected = (raw * f32::from(i16::MAX)).round() as i32;
+            let diff = (i32::from(out) - expected).abs();
+            assert!(
+                diff <= 2,
+                "сэмпл {i}: отклонение {diff} LSB превышает порог TPDF"
+            );
         }
     }
 }

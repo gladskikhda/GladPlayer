@@ -22,26 +22,38 @@ pub struct RevealCommand {
 /// `Command` заключает в кавычки целиком, и Explorer не видит ключ,
 /// открывая «Документы»), macOS — `open -R <путь>`, Linux — `xdg-open <каталог>`.
 pub fn command_for(path: &Path) -> RevealCommand {
-    let path_text = path.display().to_string();
     match std::env::consts::OS {
         "windows" => RevealCommand {
             program: "explorer".to_owned(),
-            args: vec!["/select,".to_owned(), path_text],
+            args: vec!["/select,".to_owned(), path.display().to_string()],
         },
         "macos" => RevealCommand {
             program: "open".to_owned(),
-            args: vec!["-R".to_owned(), path_text],
+            args: vec!["-R".to_owned(), safe_unix_arg(path)],
         },
         _ => {
+            // Относительный файл без каталога (`song.mp3`) имеет `parent() == ""`:
+            // открываем текущий каталог `.`, а не сам файл в стороннем плеере.
             let folder = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or(path);
+                .unwrap_or_else(|| Path::new("."));
             RevealCommand {
                 program: "xdg-open".to_owned(),
-                args: vec![folder.display().to_string()],
+                args: vec![safe_unix_arg(folder)],
             }
         }
+    }
+}
+
+/// Защитить относительный путь, начинающийся с `-`, чтобы `open`/`xdg-open`
+/// не приняли его за флаг командной строки.
+fn safe_unix_arg(path: &Path) -> String {
+    let text = path.display().to_string();
+    if text.starts_with('-') {
+        format!("./{text}")
+    } else {
+        text
     }
 }
 
@@ -61,6 +73,11 @@ pub fn spawn_reveal(path: &Path) {
 fn run(command: &RevealCommand, path: &Path) {
     match Command::new(&command.program).args(&command.args).status() {
         Ok(status) if !status.success() => {
+            // На Windows `explorer.exe /select,` всегда возвращает код 1 даже
+            // при успешном открытии папки — не засоряем лог ложным `warn!`.
+            if cfg!(windows) && status.code() == Some(1) {
+                return;
+            }
             tracing::warn!(
                 "показ файла завершился с ошибкой: {} ({status})",
                 path.display()

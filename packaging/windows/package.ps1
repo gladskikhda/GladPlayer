@@ -47,7 +47,8 @@ try {
     Pop-Location
 }
 
-$exe = Join-Path $root 'target\release\gladplayer-app.exe'
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
+$exe = Join-Path $targetDir 'release\gladplayer-app.exe'
 if (-not (Test-Path -LiteralPath $exe)) {
     throw "бинарник не найден: $exe"
 }
@@ -55,19 +56,42 @@ $license = Join-Path $root 'LICENSE'
 $readme = Join-Path $root 'README.md'
 $icon = Join-Path $root 'packaging\assets\icon.ico'
 
-# Подпись: только при обоих секретах и без -NoSign.
+function Find-SignTool {
+    $command = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+    $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+    if (Test-Path -LiteralPath $kitsRoot) {
+        $found = Get-ChildItem -Path $kitsRoot -Filter 'signtool.exe' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($found) {
+            return $found.FullName
+        }
+    }
+    return $null
+}
+
+# Подпись: при обоих секретах и без -NoSign; частично заданные секреты — ошибка
+# конфигурации (packaging/README.md).
 $pfx = $env:WINDOWS_CERT_PFX
 $password = $env:WINDOWS_CERT_PASSWORD
 $signtoolExe = $null
 $signing = $false
 if ($NoSign) {
     Write-Host 'package: -NoSign — подпись пропущена'
+} elseif ([bool]$pfx -xor [bool]$password) {
+    throw 'package: частично заданы секреты подписи: нужны оба WINDOWS_CERT_PFX и WINDOWS_CERT_PASSWORD'
 } elseif ($pfx -and $password) {
-    $command = Get-Command signtool.exe -ErrorAction SilentlyContinue
-    if (-not $command) {
-        throw 'signtool.exe не найден в PATH (нужен Windows SDK)'
+    if (-not (Test-Path -LiteralPath $pfx)) {
+        throw "package: файл сертификата WINDOWS_CERT_PFX не найден: $pfx"
     }
-    $signtoolExe = $command.Source
+    $signtoolExe = Find-SignTool
+    if (-not $signtoolExe) {
+        throw 'signtool.exe не найден в PATH и Windows Kits (нужен Windows SDK)'
+    }
     $signing = $true
 } else {
     Write-Host 'package: WINDOWS_CERT_PFX/WINDOWS_CERT_PASSWORD не заданы — подпись пропущена'

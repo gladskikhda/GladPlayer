@@ -27,32 +27,75 @@ pub struct Violation {
 /// Ключ таблицы — значение и строка объявления.
 type Table = BTreeMap<String, (String, usize)>;
 
-/// Разобрать таблицу строк `key = "value"` (плоский TOML проекта).
-fn parse_table(source: &str) -> Table {
-    source
-        .lines()
-        .enumerate()
-        .filter_map(|(index, raw)| {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                return None;
-            }
-            let (key, value) = line.split_once('=')?;
-            let inner = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-            Some((key.trim().to_owned(), (inner.to_owned(), index + 1)))
-        })
-        .collect()
+/// Разобрать таблицу строк `key = "value"` (плоский TOML проекта),
+/// сообщая о дублирующихся ключах и незакрытых подстановках.
+fn parse_table(source: &str, path: &Path, violations: &mut Vec<Violation>) -> Table {
+    let mut table = Table::new();
+    for (index, raw) in source.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line_no = index + 1;
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        let Some(inner) = value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+        else {
+            continue;
+        };
+        if has_unclosed_placeholder(inner) {
+            violations.push(Violation {
+                path: path.to_path_buf(),
+                line: line_no,
+                column: 1,
+                rule: RULE_PARITY,
+                message: format!("незакрытая подстановка `{{` в ключе `{key}`"),
+            });
+        }
+        if let Some((_, prev_line)) = table.insert(key.to_owned(), (inner.to_owned(), line_no)) {
+            violations.push(Violation {
+                path: path.to_path_buf(),
+                line: line_no,
+                column: 1,
+                rule: RULE_PARITY,
+                message: format!("дубликат ключа `{key}` (первое объявление в строке {prev_line})"),
+            });
+        }
+    }
+    table
+}
+
+/// Есть ли в строке незакрытая фигурная скобка `{`.
+fn has_unclosed_placeholder(value: &str) -> bool {
+    let mut rest = value;
+    while let Some((_, after)) = rest.split_once('{') {
+        match after.split_once('}') {
+            Some((_, tail)) => rest = tail,
+            None => return true,
+        }
+    }
+    false
 }
 
 /// Подстановки `{name}` в строке.
 fn placeholders(value: &str) -> BTreeSet<String> {
-    value
-        .split('{')
-        .skip(1)
-        .filter_map(|rest| rest.split('}').next())
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect()
+    let mut out = BTreeSet::new();
+    let mut rest = value;
+    while let Some((_, after)) = rest.split_once('{') {
+        let Some((name, tail)) = after.split_once('}') else {
+            break;
+        };
+        if !name.is_empty() {
+            out.insert(name.to_owned());
+        }
+        rest = tail;
+    }
+    out
 }
 
 /// Проверить пару таблиц ru/en.
@@ -112,9 +155,42 @@ fn check_parity(ru: &Table, en: &Table, ru_path: &Path, en_path: &Path) -> Vec<V
 pub fn check_tree(root: &Path) -> Vec<Violation> {
     let ru_path = root.join("ui/i18n/ru.toml");
     let en_path = root.join("ui/i18n/en.toml");
-    let ru = parse_table(&std::fs::read_to_string(&ru_path).unwrap_or_default());
-    let en = parse_table(&std::fs::read_to_string(&en_path).unwrap_or_default());
-    check_parity(&ru, &en, &ru_path, &en_path)
+    let mut out = Vec::new();
+    let ru_text = match std::fs::read_to_string(&ru_path) {
+        Ok(text) => text,
+        Err(error) => {
+            out.push(Violation {
+                path: ru_path.clone(),
+                line: 1,
+                column: 1,
+                rule: RULE_PARITY,
+                message: format!("не удалось прочитать таблицу переводов: {error}"),
+            });
+            String::new()
+        }
+    };
+    let en_text = match std::fs::read_to_string(&en_path) {
+        Ok(text) => text,
+        Err(error) => {
+            out.push(Violation {
+                path: en_path.clone(),
+                line: 1,
+                column: 1,
+                rule: RULE_PARITY,
+                message: format!("не удалось прочитать таблицу переводов: {error}"),
+            });
+            String::new()
+        }
+    };
+    let ru = parse_table(&ru_text, &ru_path, &mut out);
+    let en = parse_table(&en_text, &en_path, &mut out);
+    out.extend(check_parity(&ru, &en, &ru_path, &en_path));
+    out.sort_by(|left, right| {
+        left.path
+            .cmp(&right.path)
+            .then((left.line, left.column).cmp(&(right.line, right.column)))
+    });
+    out
 }
 
 #[cfg(test)]

@@ -30,6 +30,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: lint tokens
         run: cargo run -p xtask -- lint-tokens
+      - name: lint i18n
+        run: cargo run -p xtask -- lint-i18n
       - name: cargo deny
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
