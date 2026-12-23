@@ -107,11 +107,16 @@ rm -rf "$deb_root"
 
 # .AppImage: AppDir (usr/bin, AppRun, .desktop, иконки) + appimagetool.
 appdir="$out_dir/AppDir"
-mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor"
-install -m 755 "$binary" "$appdir/usr/bin/gladplayer-app"
-tr -d '\r' < "$script_dir/gladplayer.desktop" > "$appdir/gladplayer.desktop"
-cp "$appdir/gladplayer.desktop" "$appdir/usr/share/applications/gladplayer.desktop"
-install -m 644 "$root/packaging/assets/icon.png" "$appdir/gladplayer.png"
+staging="$out_dir/appimage-inputs"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/applications" "$appdir/usr/share/icons/hicolor" "$staging"
+tr -d '\r' < "$script_dir/gladplayer.desktop" > "$staging/gladplayer.desktop"
+cat > "$staging/AppRun" <<'APPRUN'
+#!/bin/sh
+set -e
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+exec "$HERE/usr/bin/gladplayer-app" "$@"
+APPRUN
+chmod 755 "$staging/AppRun"
 for icon in "$root"/packaging/assets/icons/hicolor/*/apps/gladplayer.png; do
     [ -f "$icon" ] || continue
     size_dir="$(basename "$(dirname "$(dirname "$icon")")")"
@@ -119,27 +124,30 @@ for icon in "$root"/packaging/assets/icons/hicolor/*/apps/gladplayer.png; do
     mkdir -p "$dest"
     install -m 644 "$icon" "$dest/gladplayer.png"
 done
-cat > "$appdir/AppRun" <<'APPRUN'
-#!/bin/sh
-set -e
-HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-exec "$HERE/usr/bin/gladplayer-app" "$@"
-APPRUN
-chmod 755 "$appdir/AppRun"
+# linuxdeploy и appimagetool сами являются AppImage: без FUSE (контейнер CI)
+# нужен extract-and-run ДО первого их запуска.
+export APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}"
 if [ -n "$linuxdeploy_bin" ]; then
     "$linuxdeploy_bin" --appdir "$appdir" \
-        --executable "$appdir/usr/bin/gladplayer-app" \
-        --desktop-file "$appdir/gladplayer.desktop" \
-        --icon-file "$appdir/gladplayer.png"
+        --executable "$binary" \
+        --desktop-file "$staging/gladplayer.desktop" \
+        --icon-file "$root/packaging/assets/icon.png" \
+        --custom-apprun "$staging/AppRun"
 else
     echo 'package: linuxdeploy не найден — зависимости не бандлятся в AppImage'
+    install -m 755 "$binary" "$appdir/usr/bin/gladplayer-app"
+    install -m 644 "$staging/gladplayer.desktop" "$appdir/gladplayer.desktop"
+    install -m 644 "$staging/gladplayer.desktop" "$appdir/usr/share/applications/gladplayer.desktop"
+    install -m 644 "$root/packaging/assets/icon.png" "$appdir/gladplayer.png"
+    install -m 755 "$staging/AppRun" "$appdir/AppRun"
+fi
+if command -v strip >/dev/null 2>&1 && [ -f "$appdir/usr/bin/gladplayer-app" ]; then
+    strip --strip-unneeded "$appdir/usr/bin/gladplayer-app" || true
 fi
 appimage="$out_dir/GladPlayer-$version-x86_64.AppImage"
-# appimagetool сам является AppImage: без FUSE (контейнер CI) нужен extract-and-run.
-export APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}"
 ARCH=x86_64 "$appimagetool_bin" --no-appstream "$appdir" "$appimage"
 chmod +x "$appimage"
-rm -rf "$appdir"
+rm -rf "$appdir" "$staging"
 
 # Контроль размера: ≤ 12 МБ сжатый артефакт (docs/07-platform.md, §3).
 limit=$((12 * 1024 * 1024))

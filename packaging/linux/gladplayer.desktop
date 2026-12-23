@@ -2,7 +2,7 @@
 Type=Application
 Name=GladPlayer
 Comment=Минималистичный аудиоплеер
-Exec=gladplayer-app
+Exec=gladplayer-app %F
 Icon=gladplayer
 Terminal=false
 Categories=AudioVideo;Audio;Player;

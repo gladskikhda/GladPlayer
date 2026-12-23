@@ -64,6 +64,12 @@ fn hex_colors(line: &str) -> Vec<(usize, &'static str, &'static str)> {
                 if !matches!(digits, 3 | 4 | 6 | 8) {
                     continue;
                 }
+                if bytes
+                    .get(index + 1 + digits)
+                    .is_some_and(|byte| is_word_byte(*byte))
+                {
+                    continue;
+                }
                 found.push((index + 1, HEX_RULE, HEX_MESSAGE));
             }
             b'0' => {
@@ -77,9 +83,16 @@ fn hex_colors(line: &str) -> Vec<(usize, &'static str, &'static str)> {
                     continue;
                 }
                 let digits = count_hex_digits(&bytes[index + 2..]);
-                if digits == 6 || digits == 8 {
-                    found.push((index + 1, HEX_RULE, HEX_MESSAGE));
+                if digits != 6 && digits != 8 {
+                    continue;
                 }
+                if bytes
+                    .get(index + 2 + digits)
+                    .is_some_and(|byte| is_word_byte(*byte))
+                {
+                    continue;
+                }
+                found.push((index + 1, HEX_RULE, HEX_MESSAGE));
             }
             _ => {}
         }

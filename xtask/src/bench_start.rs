@@ -106,6 +106,12 @@ pub fn run(exe: &Path, runs: usize) -> Result<StartupReport, String> {
             .trim()
             .parse()
             .map_err(|err| format!("в отчёте о старте не число («{}»): {err}", text.trim()))?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(format!(
+                "в отчёте о старте некорректное время («{}»)",
+                text.trim()
+            ));
+        }
         times.push(value);
     }
     let median = median(&mut times).expect("инвариант: runs > 0, список прогонов не пуст");
