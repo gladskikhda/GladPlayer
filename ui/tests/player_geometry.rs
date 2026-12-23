@@ -81,12 +81,12 @@ fn seek_and_times_match_spec() {
 
 #[test]
 fn transport_matches_spec() {
-    assert_eq!(player::SHUFFLE_X, 96.0, "центр shuffle");
-    assert_eq!(player::REPEAT_X, 134.0, "центр repeat");
-    assert_eq!(player::PREV_X, 172.0, "центр prev");
-    assert_eq!(player::PLAY_X, 210.0, "центр play");
-    assert_eq!(player::STOP_X, 248.0, "центр stop");
-    assert_eq!(player::NEXT_X, 286.0, "центр next");
+    assert_eq!(player::SHUFFLE_X, 21.0, "центр shuffle");
+    assert_eq!(player::REPEAT_X, 49.0, "центр repeat");
+    assert_eq!(player::PREV_X, 154.0, "центр prev");
+    assert_eq!(player::PLAY_X, 194.0, "центр play");
+    assert_eq!(player::STOP_X, 236.0, "центр stop");
+    assert_eq!(player::NEXT_X, 266.0, "центр next");
     assert_eq!(player::VOLUME_X, 320.0, "центр громкости");
     assert_eq!(player::VOLUME_TRACK_LEFT, 336.0, "левая граница громкости");
     assert_eq!(
@@ -100,37 +100,73 @@ fn transport_matches_spec() {
     assert_eq!(player::TRANSPORT_ICON, 24.0, "иконки остального транспорта");
 }
 
-/// Транспорт: круг play/pause — на оси окна, блок кнопок — влево.
-///
-/// Блок из шести кнопок с шагом 32 px. Самая заметная кнопка — круг
-/// play/pause — стоит на оси окна (`x 210`), поэтому пять остальных смещены
-/// влево: блок занимает `x 114 … 274`, его середина — `x 194`. Громкость
-/// прижата вправо (`docs/02-ui-spec.md`, §2, P-8…P-15).
+/// Симметрия строки транспорта:
+/// - левый отступ `shuffle` равен правому отступу регулятора громкости (`12 px`);
+/// - визуальные зазоры между `prev`, `play`, `stop` и `next` одинаковы (`12 px`);
+/// - весь модуль из четырёх кнопок отцентрирован по оси окна (`x 210`);
+/// - хит-зоны кнопок не перекрываются (`docs/02-ui-spec.md`, §2, P-8…P-15).
 #[test]
-fn the_play_button_sits_on_the_window_axis() {
+fn transport_block_is_centered_with_even_gaps_and_symmetric_margins() {
     let axis = player::WIDTH / 2.0;
     assert_eq!(axis, 210.0, "ось окна");
-    assert_eq!(player::PLAY_X, axis, "круг play на оси окна");
-    // Шаг между кнопками блока — одинаковый.
-    let centers = [
-        player::SHUFFLE_X,
-        player::REPEAT_X,
-        player::PREV_X,
-        player::PLAY_X,
-        player::STOP_X,
-        player::NEXT_X,
+
+    // Внешние отступы слева (shuffle) и справа (дорожка громкости) равны.
+    let left_margin = player::SHUFFLE_X - player::TRANSPORT_SMALL_ICON / 2.0;
+    let right_margin = player::WIDTH - player::VOLUME_TRACK_RIGHT;
+    assert_eq!(left_margin, 12.0, "отступ shuffle от левого края");
+    assert_eq!(
+        left_margin, right_margin,
+        "отступы shuffle и громкости от краёв окна симметричны"
+    );
+    assert_eq!(
+        player::REPEAT_X - player::SHUFFLE_X,
+        28.0,
+        "шаг пары shuffle/repeat"
+    );
+
+    // Визуальные полуширины глифов (сетка 24×24, штрих 2 px) и круга play.
+    let prev_half = 8.0;
+    let play_half = player::PLAY_RADIUS;
+    let stop_half = 10.0;
+    let next_half = 8.0;
+
+    let gap_prev_play = (player::PLAY_X - play_half) - (player::PREV_X + prev_half);
+    let gap_play_stop = (player::STOP_X - stop_half) - (player::PLAY_X + play_half);
+    let gap_stop_next = (player::NEXT_X - next_half) - (player::STOP_X + stop_half);
+    assert_eq!(gap_play_stop, 12.0, "опорный зазор play..stop");
+    assert_eq!(
+        gap_prev_play, gap_play_stop,
+        "зазор prev..play = play..stop"
+    );
+    assert_eq!(
+        gap_stop_next, gap_play_stop,
+        "зазор stop..next = play..stop"
+    );
+
+    // Весь модуль `prev..next` стоит по центру окна.
+    let module_left = player::PREV_X - prev_half;
+    let module_right = player::NEXT_X + next_half;
+    let module_center = (module_left + module_right) / 2.0;
+    assert_eq!(module_center, axis, "модуль транспорта по центру окна");
+
+    // Хит-зоны кнопок строки транспорта не пересекаются.
+    let hitboxes = [
+        (player::SHUFFLE_X, player::TRANSPORT_ICON / 2.0),
+        (player::REPEAT_X, player::TRANSPORT_ICON / 2.0),
+        (player::PREV_X, player::TRANSPORT_ICON / 2.0),
+        (player::PLAY_X, player::PLAY_RADIUS),
+        (player::STOP_X, player::TRANSPORT_ICON / 2.0),
+        (player::NEXT_X, player::TRANSPORT_ICON / 2.0),
+        (player::VOLUME_X, player::TRANSPORT_ICON / 2.0),
     ];
-    for pair in centers.windows(2) {
-        assert_eq!(pair[1] - pair[0], 38.0, "шаг между кнопками транспорта");
+    for pair in hitboxes.windows(2) {
+        let left_end = pair[0].0 + pair[0].1;
+        let right_start = pair[1].0 - pair[1].1;
+        assert!(
+            left_end < right_start,
+            "хит-зоны пересекаются: {left_end} >= {right_start}"
+        );
     }
-    // Блок смещён влево относительно оси окна.
-    let block_center = (player::SHUFFLE_X + player::NEXT_X) / 2.0;
-    assert_eq!(block_center, 191.0, "середина блока транспорта");
-    assert!(block_center < axis, "блок смещён влево от оси окна");
-    // Громкость — за блоком, у правого края окна.
-    let volume = player::VOLUME_X;
-    assert!(volume > player::NEXT_X, "громкость за блоком");
-    assert_eq!(player::VOLUME_TRACK_RIGHT, player::WIDTH - 12.0);
 }
 
 /// Данные окна проигрывателя для отрисовки.
