@@ -508,18 +508,19 @@ def draw_player(cv, c, x, y, w, h):
     cv.text((x + 12, y + 185), "1:42", font("mono", 12), c["text_secondary"], "lm")
     cv.text((x + w - 12, y + 185), "4:07", font("mono", 12), c["text_muted"], "rm")
 
-    # transport: единый блок из шести кнопок, круг play/pause — на оси окна
-    # (x 210), громкость прижата вправо (docs/02-ui-spec.md, §2, P-8…P-15).
+    # transport: слева — shuffle/repeat (отступ 12 px, шаг 28), по центру
+    # окна (x 146..274, ось 210) — prev/play/stop/next с одинаковым
+    # визуальным зазором 12 px, справа — громкость (docs/02-ui-spec.md, §2, P-8…P-15).
     my = y + 217
-    i_shuffle(cv, x + 96, my, 9, c["text_muted"])
-    i_repeat(cv, x + 134, my, 9, c["accent"])
+    i_shuffle(cv, x + 21, my, 9, c["text_muted"])
+    i_repeat(cv, x + 49, my, 9, c["accent"])
     # Точка активного повтора — как у shuffle (M5-R6)
-    cv.circle(x + 134, my + 10, 1, fill=c["accent"])
-    i_prev(cv, x + 172, my, 12, c["text_secondary"])
-    cv.circle(x + 210, my, 20, fill=c["accent"])
-    i_play(cv, x + 210, my, 12, c["on_accent"])
-    i_stop(cv, x + 248, my, 12, c["text_secondary"])
-    i_next(cv, x + 286, my, 12, c["text_secondary"])
+    cv.circle(x + 49, my + 10, 1, fill=c["accent"])
+    i_prev(cv, x + 154, my, 12, c["text_secondary"])
+    cv.circle(x + 194, my, 20, fill=c["accent"])
+    i_play(cv, x + 194, my, 12, c["on_accent"])
+    i_stop(cv, x + 236, my, 12, c["text_secondary"])
+    i_next(cv, x + 266, my, 12, c["text_secondary"])
     i_volume(cv, x + 320, my, 12, c["text_muted"])
     slider(cv, c, x + 336, x + w - 12, my, 0.68)
 
