@@ -605,7 +605,9 @@ def draw_playlist(cv, c, x, y, w, h):
             cv.text((x + w - 14, cy1), dur, font("mono", 11), c["text_muted"], "rm")
 
     # Подвал: разделитель, счётчик над ним по центру, поиск и значки
-    # «добавить / удалить / выделить всё» (L-2…L-5).
+    # «добавить / удалить / выделить всё» (L-2…L-5). Значки прижаты к правому
+    # краю: хит-зоны 24 px, правый край последней — w-8, зазор до края равен
+    # нижнему (M5-R11).
     cv.line([(x + 12, y + h - 50), (x + w - 12, y + h - 50)], c["divider"], 1)
     cv.text((x + w / 2, y + h - 40), "128 треков · 8:42:19", font("mono", 11), c["text_muted"], "mm")
 
@@ -614,9 +616,9 @@ def draw_playlist(cv, c, x, y, w, h):
     cv.rect((x + 12, fy, x + 192, fy + 24), fill=c["surface_sunken"], r=3)
     i_search(cv, x + 24, fmid, 6, c["text_muted"])
     cv.text((x + 36, fmid), "Поиск", font("regular", 12), c["text_muted"], "lm")
-    i_plus(cv, x + w - 80, fmid, 8, c["text_secondary"])
-    i_minus(cv, x + w - 52, fmid, 8, c["text_secondary"])
-    i_select_all(cv, x + w - 24, fmid, 8, c["text_secondary"])
+    i_plus(cv, x + w - 76, fmid, 8, c["text_secondary"])
+    i_minus(cv, x + w - 48, fmid, 8, c["text_secondary"])
+    i_select_all(cv, x + w - 20, fmid, 8, c["text_secondary"])
 
 
 def build(c, path):
