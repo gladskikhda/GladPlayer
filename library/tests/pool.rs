@@ -500,3 +500,39 @@ fn missing_m3u_is_an_io_error() {
         other => panic!("ожидалась ошибка чтения плейлиста: {other:?}"),
     }
 }
+
+#[test]
+fn panicking_reader_does_not_abort_pool_or_stall_batches() {
+    struct PanickingReader;
+    impl TagReader for PanickingReader {
+        fn read(&self, path: &std::path::Path) -> Result<TagInfo, TagError> {
+            if path.to_string_lossy().contains("panic") {
+                panic!("искусственная паника парсера");
+            }
+            Ok(TagInfo {
+                title: Some("ok".to_owned()),
+                ..TagInfo::default()
+            })
+        }
+    }
+
+    let (mut requests, ids) = make_requests(4, "track");
+    requests[1].1 = PathBuf::from("panic-file.mp3");
+    let pool = LibraryPool::new(Arc::new(PanickingReader)).expect("пул собран");
+
+    pool.submit_tags(requests);
+    let batches = collect_tags(&pool, 4, Duration::from_secs(5));
+    let mut ok_count = 0;
+    let mut err_ids = Vec::new();
+    for batch in batches {
+        for (id, result) in batch.items {
+            match result {
+                Ok(_) => ok_count += 1,
+                Err(TagError::Unsupported(_)) => err_ids.push(id),
+                Err(other) => panic!("неожиданная ошибка: {other}"),
+            }
+        }
+    }
+    assert_eq!(ok_count, 3);
+    assert_eq!(err_ids, vec![ids[1]]);
+}

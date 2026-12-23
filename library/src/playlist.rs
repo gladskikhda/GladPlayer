@@ -26,7 +26,7 @@ const HISTORY_LIMIT: usize = 50;
 /// (`docs/05-playlist.md` §1). Поле закрытое: идентификатор выдаёт плейлист,
 /// снаружи крейта его не конструируют.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TrackId(u64);
+pub struct TrackId(pub(crate) u64);
 
 /// Состояние файла трека.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -343,10 +343,10 @@ impl Playlist {
         // Позиции оставшихся треков сдвинулись: указатель пересобирается.
         self.reindex();
         self.remap_order(&mapping);
-        if let Some(current) = self.current {
-            if removing.contains(&current) {
-                self.current = None;
-            }
+        if let Some(current) = self.current
+            && removing.contains(&current)
+        {
+            self.current = None;
         }
         self.history.retain(|id| !removing.contains(id));
         let selected: Vec<TrackId> = match &self.selection {
@@ -599,14 +599,14 @@ impl Playlist {
             // Цель уже пройдена: это шаг назад по истории. Всё, что пройдено
             // после цели, забывается — иначе «назад» пошёл бы вперёд.
             self.history.truncate(position);
-        } else if let Some(previous) = self.current {
-            if previous != id {
-                self.history.push(previous);
-                // История не растёт без границ: как стек отмены (§8), она
-                // хранит последние переходы, а не все.
-                if self.history.len() > HISTORY_LIMIT {
-                    self.history.remove(0);
-                }
+        } else if let Some(previous) = self.current
+            && previous != id
+        {
+            self.history.push(previous);
+            // История не растёт без границ: как стек отмены (§8), она
+            // хранит последние переходы, а не все.
+            if self.history.len() > HISTORY_LIMIT {
+                self.history.remove(0);
             }
         }
         self.current = Some(id);
@@ -615,13 +615,29 @@ impl Playlist {
     /// Индекс следующего трека в `items` по правилам воспроизведения.
     ///
     /// `Sequential` на конце списка — `None`, `RepeatAll` — кругом,
-    /// `RepeatOne` — текущий трек.
+    /// `RepeatOne` — текущий трек. При выключенном перемешивании шаг идёт
+    /// напрямую по порядку списка `items` (`docs/05-playlist.md`, §8–9), при
+    /// включённом — по перемешанному вектору `order`.
     pub fn next_index(&self, policy: &PlaybackPolicy) -> Option<usize> {
         if self.items.is_empty() {
             return None;
         }
         if policy.repeat == RepeatMode::RepeatOne {
             return self.current_index();
+        }
+        if !policy.shuffle {
+            let current = match self.current_index() {
+                Some(current) => current,
+                None => return Some(0),
+            };
+            let next = current + 1;
+            if next < self.items.len() {
+                return Some(next);
+            }
+            return match policy.repeat {
+                RepeatMode::RepeatAll => Some(0),
+                _ => None,
+            };
         }
         let first = self.order.first().map(|index| *index as usize);
         let current = match self.current_index() {
@@ -643,8 +659,8 @@ impl Playlist {
 
     /// Индекс предыдущего трека в `items` по правилам воспроизведения.
     ///
-    /// В перемешанном порядке «назад» идёт по истории, иначе — по индексу
-    /// порядка воспроизведения.
+    /// В перемешанном порядке «назад» идёт по истории (или назад по `order`),
+    /// иначе — напрямую назад по порядку списка `items`.
     pub fn prev_index(&self, policy: &PlaybackPolicy) -> Option<usize> {
         if self.items.is_empty() {
             return None;
@@ -652,12 +668,20 @@ impl Playlist {
         if policy.repeat == RepeatMode::RepeatOne {
             return self.current_index();
         }
-        if policy.shuffle {
-            if let Some(previous) = self.history.last() {
-                if let Some(index) = self.position_of(*previous) {
-                    return Some(index);
-                }
+        if !policy.shuffle {
+            let current = self.current_index()?;
+            if current > 0 {
+                return Some(current - 1);
             }
+            return match policy.repeat {
+                RepeatMode::RepeatAll => Some(self.items.len() - 1),
+                _ => None,
+            };
+        }
+        if let Some(previous) = self.history.last()
+            && let Some(index) = self.position_of(*previous)
+        {
+            return Some(index);
         }
         let current = self.current_index()?;
         let position = self.order_position(current)?;
@@ -706,7 +730,7 @@ impl Playlist {
         match &self.selection {
             Selection::None => false,
             Selection::One(one) => *one == id,
-            Selection::Many(ids) => ids.contains(&id),
+            Selection::Many(ids) => ids.binary_search(&id).is_ok(),
         }
     }
 
@@ -720,23 +744,50 @@ impl Playlist {
         self.selection = Selection::One(id);
     }
 
+    /// Выделить набор треков за один проход (`O(K log K)` вместо цикла
+    /// по `toggle`). Неизвестные идентификаторы отбрасываются.
+    pub fn select_many(&mut self, ids: impl IntoIterator<Item = TrackId>) {
+        let valid: Vec<TrackId> = ids
+            .into_iter()
+            .filter(|id| self.position_of(*id).is_some())
+            .collect();
+        self.selection = selection_of(valid);
+    }
+
     /// Переключить выделение трека.
     pub fn toggle(&mut self, id: TrackId) {
         if self.position_of(id).is_none() {
             return;
         }
-        let mut ids = self.selected_ids();
-        if ids.contains(&id) {
-            ids.retain(|other| *other != id);
-        } else {
-            ids.push(id);
+        match &mut self.selection {
+            Selection::None => self.selection = Selection::One(id),
+            Selection::One(one) if *one == id => self.selection = Selection::None,
+            Selection::One(one) => {
+                let mut ids = vec![*one, id];
+                ids.sort_unstable();
+                self.selection = Selection::Many(ids);
+            }
+            Selection::Many(ids) => match ids.binary_search(&id) {
+                Ok(pos) => {
+                    ids.remove(pos);
+                    if ids.len() == 1 {
+                        self.selection = Selection::One(ids[0]);
+                    } else if ids.is_empty() {
+                        self.selection = Selection::None;
+                    }
+                }
+                Err(pos) => ids.insert(pos, id),
+            },
         }
-        self.selection = selection_of(ids);
     }
 
-    /// Выделить все треки списка.
+    /// Выделить все видимые треки списка (под фильтром — только отфильтрованные).
     pub fn select_all(&mut self) {
-        let ids = self.items.iter().map(|track| track.id).collect();
+        let ids = self
+            .visible
+            .iter()
+            .filter_map(|&index| self.items.get(index as usize).map(|track| track.id))
+            .collect();
         self.selection = selection_of(ids);
     }
 

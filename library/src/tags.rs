@@ -13,13 +13,25 @@
 //! ждёт диск и не декодирует (INV-4, решение D4 спеки).
 
 use std::borrow::Cow;
+use std::io::Cursor;
 use std::path::Path;
 use std::time::Duration;
 
+use image::{ImageReader, Limits};
+use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
+use lofty::picture::PictureType;
+use lofty::probe::Probe;
 use lofty::tag::{Accessor, Tag};
 
 use crate::playlist::TrackId;
+
+/// Предельный размер встроенного изображения обложки в байтах (32 МБ).
+const MAX_COVER_BYTES: usize = 32 * 1024 * 1024;
+/// Предельная сторона декодируемого исходника обложки, px.
+const MAX_COVER_SOURCE_DIM: u32 = 8192;
+/// Предельный бюджет памяти декодера изображений (64 МБ).
+const MAX_COVER_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
 
 /// Что удалось прочитать из файла.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,7 +123,10 @@ impl TagReader for LoftyReader {
             )));
         }
 
-        let tagged = lofty::read_from_path(path).map_err(|error| map_error(path, error))?;
+        let probe = Probe::open(path)
+            .map_err(|error| map_error(path, error))?
+            .options(ParseOptions::new().read_cover_art(false));
+        let tagged = probe.read().map_err(|error| map_error(path, error))?;
         let tags = tags_in_order(&tagged);
         let properties = tagged.properties();
 
@@ -132,27 +147,55 @@ impl TagReader for LoftyReader {
         if !metadata.is_file() || metadata.len() == 0 {
             return Ok(None);
         }
-        let Ok(tagged) = lofty::read_from_path(path) else {
+        let Ok(probe) = Probe::open(path) else {
+            return Ok(None);
+        };
+        let Ok(tagged) = probe
+            .options(ParseOptions::new().read_properties(false))
+            .read()
+        else {
             return Ok(None);
         };
         let tags = tags_in_order(&tagged);
-        let Some(picture) = tags.iter().flat_map(|tag| tag.pictures()).next() else {
-            return Ok(None);
-        };
-        let bytes = picture.data();
-        if bytes.is_empty() {
-            return Ok(None);
+        // Сначала пробуем лицевую обложку, затем остальные картинки.
+        let front = tags
+            .iter()
+            .flat_map(|tag| tag.pictures())
+            .filter(|pic| pic.pic_type() == PictureType::CoverFront);
+        let others = tags
+            .iter()
+            .flat_map(|tag| tag.pictures())
+            .filter(|pic| pic.pic_type() != PictureType::CoverFront);
+        for picture in front.chain(others) {
+            let bytes = picture.data();
+            if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
+                continue;
+            }
+            if let Some(decoded) = decode_cover_bounded(bytes) {
+                let rgba = cover_rgba(decoded);
+                return Ok(Some(CoverImage {
+                    width: rgba.width(),
+                    height: rgba.height(),
+                    rgba: rgba.into_raw(),
+                }));
+            }
         }
-        let Ok(decoded) = image::load_from_memory(bytes) else {
-            return Ok(None);
-        };
-        let rgba = cover_rgba(decoded);
-        Ok(Some(CoverImage {
-            width: rgba.width(),
-            height: rgba.height(),
-            rgba: rgba.into_raw(),
-        }))
+        Ok(None)
     }
+}
+
+/// Декодировать обложку с жёсткими лимитами по размерам и памяти (защита от
+/// PNG-бомб и всплесков RSS).
+fn decode_cover_bounded(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_COVER_SOURCE_DIM);
+    limits.max_image_height = Some(MAX_COVER_SOURCE_DIM);
+    limits.max_alloc = Some(MAX_COVER_DECODE_ALLOC);
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 /// Предельная сторона текстуры обложки, px.
@@ -200,9 +243,11 @@ fn tags_in_order(file: &TaggedFile) -> Vec<&Tag> {
 
 /// Первое непустое значение поля среди тегов.
 fn pick<'a>(tags: &[&'a Tag], get: fn(&'a Tag) -> Option<Cow<'a, str>>) -> Option<String> {
-    tags.iter()
-        .copied()
-        .find_map(|tag| get(tag).map(|value| value.into_owned()))
+    tags.iter().copied().find_map(|tag| {
+        get(tag)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    })
 }
 
 /// Длительность из свойств файла.
