@@ -104,6 +104,35 @@ struct Channels {
     gapless: Arc<AtomicBool>,
 }
 
+/// Фабрика бэкендов: чем движок открывает устройство при смене вывода и
+/// автовосстановлении.
+///
+/// Продакшен — [`crate::output::select_backend`] по имени устройства: смена
+/// вывода и восстановление открывают тот же источник бэкендов, что и старт
+/// приложения. Тесты подставляют заглушку, чтобы воркер восстановления
+/// не трогал реальное устройство CI-раннера. `Arc` — фабрика копируется
+/// в поток воркера.
+#[derive(Clone)]
+struct BackendFactory(Arc<dyn Fn(Option<String>) -> Box<dyn OutputBackend> + Send + Sync>);
+
+impl std::fmt::Debug for BackendFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BackendFactory")
+    }
+}
+
+impl BackendFactory {
+    /// Фабрика продакшена: [`crate::output::select_backend`].
+    fn production() -> Self {
+        Self(Arc::new(|device| crate::output::select_backend(device)))
+    }
+
+    /// Достать бэкенд для устройства; `None` — устройство по умолчанию.
+    fn backend(&self, device: Option<String>) -> Box<dyn OutputBackend> {
+        (self.0)(device)
+    }
+}
+
 /// Движок аудио.
 #[derive(Debug)]
 pub struct Engine {
@@ -127,6 +156,8 @@ pub struct Engine {
     /// автовосстановление после мёртвого декодера (`None` — устройство
     /// по умолчанию).
     output_device: Option<String>,
+    /// Источник бэкендов для смены устройства и восстановления.
+    backend_factory: BackendFactory,
 }
 
 impl Engine {
@@ -161,7 +192,24 @@ impl Engine {
             current_source: None,
             current_position: Duration::ZERO,
             output_device: None,
+            backend_factory: BackendFactory::production(),
         })
+    }
+
+    /// Запустить движок с заданной фабрикой бэкендов.
+    ///
+    /// Тестовый вход: воркер смены устройства и автовосстановление берут
+    /// бэкенды у фабрики, поэтому подстановка заглушки делает их герметичными
+    /// — без неё восстановление на CI-раннере без устройства открывало бы
+    /// реальный бэкенд.
+    #[cfg(test)]
+    fn start_with_factory(
+        backend: Box<dyn OutputBackend>,
+        factory: BackendFactory,
+    ) -> Result<Self, AudioError> {
+        let mut engine = Self::start(backend)?;
+        engine.backend_factory = factory;
+        Ok(engine)
     }
 
     /// Отправить команду. Команда не блокирует интерфейс (INV-4).
@@ -309,6 +357,9 @@ impl Engine {
         let position = self.position().max(self.current_position);
         let (result_tx, result_rx) = crossbeam_channel::bounded(1);
         let cancel = Arc::clone(&self.switch_cancel);
+        // Фабрика уходит в воркер: попытки открытия и запасной бэкенд — её
+        // источник, не прямой `select_backend` (тесты подставляют заглушку).
+        let factory = self.backend_factory.clone();
         let worker = std::thread::Builder::new()
             .name("gladplayer-switch".to_owned())
             .spawn(move || {
@@ -320,6 +371,7 @@ impl Engine {
                     source,
                     position,
                     cancel,
+                    factory,
                 );
                 let _ = result_tx.send(result);
             })
@@ -405,6 +457,10 @@ struct SwitchResult {
 /// `cancel` — флаг отмены: его снимает [`Engine::stop`]. Отменённая смена
 /// не трогает устройство и заканчивается быстро — иначе поток воркера
 /// продолжал бы жить после уничтожения движка.
+// Восемь аргументов — части одного контекста смены (каналы, прежний поток,
+// цель, точка восстановления, отмена и фабрика бэкендов); структура-обёртка
+// только раздувает вызов из [`Engine::set_output`].
+#[allow(clippy::too_many_arguments)]
 fn switch_worker(
     channels: Channels,
     old_decoder: Option<JoinHandle<()>>,
@@ -413,6 +469,7 @@ fn switch_worker(
     source: Option<TrackSource>,
     position: Duration,
     cancel: Arc<AtomicBool>,
+    factory: BackendFactory,
 ) -> SwitchResult {
     // 1. Остановить прежний поток и дождаться его завершения.
     //    Команда уходит в канал **до** сброса флага: иначе прежний поток
@@ -430,7 +487,7 @@ fn switch_worker(
     let is_cancelled = || cancel.load(Ordering::Relaxed);
     let (backend, failed) = match with_device_retries(
         || {
-            let backend = crate::output::select_backend(device.clone());
+            let backend = factory.backend(device.clone());
             if backend.is_available() {
                 Ok(backend)
             } else {
@@ -448,7 +505,7 @@ fn switch_worker(
             // Устройство не появилось: сообщаем об ошибке и возвращаемся
             // к устройству по умолчанию — движок остаётся рабочим.
             tracing::warn!("устройство вывода недоступно, попытки исчерпаны");
-            (crate::output::select_backend(None), Some(error))
+            (factory.backend(None), Some(error))
         }
     };
     // 3. Новый декодер-поток. После отмены устройство не трогаем.
@@ -2399,10 +2456,11 @@ mod dead_decoder {
     //! восстановления на `Load` и игра команды из очереди после того, как
     //! устройство открылось с повторной попытки.
 
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use super::Engine;
+    use super::{BackendFactory, Engine};
     use crate::command::Command;
     use crate::eq::{BAND_COUNT, EqBands};
     use crate::event::{AudioError, Event};
@@ -2514,7 +2572,16 @@ mod dead_decoder {
 
     #[test]
     fn a_load_to_a_dead_decoder_starts_device_recovery() {
-        let mut engine = Engine::start(Box::new(FailingBackend)).expect("движок запустился");
+        // Фабрика — null-бэкенд: воркер восстановления обязан брать бэкенды
+        // у фабрики движка. Без подстановки он открывал бы реальный
+        // `select_backend(None)` — на CI-раннере без устройства это краш
+        // тест-бинарника (WASAPI без эндпоинтов), наблюдалось на
+        // windows-latest 23.12.2026.
+        let factory = BackendFactory(Arc::new(|_device| {
+            Box::new(NullBackend::new(NullMode::Fast)) as Box<dyn OutputBackend>
+        }));
+        let mut engine = Engine::start_with_factory(Box::new(FailingBackend), factory)
+            .expect("движок запустился");
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && !drain_errors(&mut engine) {
             std::thread::sleep(Duration::from_millis(10));
