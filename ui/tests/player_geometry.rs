@@ -40,7 +40,22 @@ fn cover_and_panel_buttons_match_spec() {
     assert_eq!(player::COVER_SIZE, 80.0, "сторона обложки");
     assert_eq!(player::PANEL_BUTTON_X, 396.0, "x кнопок панелей");
     assert_eq!(player::EQ_BUTTON_Y, 54.0, "центр кнопки эквалайзера");
-    assert_eq!(player::PLAYLIST_BUTTON_Y, 90.0, "центр кнопки плейлиста");
+    assert_eq!(player::PLAYLIST_BUTTON_Y, 82.0, "центр кнопки плейлиста");
+    assert_eq!(
+        player::HELP_BUTTON_Y,
+        110.0,
+        "центр кнопки справки и настроек"
+    );
+    assert_eq!(
+        player::PLAYLIST_BUTTON_Y - player::EQ_BUTTON_Y,
+        player::HELP_BUTTON_Y - player::PLAYLIST_BUTTON_Y,
+        "равный шаг кнопок правого столбца"
+    );
+    assert_eq!(
+        player::PLAYLIST_BUTTON_Y,
+        player::COVER_TOP + player::COVER_SIZE / 2.0,
+        "средняя кнопка на оси обложки"
+    );
 }
 
 /// Обложка P-16 совпадает с блоком метаданных P-17…P-20 по верхней и нижней
@@ -189,6 +204,7 @@ fn view() -> player::PlayerView<'static> {
         repeat: gladplayer_library::RepeatMode::Sequential,
         eq_open: true,
         playlist_open: true,
+        about_open: false,
     }
 }
 
@@ -356,15 +372,20 @@ fn repeat_one_digit_is_centered_in_the_button() {
     let mut view = view();
     view.repeat = gladplayer_library::RepeatMode::RepeatOne;
     let (window, shapes) = draw_player_with(view);
-    let digit = shapes
+    let (digit, font_size) = shapes
         .iter()
         .find_map(|shape| match shape {
-            egui::Shape::Text(text) if text.galley.text() == "1" => {
-                Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
-            }
+            egui::Shape::Text(text) if text.galley.text() == "1" => Some((
+                text.galley.mesh_bounds.translate(text.pos.to_vec2()),
+                text.galley.job.sections[0].format.font_id.size,
+            )),
             _ => None,
         })
         .expect("цифра повтора не найдена");
+    assert!(
+        font_size < theme::TypeScale::caption(),
+        "цифра «1» должна быть уменьшена ({font_size}), чтобы не касаться иконки"
+    );
     let center = digit.center();
     let expected_x = window.min.x + player::REPEAT_X;
     let expected_y = window.min.y + player::TRANSPORT_Y;

@@ -78,21 +78,32 @@ fn key(key: egui::Key) -> egui::Event {
     }
 }
 
-fn draw_player(
+fn draw_player_with_mods(
     ctx: &egui::Context,
     state: &SharedState,
     client: &Arc<Mutex<AudioClient>>,
     events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
 ) -> egui::FullOutput {
     let library = null_library();
     ctx.run(
         egui::RawInput {
             screen_rect: Some(player_screen()),
             events,
+            modifiers,
             ..Default::default()
         },
         |ctx| draw_window(ctx, windows::PLAYER, state, client, &library),
     )
+}
+
+fn draw_player(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    draw_player_with_mods(ctx, state, client, events, egui::Modifiers::default())
 }
 
 fn draw_about(
@@ -290,12 +301,14 @@ fn config_language_is_applied_at_startup_and_saved_back() {
     let mut saved = Config::default();
     let changed = AppState {
         language: Language::En,
+        theme: theme::ThemeMode::Light,
         energy_saving: true,
         show_eq: false,
         ..AppState::default()
     };
     sync_ui_config(&mut saved, &changed);
     assert_eq!(saved.ui.language, "en");
+    assert_eq!(saved.ui.theme, "light");
     assert!(saved.ui.energy_saving);
     assert!(!saved.ui.show_eq);
     let _ = window::apply_startup_language;
@@ -351,4 +364,149 @@ fn language_switch_retranslates_a_shown_error_and_underrun_subtitle() {
         has_text(&output, "Error: Output device is unavailable"),
         "ошибка переведена после смены языка"
     );
+}
+
+#[test]
+fn theme_shortcut_and_settings_buttons_update_state_and_mark_config_dirty() {
+    let _lang = language_lock();
+    let ctx = context();
+    let client = null_client();
+    let state = shared_state(AppState {
+        theme: theme::ThemeMode::Dark,
+        system_dark: true,
+        show_about: true,
+        about_tab: AboutTab::Settings,
+        ..AppState::default()
+    });
+
+    let cmd_t = egui::Event::Key {
+        key: egui::Key::T,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    draw_player(&ctx, &state, &client, Vec::new());
+    draw_player_with_mods(
+        &ctx,
+        &state,
+        &client,
+        vec![cmd_t.clone()],
+        egui::Modifiers::COMMAND,
+    );
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert_eq!(guard.theme, theme::ThemeMode::Light);
+        assert!(guard.dirty);
+    }
+
+    draw_player_with_mods(&ctx, &state, &client, vec![cmd_t], egui::Modifiers::COMMAND);
+    assert_eq!(
+        state.lock().expect("замок не отравлен").theme,
+        theme::ThemeMode::Dark
+    );
+
+    let system_btn = about::theme_rects(about_screen())[2].1.center();
+    click_about(&ctx, &state, &client, system_btn);
+    assert_eq!(
+        state.lock().expect("замок не отравлен").theme,
+        theme::ThemeMode::System
+    );
+}
+
+#[test]
+fn help_button_in_player_toggles_about_window() {
+    let _lang = language_lock();
+    let ctx = context();
+    let client = null_client();
+    let state = shared_state(AppState::default());
+    let pos = egui::pos2(
+        gladplayer_ui::widgets::player::PANEL_BUTTON_X,
+        gladplayer_ui::widgets::player::HELP_BUTTON_Y,
+    );
+
+    draw_player(&ctx, &state, &client, Vec::new());
+    for pressed in [true, false] {
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            },
+        ];
+        draw_player(&ctx, &state, &client, events);
+    }
+    assert!(state.lock().expect("замок не отравлен").show_about);
+}
+
+#[test]
+fn playback_and_navigation_shortcuts_work_globally() {
+    let _lang = language_lock();
+    let ctx = context();
+    let client = null_client();
+    let state = shared_state(AppState {
+        volume: 0.5,
+        position: std::time::Duration::from_secs(20),
+        duration: Some(std::time::Duration::from_secs(120)),
+        show_playlist: false,
+        ..AppState::default()
+    });
+
+    draw_player(&ctx, &state, &client, Vec::new());
+    // Стрелки вправо/влево перематывают на ±5 с.
+    draw_player(&ctx, &state, &client, vec![key(egui::Key::ArrowRight)]);
+    assert_eq!(
+        state.lock().expect("замок не отравлен").position,
+        std::time::Duration::from_secs(25)
+    );
+    draw_player(&ctx, &state, &client, vec![key(egui::Key::ArrowLeft)]);
+    assert_eq!(
+        state.lock().expect("замок не отравлен").position,
+        std::time::Duration::from_secs(20)
+    );
+    // Стрелки вверх/вниз меняют громкость на ±2 %.
+    draw_player(&ctx, &state, &client, vec![key(egui::Key::ArrowUp)]);
+    assert!((state.lock().expect("замок не отравлен").volume - 0.52).abs() < 1e-4);
+    draw_player(&ctx, &state, &client, vec![key(egui::Key::ArrowDown)]);
+    assert!((state.lock().expect("замок не отравлен").volume - 0.50).abs() < 1e-4);
+
+    // Ctrl/⌘+F показывает плейлист и ставит запрос фокуса поиска.
+    let cmd_f = egui::Event::Key {
+        key: egui::Key::F,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    draw_player_with_mods(&ctx, &state, &client, vec![cmd_f], egui::Modifiers::COMMAND);
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert!(guard.show_playlist);
+        assert!(guard.focus_search);
+    }
+
+    // В плейлисте ←/→ перематывают на ±1 с, а ↑/↓ не трогают громкость.
+    let library = null_library();
+    let playlist_rect = egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(theme::size::PLAYLIST_W, theme::size::PLAYLIST_H),
+    );
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(playlist_rect),
+            events: vec![key(egui::Key::ArrowRight), key(egui::Key::ArrowUp)],
+            ..Default::default()
+        },
+        |ctx| draw_window(ctx, windows::PLAYLIST, &state, &client, &library),
+    );
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert_eq!(guard.position, std::time::Duration::from_secs(21));
+        assert!(
+            (guard.volume - 0.50).abs() < 1e-4,
+            "в плейлисте ↑/↓ не должны менять громкость"
+        );
+    }
 }

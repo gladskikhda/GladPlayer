@@ -8,7 +8,7 @@
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::i18n::{self, Language};
-use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
+use crate::theme::{self, Palette, ThemeMode, TypeScale, body_font, bold_font, mono_font};
 use crate::widgets::playlist_rows::baseline_offset;
 use crate::widgets::text::{draw_tracked, draw_truncated_in};
 
@@ -51,6 +51,10 @@ const SCROLLBAR_W: f32 = theme::space::TINY + theme::stroke::HAIRLINE;
 
 /// Высота одной строки на вкладке «Настройки», px.
 const SETTINGS_ROW_H: f32 = 56.0;
+/// Высота строки выбора темы (подпись над тремя равными кнопками), px.
+const THEME_ROW_H: f32 = 82.0;
+/// Внутренний вертикальный отступ строки темы, px.
+const THEME_ROW_PAD_Y: f32 = theme::space::LARGE;
 /// Ширина кнопки языка, px.
 const LANG_W: f32 = 40.0;
 /// Высота кнопки языка и кнопки «Закрыть», px.
@@ -173,6 +177,8 @@ pub enum AboutAction {
     SelectTab(AboutTab),
     /// Выбран язык интерфейса.
     SetLanguage(Language),
+    /// Выбран режим темы оформления.
+    SetTheme(ThemeMode),
     /// Переключить энергосбережение.
     ToggleEnergySaving,
     /// Закрыть окно.
@@ -190,6 +196,8 @@ pub struct AboutView<'a> {
     pub tab: AboutTab,
     /// Текущий язык интерфейса.
     pub language: Language,
+    /// Текущий режим темы оформления.
+    pub theme: ThemeMode,
     /// Включено ли энергосбережение.
     pub energy_saving: bool,
 }
@@ -276,13 +284,52 @@ pub fn language_rects(window: Rect) -> [(Language, Rect); 2] {
     [(Language::Ru, ru), (Language::En, en)]
 }
 
-/// Прямоугольник строки «Энергосбережение» на вкладке «Настройки».
-pub fn energy_rect(window: Rect) -> Rect {
+/// Прямоугольник строки «Тема» на вкладке «Настройки».
+fn theme_row_rect(window: Rect) -> Rect {
     let lang_row = language_row_rect(window);
     let top = lang_row.bottom() + theme::stroke::HAIRLINE;
     Rect::from_min_max(
         Pos2::new(lang_row.left(), top),
-        Pos2::new(lang_row.right(), top + SETTINGS_ROW_H),
+        Pos2::new(lang_row.right(), top + THEME_ROW_H),
+    )
+}
+
+/// Прямоугольники трёх равных кнопок выбора темы (`Светлая` / `Тёмная` / `Системная`).
+pub fn theme_rects(window: Rect) -> [(ThemeMode, Rect); 3] {
+    let row = theme_row_rect(window);
+    let gap = theme::space::SMALL;
+    let total_gaps = gap * 2.0;
+    let button_w = ((row.width() - total_gaps) / 3.0).floor();
+    let top = row.bottom() - THEME_ROW_PAD_Y - CONTROL_H;
+    let light_x = row.left();
+    let dark_x = light_x + button_w + gap;
+    let system_x = dark_x + button_w + gap;
+    [
+        (
+            ThemeMode::Light,
+            Rect::from_min_size(Pos2::new(light_x, top), Vec2::new(button_w, CONTROL_H)),
+        ),
+        (
+            ThemeMode::Dark,
+            Rect::from_min_size(Pos2::new(dark_x, top), Vec2::new(button_w, CONTROL_H)),
+        ),
+        (
+            ThemeMode::System,
+            Rect::from_min_size(
+                Pos2::new(system_x, top),
+                Vec2::new(row.right() - system_x, CONTROL_H),
+            ),
+        ),
+    ]
+}
+
+/// Прямоугольник строки «Энергосбережение» на вкладке «Настройки».
+pub fn energy_rect(window: Rect) -> Rect {
+    let theme_row = theme_row_rect(window);
+    let top = theme_row.bottom() + theme::stroke::HAIRLINE;
+    Rect::from_min_max(
+        Pos2::new(theme_row.left(), top),
+        Pos2::new(theme_row.right(), top + SETTINGS_ROW_H),
     )
 }
 
@@ -577,7 +624,7 @@ fn keycap_width(ui: &egui::Ui, label: &str, font: &egui::FontId) -> f32 {
     (text_w + KEYCAP_PAD_X * 2.0).ceil().max(KEYCAP_MIN_W)
 }
 
-/// Вкладка «Настройки»: язык интерфейса и энергосбережение.
+/// Вкладка «Настройки»: язык интерфейса, тема и энергосбережение.
 fn draw_settings(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -594,8 +641,84 @@ fn draw_settings(
         Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
     );
 
+    let theme_action = draw_theme(ui, palette, view, window);
+
+    let theme_row = theme_row_rect(window);
+    let theme_sep_y = theme_row.bottom() + theme::stroke::HAIRLINE / 2.0;
+    ui.painter().hline(
+        egui::emath::Rangef::new(theme_row.left(), theme_row.right()),
+        theme_sep_y,
+        Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.divider)),
+    );
+
     let energy = draw_energy(ui, palette, view, window);
-    energy.or(language)
+    energy.or(theme_action).or(language)
+}
+
+/// Строка «Тема» и кнопки `Светлая` / `Тёмная` / `Системная`.
+fn draw_theme(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    view: &AboutView<'_>,
+    window: Rect,
+) -> Option<AboutAction> {
+    let row = theme_row_rect(window);
+    let rects = theme_rects(window);
+    ui.painter().text(
+        Pos2::new(row.left(), row.top() + THEME_ROW_PAD_Y),
+        Align2::LEFT_TOP,
+        i18n::t_for(view.language, "about.theme.label"),
+        body_font(TypeScale::body_small()),
+        theme::to_color32(palette.text_primary),
+    );
+    let radius = CornerRadius::same(theme::radius::CONTROL as u8);
+    let mut action = None;
+    for (mode, rect) in rects {
+        let response = ui.interact(
+            rect,
+            ui.id().with(("about.theme", mode.code())),
+            Sense::click(),
+        );
+        let selected = view.theme == mode;
+        if selected {
+            ui.painter()
+                .rect_filled(rect, radius, theme::to_color32(palette.accent));
+        } else {
+            ui.painter()
+                .rect_filled(rect, radius, theme::to_color32(palette.surface_alt));
+            ui.painter().rect_stroke(
+                rect,
+                radius,
+                Stroke::new(theme::stroke::HAIRLINE, theme::to_color32(palette.border)),
+                StrokeKind::Inside,
+            );
+        }
+        let color = if selected {
+            palette.on_accent
+        } else if response.hovered() {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        let key = match mode {
+            ThemeMode::Light => "about.theme.light",
+            ThemeMode::Dark => "about.theme.dark",
+            ThemeMode::System => "about.theme.system",
+        };
+        draw_tracked(
+            ui,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            &i18n::t_for(view.language, key),
+            bold_font(TypeScale::caption()),
+            theme::to_color32(color),
+            theme::CAPTION_TRACKING,
+        );
+        if response.clicked() {
+            action = Some(AboutAction::SetTheme(mode));
+        }
+    }
+    action
 }
 
 /// Строка «Язык интерфейса» и кнопки `RU` / `EN`.

@@ -46,6 +46,7 @@ pub fn player() -> PlayerView<'static> {
         repeat: gladplayer_library::RepeatMode::Sequential,
         eq_open: true,
         playlist_open: true,
+        about_open: false,
     }
 }
 

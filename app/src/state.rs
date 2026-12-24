@@ -237,6 +237,8 @@ pub struct AppState {
     pub show_about: bool,
     /// Активная вкладка окна «Справка и настройки» (INV-5, не сохраняется в конфиг).
     pub about_tab: AboutTab,
+    /// Одноразовый запрос фокуса в поле поиска плейлиста (`Ctrl/⌘+F`).
+    pub focus_search: bool,
     /// Язык интерфейса (D5).
     pub language: Language,
     /// Энергосбережение: отключает визуализацию спектра (M4-5, ADR-0026).
@@ -434,6 +436,7 @@ impl Default for AppState {
             show_playlist: true,
             show_about: false,
             about_tab: AboutTab::Hotkeys,
+            focus_search: false,
             language: Language::Ru,
             energy_saving: false,
             geometry: WindowGeometry::default(),

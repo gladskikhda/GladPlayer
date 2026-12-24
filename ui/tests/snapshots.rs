@@ -87,6 +87,7 @@ fn player_view(playing: bool) -> PlayerView<'static> {
         repeat: gladplayer_library::RepeatMode::Sequential,
         eq_open: true,
         playlist_open: true,
+        about_open: false,
     }
 }
 
@@ -110,6 +111,7 @@ fn player_view_empty() -> PlayerView<'static> {
         repeat: gladplayer_library::RepeatMode::Sequential,
         eq_open: false,
         playlist_open: false,
+        about_open: false,
     }
 }
 

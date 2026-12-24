@@ -140,8 +140,13 @@ fn the_about_keys_exist_in_both_languages() {
         "about.language.label",
         "about.language.ru",
         "about.language.en",
+        "about.theme.label",
+        "about.theme.light",
+        "about.theme.dark",
+        "about.theme.system",
         "about.energy_saving",
         "about.close",
+        "player.tooltip.about",
     ];
 
     for key in keys {
