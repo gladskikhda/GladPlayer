@@ -34,8 +34,12 @@
 
 Цель по размеру: ≤ 12 МБ на платформу (сжатый артефакт). Контроль в CI.
 
-Иконка — заглушка из `packaging/assets/make_icon.py` (`icon.png`, `icon.ico`,
-`icon.icns`, `icon.rgba`, `icons/hicolor/`); скрипты упаковки —
+Финальная иконка лежит в `packaging/assets/` (`GladPlayer.svg`, `macOS.svg`,
+`Windows.svg`, `icon.png`, `icon.ico`, `icon.icns`, `icon.rgba`,
+`icon_macos.rgba`, `icons/hicolor/`); на macOS `icon.icns` и `icon_macos.rgba`
+содержат стандартные поля сетки macOS (≈828/1024), а при запуске из бандла
+`GladPlayer.app` используется `Contents/Resources/AppIcon.icns`. Производные
+растры пересобирает `packaging/assets/make_icon.py`. Скрипты упаковки —
 `packaging/<os>/package.*`, вызов — `cargo run -p xtask -- package [--no-sign]`.
 
 ## 4. CI

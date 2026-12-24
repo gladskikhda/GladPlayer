@@ -184,3 +184,71 @@ fn button_hit_rects_are_centred_on_the_glyphs() {
         assert_eq!(rect.size(), egui::vec2(17.0, 22.0));
     }
 }
+
+/// У дочерних окон скрыты «свернуть» и «развернуть»: клики на их старых местах
+/// ничего не делают, а перетаскивание работает до самой кнопки закрытия.
+#[test]
+fn hidden_minimize_and_maximize_do_not_fire_and_allow_drag() {
+    let action: Arc<Mutex<FrameAction>> = Arc::new(Mutex::new(FrameAction::None));
+    let captured: Arc<Mutex<Option<egui::Rect>>> = Arc::new(Mutex::new(None));
+    let sink = Arc::clone(&captured);
+    let action_sink = Arc::clone(&action);
+    let mut harness = Harness::new_ui(move |ui| {
+        *sink.lock().expect("замок не отравлен") = Some(ui.max_rect());
+        let outcome = WindowFrame::new("Playlist")
+            .with_minimize(false)
+            .with_maximize(false)
+            .with_native_drag(true)
+            .show(ui, &theme::DARK);
+        *action_sink.lock().expect("замок не отравлен") = outcome.action;
+    });
+    harness.run();
+    let window = captured
+        .lock()
+        .expect("замок не отравлен")
+        .expect("рамка отрисована");
+
+    // Клик по старому месту «свернуть» не вызывает Minimize.
+    let min_pos = egui::pos2(window.right() - 51.0, title_bar_y(window));
+    press(&mut harness, min_pos);
+    release(&mut harness, min_pos);
+    assert_eq!(
+        *action.lock().expect("замок не отравлен"),
+        FrameAction::None
+    );
+
+    // Клик по старому месту «развернуть» не вызывает Maximize.
+    let max_pos = egui::pos2(window.right() - 31.5, title_bar_y(window));
+    press(&mut harness, max_pos);
+    release(&mut harness, max_pos);
+    assert_eq!(
+        *action.lock().expect("замок не отравлен"),
+        FrameAction::None
+    );
+
+    // Перетаскивание со старого места «развернуть» запускает drag окна.
+    press(&mut harness, max_pos);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(
+            window.left() + 100.0,
+            window.top() + 80.0,
+        )));
+    harness.step();
+    assert!(
+        commands(&harness)
+            .iter()
+            .any(|command| matches!(command, egui::ViewportCommand::StartDrag)),
+        "при скрытых кнопках свернуть/развернуть drag должен доходить до крестика"
+    );
+
+    // Кнопка закрытия по-прежнему работает.
+    let close_pos = egui::pos2(window.right() - 14.5, title_bar_y(window));
+    press(&mut harness, close_pos);
+    release(&mut harness, close_pos);
+    assert_eq!(
+        *action.lock().expect("замок не отравлен"),
+        FrameAction::Close
+    );
+}

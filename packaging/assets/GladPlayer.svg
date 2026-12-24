@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<title>GladPlayer</title>
+<defs><linearGradient id="graphite" x2="0" y2="1"><stop stop-color="#606060"/><stop offset=".5" stop-color="#494949"/><stop offset="1" stop-color="#323232"/></linearGradient></defs>
+<g transform="translate(256 256) scale(1) translate(-256 -256)">
+<path fill="url(#graphite)" stroke="#888" stroke-width="3" d="M172 22H340C448 22 490 64 490 172V340C490 448 448 490 340 490H172C64 490 22 448 22 340V172C22 64 64 22 172 22Z"/>
+<g fill="#fafafa">
+<rect x="123" y="140" width="37" height="108" rx="17"/><rect x="183" y="140" width="37" height="108" rx="17"/>
+<path d="M299 148Q299 124 321 136L405 182Q425 194 405 206L321 252Q299 264 299 240Z"/>
+<path d="M130 314C190 392 322 392 382 314" fill="none" stroke="#fafafa" stroke-width="39" stroke-linecap="round"/>
+</g></g></svg>

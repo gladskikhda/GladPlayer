@@ -247,6 +247,8 @@ pub struct AppState {
     pub geometry: WindowGeometry,
     /// Поддерживает ли платформа позиционирование окон (Wayland — нет).
     pub window_positions_supported: bool,
+    /// Свёрнуто ли главное окно (вместе с ним скрыты открытые дочерние окна).
+    pub player_minimized: bool,
     /// Геометрия плейлиста до разворачивания — нужна, чтобы восстановить.
     pub playlist_restore: Option<WindowBox>,
     /// Признак несохранённой геометрии.
@@ -441,6 +443,7 @@ impl Default for AppState {
             energy_saving: false,
             geometry: WindowGeometry::default(),
             window_positions_supported: true,
+            player_minimized: false,
             playlist_restore: None,
             dirty: false,
             drag: None,

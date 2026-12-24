@@ -1,109 +1,72 @@
-"""Генератор иконки GladPlayer (M5-4, D9).
+"""Сборка производных растровых файлов из финальной иконки GladPlayer.
 
-Рисует заглушку «тёмный квадрат с глифом play» из палитры
-`design/tokens.json` и сохраняет все форматы для упаковки:
+Исходные финальные ассеты (подготовлены владельцем):
 
-- `icon.png` 512×512 — окно и AppImage;
-- `icon.ico` — Windows;
-- `icon.icns` — macOS;
-- `icon.rgba` — 64×64 RGBA без заголовка для окна egui;
-- `icons/hicolor/<size>/apps/gladplayer.png` — `.deb`.
+- `GladPlayer.svg`, `macOS.svg`, `Windows.svg` — векторные исходники
+  (масштабы 1.00 / 0.88 / 1.04 соответственно);
+- `icon.icns` — macOS (сетка ≈828/1024, стандартный размер для Dock);
+- `icon.ico` — Windows (16…256 px, масштаб 1.04).
 
-Нужен Pillow (как у `design/make_mockup.py`); сеть не используется.
-Запуск из любого каталога: `python packaging/assets/make_icon.py`.
+Скрипт пересобирает из `icon.icns` производные файлы:
+
+- `icon.png` 512×512 — AppImage и общие нужды;
+- `icon_macos.rgba` — 256×256 RGBA без заголовка (окно/Dock на macOS вне бандла);
+- `icons/hicolor/{512,256,128}/apps/gladplayer.png` — `.deb` и AppImage.
+
+Мелкие размеры (`64/48/32/16` в `icons/hicolor/` и `icon.rgba`) берутся
+напрямую из оптимизированных растров архива и этим скриптом не затираются.
+
+Нужен Pillow; сеть не используется.
+Запуск из любого каталога: `python3 packaging/assets/make_icon.py`.
 """
 
 from __future__ import annotations
 
 import io
-import json
 import struct
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
-TOKENS = ROOT / "design" / "tokens.json"
-
-SIZES = (512, 256, 128, 64, 48, 32, 16)
-ICO_SIZES = ((16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256))
-ICNS_TYPES = {
-    16: b"icp4",
-    32: b"icp5",
-    64: b"icp6",
-    128: b"ic07",
-    256: b"ic08",
-    512: b"ic09",
-}
-WINDOW_SIZE = 64
-SUPERSAMPLE = 4
+ICNS_PATH = HERE / "icon.icns"
+MACOS_SCALE = 0.88
 
 
-def color(name: str) -> tuple[int, int, int, int]:
-    """Цвет тёмной темы из design/tokens.json в RGBA."""
-    tokens = json.loads(TOKENS.read_text(encoding="utf-8"))
-    value = tokens["color"]["dark"][name].lstrip("#")
-    red, green, blue = (int(value[index : index + 2], 16) for index in (0, 2, 4))
-    return (red, green, blue, 255)
-
-
-def render(
-    size: int,
-    surface: tuple[int, int, int, int],
-    accent: tuple[int, int, int, int],
-) -> Image.Image:
-    """Нарисовать заглушку иконки заданного размера с суперсэмплингом."""
-    big = size * SUPERSAMPLE
-    image = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle(
-        (0, 0, big - 1, big - 1),
-        radius=round(big * 0.22),
-        fill=surface,
-    )
-    # Треугольник play чуть сдвинут вправо — оптический центр.
-    draw.polygon(
-        [
-            (round(big * 0.38), round(big * 0.27)),
-            (round(big * 0.72), round(big * 0.50)),
-            (round(big * 0.38), round(big * 0.73)),
-        ],
-        fill=accent,
-    )
-    return image.resize((size, size), Image.Resampling.LANCZOS)
-
-
-def write_icns(path: Path, images: dict[int, Image.Image]) -> None:
-    """Собрать .icns из PNG-чанков (icp4/icp5/icp6/ic07/ic08/ic09)."""
-    chunks = []
-    for size, icon_type in ICNS_TYPES.items():
-        buffer = io.BytesIO()
-        images[size].save(buffer, format="PNG")
-        data = buffer.getvalue()
-        chunks.append(icon_type + struct.pack(">I", len(data) + 8) + data)
-    body = b"".join(chunks)
-    path.write_bytes(b"icns" + struct.pack(">I", len(body) + 8) + body)
+def read_icns_chunks(path: Path) -> dict[bytes, bytes]:
+    """Прочитать PNG-чанки из `.icns`."""
+    raw = path.read_bytes()
+    chunks: dict[bytes, bytes] = {}
+    offset = 8
+    while offset < len(raw):
+        chunk_type, chunk_len = struct.unpack(">4sI", raw[offset : offset + 8])
+        chunks[chunk_type] = raw[offset + 8 : offset + chunk_len]
+        offset += chunk_len
+    return chunks
 
 
 def main() -> None:
-    surface = color("surface")
-    accent = color("accent")
-    images = {size: render(size, surface, accent) for size in SIZES}
+    chunks = read_icns_chunks(ICNS_PATH)
+    ic08 = Image.open(io.BytesIO(chunks[b"ic08"])).convert("RGBA")
+    ic10 = Image.open(io.BytesIO(chunks[b"ic10"])).convert("RGBA")
 
-    images[512].save(HERE / "icon.png", format="PNG")
-    images[512].save(HERE / "icon.ico", format="ICO", sizes=ICO_SIZES)
-    write_icns(HERE / "icon.icns", images)
-    (HERE / "icon.rgba").write_bytes(images[WINDOW_SIZE].tobytes())
+    # macOS RGBA с системными отступами 24 px в 256×256 (совпадает с icon.icns).
+    (HERE / "icon_macos.rgba").write_bytes(ic08.tobytes())
 
-    for size, image in images.items():
+    # Кадрируем ic10 до масштаба GladPlayer.svg (1 / 0.88).
+    side = round(ic10.width * MACOS_SCALE)
+    pad = (ic10.width - side) // 2
+    base = ic10.crop((pad, pad, pad + side, pad + side))
+
+    for size in (512, 256, 128):
+        image = base.resize((size, size), Image.Resampling.LANCZOS)
+        if size == 512:
+            image.save(HERE / "icon.png", format="PNG")
         target = HERE / "icons" / "hicolor" / f"{size}x{size}" / "apps"
         target.mkdir(parents=True, exist_ok=True)
         image.save(target / "gladplayer.png", format="PNG")
 
-    print(
-        "make_icon: готово — icon.png, icon.ico, icon.icns, icon.rgba, icons/hicolor"
-    )
+    print("make_icon: готово — icon.png, icon_macos.rgba, icons/hicolor/{512,256,128}")
 
 
 if __name__ == "__main__":

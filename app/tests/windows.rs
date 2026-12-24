@@ -6,7 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use gladplayer_app::layout::WindowKind;
 use gladplayer_app::state::AppState;
-use gladplayer_app::windows::{WindowOutcome, outcome_for, toggle};
+use gladplayer_app::window::sync_player_minimized;
+use gladplayer_app::windows::{
+    EQUALIZER, PLAYLIST, WindowOutcome, about_viewport_id, open_child_viewports, outcome_for,
+    toggle,
+};
 use gladplayer_store::Config;
 use gladplayer_ui::Density;
 use gladplayer_ui::theme::ThemeMode;
@@ -57,27 +61,148 @@ fn other_windows_close_hides_them() {
 }
 
 #[test]
-fn minimize_only_minimizes() {
+fn only_player_minimizes_and_nothing_maximizes() {
     assert_eq!(
         outcome_for(WindowKind::Player, FrameAction::Minimize),
         WindowOutcome::Minimize
     );
     assert_eq!(
-        outcome_for(WindowKind::Playlist, FrameAction::Minimize),
-        WindowOutcome::Minimize
+        outcome_for(WindowKind::Equalizer, FrameAction::Minimize),
+        WindowOutcome::None
     );
-}
-
-#[test]
-fn maximize_only_for_playlist() {
     assert_eq!(
-        outcome_for(WindowKind::Playlist, FrameAction::Maximize),
-        WindowOutcome::Maximize
+        outcome_for(WindowKind::Playlist, FrameAction::Minimize),
+        WindowOutcome::None
     );
     assert_eq!(
         outcome_for(WindowKind::Player, FrameAction::Maximize),
         WindowOutcome::None
     );
+    assert_eq!(
+        outcome_for(WindowKind::Equalizer, FrameAction::Maximize),
+        WindowOutcome::None
+    );
+    assert_eq!(
+        outcome_for(WindowKind::Playlist, FrameAction::Maximize),
+        WindowOutcome::None
+    );
+}
+
+#[test]
+fn open_child_viewports_lists_only_visible_children() {
+    let state = AppState {
+        show_eq: true,
+        show_playlist: false,
+        show_about: true,
+        ..AppState::default()
+    };
+
+    let ids = open_child_viewports(&state);
+
+    assert_eq!(ids, vec![EQUALIZER.viewport_id(), about_viewport_id()]);
+    assert!(!ids.contains(&PLAYLIST.viewport_id()));
+}
+
+#[test]
+fn sync_player_minimized_handles_macos_stale_minimized_and_animation_lag() {
+    // 1. Кнопка «свернуть» на Player выставила state_min=true; на следующем кадре
+    //    во время анимации macOS фокус ещё не снят, а os_minimized может запаздывать.
+    let mut state_min = true;
+    let mut was_min = false;
+    let mut was_foc = true;
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(false),
+            Some(true),
+            &mut was_min,
+            &mut was_foc
+        ),
+        None
+    );
+    assert!(state_min);
+
+    // 2. macOS обновила minimized=true и сняла фокус.
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(true),
+            Some(false),
+            &mut was_min,
+            &mut was_foc
+        ),
+        None
+    );
+    assert!(state_min);
+
+    // 3. Клик по иконке в Dock: на macOS `os_minimized` остаётся Some(true),
+    //    но фокус возвращается (false -> true) — разворачиваем всю группу.
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(true),
+            Some(true),
+            &mut was_min,
+            &mut was_foc
+        ),
+        Some(false)
+    );
+    assert!(!state_min);
+}
+
+#[test]
+fn sync_player_minimized_handles_windows_taskbar_and_normal_refocus() {
+    let mut state_min = false;
+    let mut was_min = false;
+    let mut was_foc = true;
+
+    // Обычное переключение на другое окно и обратно не трогает дочерние окна.
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(false),
+            Some(false),
+            &mut was_min,
+            &mut was_foc
+        ),
+        None
+    );
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(false),
+            Some(true),
+            &mut was_min,
+            &mut was_foc
+        ),
+        None
+    );
+
+    // Сворачивание через панель задач (Windows/Linux): os_minimized false -> true.
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(true),
+            Some(false),
+            &mut was_min,
+            &mut was_foc
+        ),
+        Some(true)
+    );
+    assert!(state_min);
+
+    // Разворачивание через панель задач: os_minimized true -> false.
+    assert_eq!(
+        sync_player_minimized(
+            &mut state_min,
+            Some(false),
+            Some(false),
+            &mut was_min,
+            &mut was_foc
+        ),
+        Some(false)
+    );
+    assert!(!state_min);
 }
 
 #[test]

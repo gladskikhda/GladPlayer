@@ -115,6 +115,7 @@ pub struct FrameOutcome {
 #[derive(Clone, Debug)]
 pub struct WindowFrame {
     title: String,
+    show_minimize: bool,
     show_maximize: bool,
     native_drag: bool,
 }
@@ -124,12 +125,19 @@ impl WindowFrame {
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
+            show_minimize: true,
             show_maximize: false,
             native_drag: true,
         }
     }
 
-    /// Показывать ли кнопку «развернуть» (только у плейлиста).
+    /// Показывать ли кнопку «свернуть» (только у главного окна).
+    pub fn with_minimize(mut self, show: bool) -> Self {
+        self.show_minimize = show;
+        self
+    }
+
+    /// Показывать ли кнопку «развернуть».
     pub fn with_maximize(mut self, show: bool) -> Self {
         self.show_maximize = show;
         self
@@ -179,10 +187,17 @@ impl WindowFrame {
         self.draw_title(ui, palette, title_rect);
         let action = self.draw_buttons(ui, palette, title_rect);
 
-        // Перетаскивание окна за титульную полосу: зона кнопок исключена
+        // Перетаскивание окна за титульную полосу: зона видимых кнопок исключена
         // целиком, иначе перетаскивание перехватывает нажатия (зона
         // перетаскивания регистрируется позже и забирает нажатие).
-        let buttons_left = button_rect(ui.max_rect(), FrameButton::Minimize).left();
+        let leftmost_button = if self.show_minimize {
+            FrameButton::Minimize
+        } else if self.show_maximize {
+            FrameButton::Maximize
+        } else {
+            FrameButton::Close
+        };
+        let buttons_left = button_rect(ui.max_rect(), leftmost_button).left();
         let drag_rect =
             Rect::from_min_max(title_rect.min, Pos2::new(buttons_left, title_rect.max.y));
         let drag = ui.interact(
@@ -237,27 +252,27 @@ impl WindowFrame {
         let idle = theme::to_color32(palette.text_muted);
         let hover = theme::to_color32(palette.text_primary);
 
-        let minimize = glyph_rect(
-            window,
-            FrameButton::Minimize,
-            Vec2::new(MINIMIZE_WIDTH, theme::stroke::HAIRLINE),
-        );
         let close = glyph_rect(window, FrameButton::Close, Vec2::new(CLOSE_WIDTH, 9.0));
 
-        let minimize_response = self.button(
-            ui,
-            button_rect(window, FrameButton::Minimize),
-            id_salt(ui, "minimize"),
-        );
-        ui.painter().rect_filled(
-            minimize,
-            CornerRadius::ZERO,
-            if minimize_response.hovered() {
-                hover
-            } else {
-                idle
-            },
-        );
+        let mut minimize_response = None;
+        if self.show_minimize {
+            let minimize = glyph_rect(
+                window,
+                FrameButton::Minimize,
+                Vec2::new(MINIMIZE_WIDTH, theme::stroke::HAIRLINE),
+            );
+            let response = self.button(
+                ui,
+                button_rect(window, FrameButton::Minimize),
+                id_salt(ui, "minimize"),
+            );
+            ui.painter().rect_filled(
+                minimize,
+                CornerRadius::ZERO,
+                if response.hovered() { hover } else { idle },
+            );
+            minimize_response = Some(response);
+        }
 
         let mut maximize_response = None;
         if self.show_maximize {
@@ -304,7 +319,7 @@ impl WindowFrame {
             FrameAction::Close
         } else if maximize_response.is_some_and(|response| response.clicked()) {
             FrameAction::Maximize
-        } else if minimize_response.clicked() {
+        } else if minimize_response.is_some_and(|response| response.clicked()) {
             FrameAction::Minimize
         } else {
             FrameAction::None
