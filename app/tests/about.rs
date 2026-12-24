@@ -16,7 +16,7 @@ use gladplayer_app::windows;
 use gladplayer_store::Config;
 use gladplayer_ui::i18n::{self, Language};
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::about;
+use gladplayer_ui::widgets::about::{self, AboutTab};
 
 static LANGUAGE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -190,11 +190,41 @@ fn escape_and_the_close_button_hide_the_about_window() {
 }
 
 #[test]
+fn switching_tabs_updates_state_without_marking_config_dirty() {
+    let _lang = language_lock();
+    let ctx = context();
+    let state = shared_state(AppState {
+        show_about: true,
+        ..AppState::default()
+    });
+    let client = null_client();
+    let tabs = about::tab_rects(about_screen());
+
+    assert_eq!(
+        state.lock().expect("замок не отравлен").about_tab,
+        AboutTab::Hotkeys
+    );
+    click_about(&ctx, &state, &client, tabs[1].1.center());
+    {
+        let guard = state.lock().expect("замок не отравлен");
+        assert_eq!(guard.about_tab, AboutTab::Settings);
+        assert!(!guard.dirty, "переключение вкладки не пишется в конфиг");
+    }
+
+    click_about(&ctx, &state, &client, tabs[0].1.center());
+    assert_eq!(
+        state.lock().expect("замок не отравлен").about_tab,
+        AboutTab::Hotkeys
+    );
+}
+
+#[test]
 fn language_switch_updates_state_global_language_and_ui() {
     let _lang = language_lock();
     let ctx = context();
     let state = shared_state(AppState {
         show_about: true,
+        about_tab: AboutTab::Settings,
         ..AppState::default()
     });
     let client = null_client();
@@ -228,6 +258,7 @@ fn energy_saving_toggle_changes_state_and_marks_config_dirty() {
     let ctx = context();
     let state = shared_state(AppState {
         show_about: true,
+        about_tab: AboutTab::Settings,
         ..AppState::default()
     });
     let client = null_client();
@@ -300,6 +331,7 @@ fn language_switch_retranslates_a_shown_error_and_underrun_subtitle() {
     {
         let mut guard = state.lock().expect("замок не отравлен");
         guard.show_about = true;
+        guard.about_tab = AboutTab::Settings;
     }
     let en = about::language_rects(about_screen())[1].1.center();
     click_about(&ctx, &state, &client, en);
