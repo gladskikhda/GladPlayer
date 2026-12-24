@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use egui_kittest::Harness;
 use gladplayer_ui::i18n::{self, Language};
-use gladplayer_ui::theme;
+use gladplayer_ui::theme::{self, ThemeMode};
 use gladplayer_ui::widgets::about::{self, AboutAction, AboutTab, AboutView, HOTKEYS};
 
 const WINDOW: egui::Vec2 = egui::Vec2::new(about::WIDTH, about::HEIGHT);
@@ -23,6 +23,7 @@ fn view(tab: AboutTab) -> AboutView<'static> {
         version: "0.1.0",
         tab,
         language: Language::Ru,
+        theme: ThemeMode::System,
         energy_saving: false,
     }
 }
@@ -128,14 +129,26 @@ fn about_window_is_three_sixty_by_four_sixty_with_symmetric_controls() {
             "кнопка языка вне области вкладок: {rect:?}"
         );
     }
+    let theme_buttons = about::theme_rects(window);
+    assert_eq!(theme_buttons.len(), 3);
+    for (_, rect) in theme_buttons {
+        assert!(
+            body.contains_rect(rect),
+            "кнопка темы вне области вкладок: {rect:?}"
+        );
+    }
+    assert!(
+        lang[0].1.bottom() <= theme_buttons[0].1.top(),
+        "кнопки языка заходят на кнопки темы"
+    );
     let energy = about::energy_rect(window);
     assert!(
         body.contains_rect(energy),
         "переключатель вне области вкладок"
     );
     assert!(
-        lang[0].1.bottom() <= energy.top(),
-        "кнопки языка заходят на переключатель"
+        theme_buttons[0].1.bottom() <= energy.top(),
+        "кнопки темы заходят на переключатель"
     );
     assert!(
         energy.bottom() <= close.top(),
@@ -258,6 +271,20 @@ fn language_buttons_return_the_chosen_language_on_settings_tab() {
 }
 
 #[test]
+fn theme_buttons_return_the_chosen_theme_on_settings_tab() {
+    for (mode, slot) in [
+        (ThemeMode::Light, 0),
+        (ThemeMode::Dark, 1),
+        (ThemeMode::System, 2),
+    ] {
+        let (mut harness, action) = about_harness(view(AboutTab::Settings));
+        let rects = about::theme_rects(window_rect());
+        click(&mut harness, rects[slot].1.center());
+        assert_eq!(*action.borrow(), AboutAction::SetTheme(mode));
+    }
+}
+
+#[test]
 fn energy_toggle_returns_the_toggle_action_on_settings_tab() {
     let (mut harness, action) = about_harness(view(AboutTab::Settings));
     click(&mut harness, about::energy_rect(window_rect()).center());
@@ -284,6 +311,7 @@ fn about_text_is_localized_by_view_language() {
     for key in [
         "about.tab.hotkeys",
         "about.tab.settings",
+        "about.theme.label",
         "about.energy_saving",
         "about.language.label",
     ] {
@@ -291,6 +319,19 @@ fn about_text_is_localized_by_view_language() {
         assert!(
             drawn.iter().any(|text| text == &expected),
             "нет текста: {expected}"
+        );
+    }
+    // Кнопки темы рисуются через `draw_tracked` посимвольно.
+    let joined = drawn.concat();
+    for key in [
+        "about.theme.light",
+        "about.theme.dark",
+        "about.theme.system",
+    ] {
+        let expected = i18n::t_for(Language::En, key);
+        assert!(
+            joined.contains(&expected),
+            "нет подписи кнопки темы: {expected}"
         );
     }
     assert!(

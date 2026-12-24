@@ -91,7 +91,7 @@ fn is_glyph_color(shape: &egui::Shape, color: Color32) -> bool {
 }
 
 /// Весь набор глифов (docs/01-design-system.md, §6).
-const ALL_ICONS: [Icon; 21] = [
+const ALL_ICONS: [Icon; 22] = [
     Icon::Play,
     Icon::Pause,
     Icon::Stop,
@@ -113,6 +113,7 @@ const ALL_ICONS: [Icon; 21] = [
     Icon::Clock,
     Icon::Warning,
     Icon::Folder,
+    Icon::Help,
 ];
 
 /// Каждый глиф рисуется во всех трёх размерах 12/16/18 px (M4-1)

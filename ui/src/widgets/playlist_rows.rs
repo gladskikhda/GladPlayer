@@ -14,7 +14,7 @@ use std::ops::Range;
 use egui::{Align2, CornerRadius, Modifiers, Pos2, Rect, Vec2};
 use gladplayer_library::{TrackId, TrackState};
 
-use crate::theme::{self, Palette, TypeScale, body_font, mono_font};
+use crate::theme::{self, Palette, TypeScale, body_font, bold_font, mono_font};
 use crate::widgets::text::draw_truncated_in;
 use crate::{Density, i18n};
 
@@ -526,12 +526,17 @@ pub fn draw_rows(
         } else {
             theme::to_color32(palette.text_secondary)
         };
+        let title_font = if row.playing {
+            bold_font(TypeScale::body_small())
+        } else {
+            body_font(TypeScale::body_small())
+        };
         draw_truncated_in(
             &painter,
             Pos2::new(origin.x + ROW_TITLE_X, line1_y),
             Align2::LEFT_CENTER,
             &row.title,
-            body_font(TypeScale::body_small()),
+            title_font,
             title_color,
             title_max_width(width),
         );

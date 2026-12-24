@@ -97,9 +97,20 @@ fn draw_list(
     empty: EmptyState,
     scroll: PlaylistScroll,
 ) -> Vec<egui::epaint::ClippedShape> {
+    let mut frame = 0_u32;
     let mut harness = Harness::builder()
         .with_size(WINDOW.size())
         .build(move |ctx| {
+            frame += 1;
+            if frame == 1 {
+                let mut definitions = egui::FontDefinitions::default();
+                let bold = egui::FontFamily::Name(theme::BOLD_FAMILY.into());
+                definitions
+                    .families
+                    .insert(bold, vec!["Ubuntu-Light".to_owned()]);
+                ctx.set_fonts(definitions);
+                return;
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
@@ -889,4 +900,29 @@ fn an_empty_album_is_not_drawn() {
         texts.iter().all(|(text, _, _)| text != "Альбом"),
         "пустого альбома в кадре быть не должно"
     );
+}
+
+/// Играющая строка выделяется полужирным шрифтом только на строке 1
+/// («Исполнитель — Название»); номер, длительность и альбом остаются обычными.
+#[test]
+fn playing_row_title_uses_bold_font_only() {
+    let mut list = rows(2);
+    list[0].playing = true;
+    list[0].album = Some("Альбом".to_owned());
+    let shapes = draw_list(list, EmptyState::None, scroll(0.0, 2, 0));
+
+    let font_of = |needle: &str| {
+        shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == needle => {
+                Some(text.galley.job.sections[0].format.font_id.family.clone())
+            }
+            _ => None,
+        })
+    };
+
+    assert_eq!(font_of("Трек 1"), Some(theme::bold_family()));
+    assert_eq!(font_of("Трек 2"), Some(egui::FontFamily::Proportional));
+    assert_eq!(font_of("01"), Some(egui::FontFamily::Monospace));
+    assert_eq!(font_of("2:01"), Some(egui::FontFamily::Monospace));
+    assert_eq!(font_of("Альбом"), Some(egui::FontFamily::Proportional));
 }

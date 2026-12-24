@@ -826,13 +826,15 @@ pub fn apply_startup_language(state: &AppState) {
 
 /// Перенести настройки интерфейса из состояния в конфигурацию (D5).
 ///
-/// Язык пишется кодом (`ru` / `en`), энергосбережение — флагом; остальные
-/// поля конфигурации (тема, плотность, устройства) не трогаются.
+/// Язык пишется кодом (`ru` / `en`), тема — кодом (`system` / `dark` / `light`),
+/// энергосбережение — флагом; остальные поля конфигурации (плотность, устройства)
+/// не трогаются.
 pub fn sync_ui_config(config: &mut Config, state: &AppState) {
     config.ui.show_eq = state.show_eq;
     config.ui.show_playlist = state.show_playlist;
     config.ui.energy_saving = state.energy_saving;
     config.ui.language = state.language.code().to_owned();
+    config.ui.theme = state.theme.code().to_owned();
 }
 
 /// Перенести правила воспроизведения в конфигурацию

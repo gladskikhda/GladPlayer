@@ -686,6 +686,12 @@ struct SearchBuffer {
 /// Ключ буфера поля поиска в памяти egui.
 const SEARCH_BUFFER_ID: &str = "playlist.search";
 
+/// Передать клавиатурный фокус полю поиска плейлиста (`Ctrl/⌘+F`).
+pub fn request_search_focus(ui: &egui::Ui) {
+    let id = ui.id().with(SEARCH_BUFFER_ID);
+    ui.memory_mut(|memory| memory.request_focus(id));
+}
+
 /// Поле ввода запроса (L-1).
 ///
 /// `TextEdit` без рамки: фон и иконку рисует виджет. Значение поля приходит

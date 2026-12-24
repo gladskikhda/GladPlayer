@@ -12,7 +12,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2, ViewportId};
 use gladplayer_audio::{BAND_RANGE_DB, Command, PREAMP_RANGE_DB, Transport};
 use gladplayer_library::{Track, TrackState};
 use gladplayer_ui::i18n;
-use gladplayer_ui::theme::{self, Theme};
+use gladplayer_ui::theme::{self, Theme, ThemeMode};
 use gladplayer_ui::widgets::about::{self, AboutAction, AboutView};
 use gladplayer_ui::widgets::eq::{self, EqAction, EqPresetItem, EqSaveDialog};
 use gladplayer_ui::widgets::frame::{self, FrameAction, FrameButton, WindowFrame};
@@ -38,8 +38,11 @@ use crate::windows::{self, WindowOutcome, WindowSpec};
 /// Толщина зоны ресайза, px.
 const RESIZE_THICKNESS: f32 = 4.0;
 
-/// Шаг seek колесом: ±5 с (`docs/02-ui-spec.md`, §2).
+/// Шаг seek колесом и глобальными стрелками: ±5 с (`docs/02-ui-spec.md`, §2, §6).
 const SEEK_STEP_SECONDS: f64 = 5.0;
+
+/// Шаг seek стрелками в окне плейлиста: ±1 с (`docs/02-ui-spec.md`, §6).
+const PLAYLIST_SEEK_STEP_SECONDS: f64 = 1.0;
 
 /// Шаг громкости колесом: ±2 % (`docs/02-ui-spec.md`, §2).
 const VOLUME_STEP: f32 = 0.02;
@@ -67,7 +70,7 @@ pub fn draw_window(
         )
     };
 
-    handle_shortcuts(ctx, state, client);
+    handle_shortcuts(ctx, state, client, Some(spec.kind));
     handle_close_request(ctx, spec, state);
 
     egui::CentralPanel::default()
@@ -122,7 +125,7 @@ pub fn draw_about_window(
         let guard = lock(state);
         Theme::resolve(guard.theme, guard.system_dark)
     };
-    handle_shortcuts(ctx, state, client);
+    handle_shortcuts(ctx, state, client, None);
     if ctx.input(|input| input.viewport().close_requested()) {
         apply_about_action(ctx, state, AboutAction::Close);
     }
@@ -138,15 +141,21 @@ pub fn draw_about_window(
                 }
                 FrameAction::Maximize | FrameAction::None => {}
             }
-            let (tab, language, energy_saving) = {
+            let (tab, language, theme_mode, energy_saving) = {
                 let guard = lock(state);
-                (guard.about_tab, guard.language, guard.energy_saving)
+                (
+                    guard.about_tab,
+                    guard.language,
+                    guard.theme,
+                    guard.energy_saving,
+                )
             };
             let view = AboutView {
                 name: brand::APP_NAME,
                 version: brand::APP_VERSION,
                 tab,
                 language,
+                theme: theme_mode,
                 energy_saving,
             };
             let action = about::draw(ui, palette, &view);
@@ -185,6 +194,27 @@ fn apply_about_action(ctx: &egui::Context, state: &SharedState, action: AboutAct
                     (guard.show_eq, guard.show_playlist, guard.show_about)
                 };
                 retitle_visible_windows(ctx, show_eq, show_playlist, show_about);
+                repaint_visible_windows(ctx, show_eq, show_playlist, show_about);
+            }
+        }
+        AboutAction::SetTheme(mode) => {
+            let changed = {
+                let mut guard = lock(state);
+                if guard.theme == mode {
+                    None
+                } else {
+                    guard.theme = mode;
+                    guard.dirty = true;
+                    Some((
+                        Theme::resolve(guard.theme, guard.system_dark),
+                        guard.show_eq,
+                        guard.show_playlist,
+                        guard.show_about,
+                    ))
+                }
+            };
+            if let Some((theme, show_eq, show_playlist, show_about)) = changed {
+                apply_theme(ctx, &theme);
                 repaint_visible_windows(ctx, show_eq, show_playlist, show_about);
             }
         }
@@ -341,6 +371,10 @@ fn draw_content(
             };
             // Виджет сообщает о действии, политику решает приложение (INV-5).
             let action = playlist::draw(ui, palette, &view);
+            if state.focus_search {
+                state.focus_search = false;
+                playlist::request_search_focus(ui);
+            }
             apply_playlist_action(ui.ctx(), state, action, &data, client, library);
             playlist_hover(ui, state, &data)
         }
@@ -461,6 +495,11 @@ fn player_hover(ui: &egui::Ui, state: &AppState) -> Option<Hover> {
             player::PLAYLIST_BUTTON_Y,
             PlayerTip::Playlist,
             "player.tooltip.playlist",
+        ),
+        (
+            player::HELP_BUTTON_Y,
+            PlayerTip::About,
+            "player.tooltip.about",
         ),
     ];
     for (y, target, key) in panel_buttons {
@@ -1359,6 +1398,8 @@ struct PlayerContent<'a> {
     eq_open: bool,
     /// Открыто ли окно плейлиста.
     playlist_open: bool,
+    /// Открыто ли окно «Справка и настройки».
+    about_open: bool,
     /// Ошибка как ключ и подробность: перевод при отрисовке (D5).
     error: Option<&'a AppError>,
 }
@@ -1384,6 +1425,7 @@ impl PlayerContent<'_> {
             repeat: self.repeat,
             eq_open: self.eq_open,
             playlist_open: self.playlist_open,
+            about_open: self.about_open,
         }
     }
 }
@@ -1432,6 +1474,7 @@ fn player_content(state: &AppState) -> PlayerContent<'_> {
         repeat: state.policy.repeat,
         eq_open: state.show_eq,
         playlist_open: state.show_playlist,
+        about_open: state.show_about,
         error,
     }
 }
@@ -1641,7 +1684,7 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         audio_client::toggle_mute(client, state);
     }
 
-    // Кнопки панелей: эквалайзер и плейлист открывают/закрывают окна.
+    // Кнопки панелей: эквалайзер, плейлист и справка/настройки открывают/закрывают окна.
     for (name, y, kind) in [
         ("player.eq", player::EQ_BUTTON_Y, WindowKind::Equalizer),
         (
@@ -1660,6 +1703,28 @@ fn handle_player_input(ui: &egui::Ui, state: &mut AppState, client: &mut AudioCl
         {
             windows::toggle_in_state(state, kind);
             ui.ctx().request_repaint();
+        }
+    }
+    let about_button = Rect::from_center_size(
+        origin
+            + Vec2::new(
+                player::PANEL_BUTTON_X,
+                player::HELP_BUTTON_Y - theme::TITLE_BAR_H,
+            ),
+        Vec2::splat(theme::icon::INDICATOR),
+    );
+    if ui
+        .interact(
+            about_button,
+            ui.id().with("player.about"),
+            egui::Sense::click(),
+        )
+        .clicked()
+    {
+        state.show_about = !state.show_about;
+        ui.ctx().request_repaint();
+        if state.show_about {
+            ui.ctx().request_repaint_of(windows::about_viewport_id());
         }
     }
 
@@ -1877,32 +1942,68 @@ fn handle_close_request(ctx: &egui::Context, spec: WindowSpec, state: &SharedSta
 }
 
 /// Горячие клавиши: `E` — эквалайзер, `L` — плейлист, `M` — звук.
+/// Обработать глобальные горячие клавиши (`docs/02-ui-spec.md`, §6).
 ///
 /// egui доставляет клавиши только в сфокусированный вьюпорт, поэтому
-/// обработчик один и для всех трёх окон.
+/// обработчик один и для всех окон. `source` нужен для контекстных
+/// исключений: в плейлисте `←/→` перематывают на ±1 с, а `↑/↓` не
+/// перехватывают навигацию по строкам и полосам эквалайзера.
 ///
-/// `Ctrl+O` и `Ctrl+Shift+O` — нативное окно ОС выбора файлов и каталога: они
-/// глобальные (`docs/02-ui-spec.md` §6, ADR-0021). В виджете списка их нет:
-/// там нет политики.
-fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex<AudioClient>>) {
+/// `Ctrl/⌘+O` и `Ctrl/⌘+Shift+O` — нативное окно ОС выбора файлов и каталога:
+/// они глобальные (`docs/02-ui-spec.md` §6, ADR-0021).
+fn handle_shortcuts(
+    ctx: &egui::Context,
+    state: &SharedState,
+    client: &Arc<Mutex<AudioClient>>,
+    source: Option<WindowKind>,
+) {
     if ctx.wants_keyboard_input() {
         return;
     }
+    let eq_band_focused = source == Some(WindowKind::Equalizer) && lock(state).eq_focus.is_some();
+    let allow_volume_arrows = source != Some(WindowKind::Playlist) && !eq_band_focused;
+
     let mut changed = None;
     let mut open = None;
     let mut mute = false;
+    let mut play_pause = false;
+    let mut skip = None;
+    let mut seek_dir = None;
+    let mut volume_dir = None;
+    let mut focus_search = false;
+    let mut toggle_theme = false;
     let mut dismiss = false;
     let mut toggle_about = false;
     ctx.input(|input| {
         let no_mods = !input.modifiers.command && !input.modifiers.ctrl && !input.modifiers.alt;
-        if no_mods && input.key_pressed(egui::Key::E) {
+        let cmd_only = input.modifiers.command && !input.modifiers.shift && !input.modifiers.alt;
+
+        if no_mods && input.key_pressed(egui::Key::Space) {
+            play_pause = true;
+        } else if cmd_only && input.key_pressed(egui::Key::ArrowRight) {
+            skip = Some(true);
+        } else if cmd_only && input.key_pressed(egui::Key::ArrowLeft) {
+            skip = Some(false);
+        } else if no_mods && input.key_pressed(egui::Key::ArrowRight) {
+            seek_dir = Some(true);
+        } else if no_mods && input.key_pressed(egui::Key::ArrowLeft) {
+            seek_dir = Some(false);
+        } else if allow_volume_arrows && no_mods && input.key_pressed(egui::Key::ArrowUp) {
+            volume_dir = Some(1.0);
+        } else if allow_volume_arrows && no_mods && input.key_pressed(egui::Key::ArrowDown) {
+            volume_dir = Some(-1.0);
+        } else if no_mods && input.key_pressed(egui::Key::E) {
             changed = Some(WindowKind::Equalizer);
         } else if no_mods && input.key_pressed(egui::Key::L) {
             changed = Some(WindowKind::Playlist);
         } else if input.key_pressed(egui::Key::O) {
-            // `Ctrl+O` — файлы, `Ctrl+Shift+O` — каталог. Без `Ctrl` клавиша
-            // «O» — обычный текст, и диалог не открывается.
+            // `Ctrl/⌘+O` — файлы, `Ctrl/⌘+Shift+O` — каталог. Без модификатора
+            // клавиша «O» — обычный текст, и диалог не открывается.
             open = open_dialog_mode(input.modifiers);
+        } else if cmd_only && input.key_pressed(egui::Key::F) {
+            focus_search = true;
+        } else if cmd_only && input.key_pressed(egui::Key::T) {
+            toggle_theme = true;
         } else if no_mods && input.key_pressed(egui::Key::M) {
             // `M` — звук: то же, что клик по иконке динамика (P-15).
             mute = true;
@@ -1916,6 +2017,83 @@ fn handle_shortcuts(ctx: &egui::Context, state: &SharedState, client: &Arc<Mutex
             dismiss = true;
         }
     });
+    if play_pause {
+        let mut guard = lock(state);
+        let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+        audio_client::toggle_play(&mut client, &mut guard);
+        ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    if let Some(forward) = skip {
+        let mut guard = lock(state);
+        let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+        if forward {
+            let _ = audio_client::skip_next(&mut client, &mut guard);
+        } else {
+            let _ = audio_client::skip_previous(&mut client, &mut guard);
+        }
+        ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    if let Some(forward) = seek_dir {
+        let step_secs = if source == Some(WindowKind::Playlist) {
+            PLAYLIST_SEEK_STEP_SECONDS
+        } else {
+            SEEK_STEP_SECONDS
+        };
+        let step = Duration::from_secs_f64(step_secs);
+        let mut guard = lock(state);
+        if let Some(duration) = guard.duration {
+            let target = if forward {
+                guard.position.saturating_add(step).min(duration)
+            } else {
+                guard.position.saturating_sub(step)
+            };
+            let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+            audio_client::seek(&mut client, &mut guard, target);
+            ctx.request_repaint();
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+    if let Some(sign) = volume_dir {
+        let mut guard = lock(state);
+        let mut client = client.lock().unwrap_or_else(|poison| poison.into_inner());
+        audio_client::set_volume(&mut client, &mut guard, sign * VOLUME_STEP);
+        ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
+    if toggle_theme {
+        let (theme, show_eq, show_playlist, show_about) = {
+            let mut guard = lock(state);
+            let current = Theme::resolve(guard.theme, guard.system_dark);
+            guard.theme = if current.dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            guard.dirty = true;
+            (
+                Theme::resolve(guard.theme, guard.system_dark),
+                guard.show_eq,
+                guard.show_playlist,
+                guard.show_about,
+            )
+        };
+        apply_theme(ctx, &theme);
+        repaint_visible_windows(ctx, show_eq, show_playlist, show_about);
+    }
+    if focus_search {
+        {
+            let mut guard = lock(state);
+            if !guard.show_playlist {
+                guard.show_playlist = true;
+                guard.dirty = true;
+            }
+            guard.focus_search = true;
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
+        ctx.request_repaint_of(windows::PLAYLIST.viewport_id());
+    }
     if toggle_about {
         let shown = {
             let mut guard = lock(state);

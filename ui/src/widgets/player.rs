@@ -51,12 +51,14 @@ pub const ALBUM_Y: f32 = 94.0;
 pub const PARAMS_X: f32 = TRACK_TITLE_X;
 /// Параметры файла: центр по вертикали.
 pub const PARAMS_Y: f32 = 116.0;
-/// Кнопки панелей (эквалайзер, плейлист): центр по горизонтали.
+/// Кнопки панелей (эквалайзер, плейлист, справка и настройки): центр по горизонтали.
 pub const PANEL_BUTTON_X: f32 = 396.0;
 /// Кнопка эквалайзера: центр по вертикали.
 pub const EQ_BUTTON_Y: f32 = 54.0;
-/// Кнопка плейлиста: центр по вертикали.
-pub const PLAYLIST_BUTTON_Y: f32 = 90.0;
+/// Кнопка плейлиста: центр по вертикали (на оси обложки `y 42..122`).
+pub const PLAYLIST_BUTTON_Y: f32 = 82.0;
+/// Кнопка «Справка и настройки»: центр по вертикали.
+pub const HELP_BUTTON_Y: f32 = 110.0;
 /// Полоса спектра: левая граница.
 pub const SPECTRUM_LEFT: f32 = 12.0;
 /// Полоса спектра: правая граница.
@@ -137,6 +139,9 @@ pub const TRANSPORT_ICON: f32 = theme::icon::INDICATOR;
 pub const ACTIVE_DOT_SIZE: f32 = 2.0;
 /// Смещение точки активного состояния вниз от центра иконки, px.
 pub const ACTIVE_DOT_Y: f32 = 10.0;
+/// Доля `caption` для цифры «1» внутри кнопки повтора одного трека (P-9):
+/// оставляет зазор от верхней и нижней стрелок глифа.
+const REPEAT_ONE_SCALE: f32 = 0.6;
 
 /// Сторона логотипа-заглушки, px: соответствует `packaging/assets/icon.rgba`.
 const LOGO_SIZE: usize = 64;
@@ -192,6 +197,8 @@ pub struct PlayerView<'a> {
     pub eq_open: bool,
     /// Открыто ли окно плейлиста.
     pub playlist_open: bool,
+    /// Открыто ли окно «Справка и настройки».
+    pub about_open: bool,
 }
 
 /// Нарисовать окно проигрывателя.
@@ -401,6 +408,17 @@ fn draw_panel_buttons(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origi
         theme::icon::LARGE,
         playlist_color,
     );
+
+    let help_center = Pos2::new(
+        origin.x + PANEL_BUTTON_X,
+        origin.y + HELP_BUTTON_Y - theme::TITLE_BAR_H,
+    );
+    let help_color = if view.about_open {
+        theme::to_color32(palette.text_primary)
+    } else {
+        theme::to_color32(palette.text_muted)
+    };
+    icons::draw(ui, Icon::Help, help_center, theme::icon::LARGE, help_color);
 }
 
 /// Полоса спектра.
@@ -525,11 +543,8 @@ fn draw_transport(ui: &egui::Ui, palette: &Palette, view: &PlayerView, origin: P
     }
     if view.repeat == RepeatMode::RepeatOne {
         let painter = ui.painter();
-        let galley = painter.layout_no_wrap(
-            "1".to_owned(),
-            bold_font(TypeScale::caption()),
-            repeat_color,
-        );
+        let digit_size = (TypeScale::caption() * REPEAT_ONE_SCALE).round();
+        let galley = painter.layout_no_wrap("1".to_owned(), bold_font(digit_size), repeat_color);
         let bounds_center = galley.mesh_bounds.center();
         let pos = Pos2::new(
             repeat_center.x - bounds_center.x,

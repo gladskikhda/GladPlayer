@@ -119,6 +119,7 @@ fn player_view() -> PlayerView<'static> {
         repeat: gladplayer_library::RepeatMode::Sequential,
         eq_open: true,
         playlist_open: true,
+        about_open: false,
     }
 }
 
@@ -166,6 +167,7 @@ fn about_view() -> AboutView<'static> {
         version: "0.1.0",
         tab: AboutTab::Hotkeys,
         language: Language::Ru,
+        theme: theme::ThemeMode::System,
         energy_saving: false,
     }
 }
