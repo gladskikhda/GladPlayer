@@ -31,7 +31,7 @@ use crate::layout::{self, WindowKind};
 use crate::library_client::LibraryClient;
 use crate::native_dialog::DialogKind;
 use crate::reveal;
-use crate::state::{AppError, AppState, SharedState, WindowBox, lock};
+use crate::state::{AppError, AppState, SharedState, lock};
 use crate::tooltip::{self, FrameTip, Hover, PlayerTip, PlaylistTip, Target};
 use crate::windows::{self, WindowOutcome, WindowSpec};
 
@@ -82,7 +82,8 @@ pub fn draw_window(
             // На Wayland позиции окон не управляются (`positions_supported == false`),
             // поэтому включаем нативное перетаскивание (`ViewportCommand::StartDrag`).
             let outcome = WindowFrame::new(i18n::t(spec.title_key))
-                .with_maximize(spec.kind == WindowKind::Playlist)
+                .with_minimize(spec.kind == WindowKind::Player)
+                .with_maximize(false)
                 .with_native_drag(!positions_supported)
                 .show(ui, palette);
             apply_outcome(ctx, spec, outcome.action, state);
@@ -133,13 +134,13 @@ pub fn draw_about_window(
         .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             let palette = theme.palette;
-            let outcome = WindowFrame::new(i18n::t(windows::ABOUT_TITLE_KEY)).show(ui, palette);
+            let outcome = WindowFrame::new(i18n::t(windows::ABOUT_TITLE_KEY))
+                .with_minimize(false)
+                .with_maximize(false)
+                .show(ui, palette);
             match outcome.action {
                 FrameAction::Close => apply_about_action(ctx, state, AboutAction::Close),
-                FrameAction::Minimize => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-                FrameAction::Maximize | FrameAction::None => {}
+                FrameAction::Minimize | FrameAction::Maximize | FrameAction::None => {}
             }
             let (tab, language, theme_mode, energy_saving) = {
                 let guard = lock(state);
@@ -405,7 +406,10 @@ fn frame_hover(ui: &egui::Ui, spec: WindowSpec) -> Option<Hover> {
         (FrameButton::Close, FrameTip::Close, "window.close"),
     ];
     for (button, tip, key) in buttons {
-        if button == FrameButton::Maximize && spec.kind != WindowKind::Playlist {
+        if button == FrameButton::Minimize && spec.kind != WindowKind::Player {
+            continue;
+        }
+        if button == FrameButton::Maximize {
             continue;
         }
         if frame::button_rect(window, button).contains(pointer) {
@@ -1870,10 +1874,16 @@ fn apply_outcome(ctx: &egui::Context, spec: WindowSpec, action: FrameAction, sta
     match windows::outcome_for(spec.kind, action) {
         WindowOutcome::None => {}
         WindowOutcome::Minimize => {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        WindowOutcome::Maximize => {
-            toggle_maximize(ctx, state);
+            let children = {
+                let mut guard = lock(state);
+                guard.player_minimized = true;
+                windows::open_child_viewports(&guard)
+            };
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Minimized(true));
+            for id in children {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(false));
+            }
+            ctx.request_repaint_of(ViewportId::ROOT);
         }
         WindowOutcome::Exit => {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Close);
@@ -1882,50 +1892,6 @@ fn apply_outcome(ctx: &egui::Context, spec: WindowSpec, action: FrameAction, sta
             windows::hide(state, kind);
             ctx.request_repaint_of(ViewportId::ROOT);
         }
-    }
-}
-
-/// Развернуть плейлист на весь экран или вернуть прежний размер.
-fn toggle_maximize(ctx: &egui::Context, state: &SharedState) {
-    let pp = ctx.pixels_per_point();
-    let area = monitor_area(ctx);
-    let margin = layout::snap_pixels(theme::size::SNAP_DISTANCE, pp);
-    let minimum = windows::PLAYLIST.minimum.unwrap_or(Vec2::ZERO);
-    let maximized = Vec2::new(
-        layout::round_up_pixels((area.width() - margin * 2.0).max(minimum.x), pp),
-        layout::round_up_pixels((area.height() - margin * 2.0).max(minimum.y), pp),
-    );
-
-    let (position, size, supported) = {
-        let mut state = lock(state);
-        let supported = state.window_positions_supported;
-        let (position, size) = match state.playlist_restore.take() {
-            Some(saved) => (saved.position, saved.size),
-            None => {
-                let current = ctx.input(|input| {
-                    (
-                        input.viewport().outer_rect.map(|rect| rect.min),
-                        input.viewport().inner_rect.map(|rect| rect.size()),
-                    )
-                });
-                let (Some(position), Some(size)) = current else {
-                    return;
-                };
-                state.playlist_restore = Some(WindowBox { position, size });
-                (
-                    Pos2::new(
-                        layout::snap_pixels(area.min.x + margin, pp),
-                        layout::snap_pixels(area.min.y + margin, pp),
-                    ),
-                    maximized,
-                )
-            }
-        };
-        (position, size, supported)
-    };
-    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    if supported {
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
     }
 }
 

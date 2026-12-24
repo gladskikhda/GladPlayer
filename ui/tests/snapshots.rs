@@ -361,7 +361,9 @@ fn windows_match_golden_snapshots() {
             dark,
             Vec2::new(420.0, 190.0),
             |ui, palette| {
-                WindowFrame::new(i18n::t("window.eq.title")).show(ui, palette);
+                WindowFrame::new(i18n::t("window.eq.title"))
+                    .with_minimize(false)
+                    .show(ui, palette);
                 let _ = eq::draw(ui, palette, &eq_view(true));
             },
         );
@@ -370,7 +372,9 @@ fn windows_match_golden_snapshots() {
             dark,
             Vec2::new(420.0, 190.0),
             |ui, palette| {
-                WindowFrame::new(i18n::t("window.eq.title")).show(ui, palette);
+                WindowFrame::new(i18n::t("window.eq.title"))
+                    .with_minimize(false)
+                    .show(ui, palette);
                 let _ = eq::draw(ui, palette, &eq_view(false));
             },
         );
@@ -380,7 +384,7 @@ fn windows_match_golden_snapshots() {
             Vec2::new(420.0, 292.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.playlist.title"))
-                    .with_maximize(true)
+                    .with_minimize(false)
                     .show(ui, palette);
                 playlist::draw(ui, palette, &playlist_view(false));
             },
@@ -391,7 +395,7 @@ fn windows_match_golden_snapshots() {
             Vec2::new(420.0, 292.0),
             |ui, palette| {
                 WindowFrame::new(i18n::t("window.playlist.title"))
-                    .with_maximize(true)
+                    .with_minimize(false)
                     .show(ui, palette);
                 playlist::draw(ui, palette, &playlist_view(true));
             },

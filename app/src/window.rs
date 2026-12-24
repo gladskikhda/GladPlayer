@@ -139,6 +139,41 @@ pub fn request_playlist_repaint(ctx: &egui::Context, state: &AppState) {
     ctx.request_repaint_after_for(Duration::ZERO, windows::PLAYLIST.viewport_id());
 }
 
+/// Синхронизирует флаг сворачивания главного окна с сигналами ОС.
+///
+/// Возвращает `Some(true)` при сворачивании, `Some(false)` при разворачивании
+/// и `None`, если состояние не изменилось.
+///
+/// На Windows/Linux отслеживаются переходы `viewport.minimized`. На macOS
+/// `egui-winit` не опрашивает `is_minimized()` после старта (egui#3494), поэтому
+/// разворачивание по клику на иконку в Dock определяется по фронту фокуса
+/// (`false -> true`), когда окно уже отмечено свёрнутым.
+pub fn sync_player_minimized(
+    state_minimized: &mut bool,
+    os_minimized: Option<bool>,
+    os_focused: Option<bool>,
+    was_minimized: &mut bool,
+    was_focused: &mut bool,
+) -> Option<bool> {
+    let min = os_minimized.unwrap_or(false);
+    let foc = os_focused.unwrap_or(false);
+    let min_rose = min && !*was_minimized;
+    let min_fell = !min && *was_minimized;
+    let foc_rose = foc && !*was_focused;
+    *was_minimized = min;
+    *was_focused = foc;
+
+    if !*state_minimized && min_rose {
+        *state_minimized = true;
+        Some(true)
+    } else if *state_minimized && (min_fell || foc_rose) {
+        *state_minimized = false;
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Приложение: корневое окно проигрывателя и дочерние окна.
 #[derive(Debug)]
 pub struct PlayerApp {
@@ -181,6 +216,11 @@ pub struct PlayerApp {
     /// С какого момента корень ждёт кадр плейлиста, который ещё не проследил
     /// текущий трек (`spectrum_interval`).
     follow_wait: Option<Instant>,
+    /// Предыдущее состояние `viewport.minimized` корневого окна.
+    player_was_minimized: bool,
+    /// Предыдущее состояние фокуса корневого окна (нужно на macOS, где
+    /// `egui-winit` не обновляет `viewport.minimized` после сворачивания).
+    player_was_focused: bool,
 }
 
 impl PlayerApp {
@@ -259,6 +299,8 @@ impl PlayerApp {
             startup: StartupProbe::from_env(started_at),
             media: MediaService::new(cc),
             follow_wait: None,
+            player_was_minimized: false,
+            player_was_focused: true,
         }
     }
 
@@ -282,12 +324,21 @@ impl PlayerApp {
     /// Скрытое окно не объявляется — egui закрывает его в конце прохода.
     /// Объявлять нужно каждый проход, иначе egui сочтёт вьюпорт неиспользованным.
     fn declare_children(&mut self, ctx: &egui::Context) {
-        let (show_eq, show_playlist, show_about, geometry, positions_supported, dragging) = {
+        let (
+            show_eq,
+            show_playlist,
+            show_about,
+            player_minimized,
+            geometry,
+            positions_supported,
+            dragging,
+        ) = {
             let state = lock(&self.state);
             (
                 state.show_eq,
                 state.show_playlist,
                 state.show_about,
+                state.player_minimized,
                 state.geometry,
                 state.window_positions_supported,
                 state.drag.is_some(),
@@ -307,15 +358,17 @@ impl PlayerApp {
                 *created = false;
                 continue;
             }
-            let mut builder = ViewportBuilder::default()
+            let builder = ViewportBuilder::default()
                 .with_title(gladplayer_ui::i18n::t(spec.title_key))
                 .with_inner_size(layout::window_size(spec.kind, &geometry, pp))
                 .with_decorations(false)
                 .with_resizable(spec.resizable)
                 // В панели задач и предпросмотре — только главное окно
-                // проигрывателя; дочерние окна живут как вспомогательные.
+                // проигрывателя; дочерние окна живут как вспомогательные и
+                // скрываются вместе с главным при его сворачивании.
                 .with_taskbar(false)
-                .with_icon(icon::window_icon());
+                .with_visible(!player_minimized);
+            let mut builder = icon::apply(builder);
             // Позицию передаём один раз при создании вьюпорта (как для окна
             // «О программе»): иначе `positions()` отбрасывал бы окно на втором
             // мониторе или у края экрана и телепортировал его обратно.
@@ -356,13 +409,14 @@ impl PlayerApp {
                 layout::round_up_pixels(about::WIDTH, pp),
                 layout::round_up_pixels(about::HEIGHT, pp),
             );
-            let mut builder = ViewportBuilder::default()
+            let builder = ViewportBuilder::default()
                 .with_title(i18n::t(windows::ABOUT_TITLE_KEY))
                 .with_inner_size(about_size)
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_taskbar(false)
-                .with_icon(icon::window_icon());
+                .with_visible(!player_minimized);
+            let mut builder = icon::apply(builder);
             if !self.about_created {
                 if let Some(position) = about_position(ctx, positions_supported) {
                     builder = builder.with_position(position);
@@ -550,8 +604,36 @@ impl App for PlayerApp {
         let now = Instant::now();
         let dt = now.saturating_duration_since(self.last_update);
         self.last_update = now;
+        let (os_minimized, os_focused) = ctx.input(|input| {
+            let vp = input.viewport();
+            (vp.minimized, vp.focused)
+        });
+        let (transition, children, player_visible) = {
+            let mut state = lock(&self.state);
+            let transition = sync_player_minimized(
+                &mut state.player_minimized,
+                os_minimized,
+                os_focused,
+                &mut self.player_was_minimized,
+                &mut self.player_was_focused,
+            );
+            (
+                transition,
+                windows::open_child_viewports(&state),
+                !state.player_minimized,
+            )
+        };
+        if let Some(minimized) = transition {
+            if !minimized {
+                // На macOS `egui-winit` не сбрасывает `viewport.minimized` сам:
+                // явно возвращаем состояние, чтобы спектр снова ожил.
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+            }
+            for id in children {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(!minimized));
+            }
+        }
         self.declare_children(ctx);
-        let player_visible = ctx.input(|input| !input.viewport().minimized.unwrap_or(false));
         // События движка — в состояние: состояние остаётся единственным
         // источником истины для интерфейса (INV-5). Насос без блокировки:
         // `try_recv` (INV-4).
@@ -1356,12 +1438,12 @@ fn window_config(position: Option<Pos2>, width: Option<f32>, height: Option<f32>
 ///
 /// Сохранённая позиция подставляется сразу: конфиг читается до `run_native`.
 pub fn native_options(player: WindowConfig) -> NativeOptions {
-    let mut viewport = ViewportBuilder::default()
+    let viewport = ViewportBuilder::default()
         .with_title(brand::APP_NAME)
         .with_inner_size([theme::size::PLAYER_W, theme::size::PLAYER_H])
         .with_decorations(false)
-        .with_resizable(false)
-        .with_icon(icon::window_icon());
+        .with_resizable(false);
+    let mut viewport = icon::apply(viewport);
     if let (Some(x), Some(y)) = (player.x, player.y) {
         viewport = viewport.with_position(Pos2::new(x, y));
     }

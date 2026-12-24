@@ -77,33 +77,44 @@ impl WindowSpec {
 pub enum WindowOutcome {
     /// Ничего не делать.
     None,
-    /// Свернуть окно.
+    /// Свернуть главное окно вместе со всеми открытыми дочерними.
     Minimize,
-    /// Развернуть окно на весь экран.
-    Maximize,
     /// Закрыть приложение.
     Exit,
     /// Скрыть окно.
     Hide(WindowKind),
 }
 
-/// Политика: проигрыватель закрывает приложение, остальные окна скрываются.
-///
-/// Кнопку «развернуть» есть только у плейлиста (docs/02-ui-spec.md, §1) —
-/// у остальных окон она скрыта, поэтому и политики для них нет.
+/// Политика: проигрыватель закрывает приложение и сворачивает всю группу;
+/// у остальных окон есть только закрытие (скрытие).
 pub fn outcome_for(kind: WindowKind, action: FrameAction) -> WindowOutcome {
     match action {
         FrameAction::Close => match kind {
             WindowKind::Player => WindowOutcome::Exit,
             other => WindowOutcome::Hide(other),
         },
-        FrameAction::Minimize => WindowOutcome::Minimize,
-        FrameAction::Maximize => match kind {
-            WindowKind::Playlist => WindowOutcome::Maximize,
+        FrameAction::Minimize => match kind {
+            WindowKind::Player => WindowOutcome::Minimize,
             _ => WindowOutcome::None,
         },
-        FrameAction::None => WindowOutcome::None,
+        FrameAction::Maximize | FrameAction::None => WindowOutcome::None,
     }
+}
+
+/// Открытые дочерние вьюпорты, которые нужно скрывать/показывать вместе с
+/// главным окном.
+pub fn open_child_viewports(state: &crate::state::AppState) -> Vec<ViewportId> {
+    let mut ids = Vec::new();
+    if state.show_eq {
+        ids.push(EQUALIZER.viewport_id());
+    }
+    if state.show_playlist {
+        ids.push(PLAYLIST.viewport_id());
+    }
+    if state.show_about {
+        ids.push(about_viewport_id());
+    }
+    ids
 }
 
 /// Переключить видимость окна по уже взятому состоянию.
