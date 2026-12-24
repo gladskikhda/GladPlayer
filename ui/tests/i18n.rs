@@ -129,13 +129,14 @@ fn the_dialog_titles_are_translated() {
     assert_eq!(en, "Choose files");
 }
 
-/// Ключи окна «О программе» есть в обеих таблицах и переведены (D3).
+/// Ключи окна «Справка и настройки» есть в обеих таблицах и переведены (D3).
 #[test]
 fn the_about_keys_exist_in_both_languages() {
     let keys = [
         "about.title",
         "about.version",
-        "about.hotkeys.title",
+        "about.tab.hotkeys",
+        "about.tab.settings",
         "about.language.label",
         "about.language.ru",
         "about.language.en",

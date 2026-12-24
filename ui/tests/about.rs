@@ -1,4 +1,4 @@
-//! Окно «О программе» (D3): геометрия, горячие клавиши и действия.
+//! Окно «Справка и настройки» (D3): геометрия, вкладки, горячие клавиши и действия.
 //!
 //! Виджет только сообщает о действии, политику применяет крейт `app`
 //! (INV-5). Харнесс рисует окно 360×460.
@@ -9,7 +9,7 @@ use std::rc::Rc;
 use egui_kittest::Harness;
 use gladplayer_ui::i18n::{self, Language};
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::about::{self, AboutAction, AboutView, HOTKEYS};
+use gladplayer_ui::widgets::about::{self, AboutAction, AboutTab, AboutView, HOTKEYS};
 
 const WINDOW: egui::Vec2 = egui::Vec2::new(about::WIDTH, about::HEIGHT);
 
@@ -17,16 +17,17 @@ fn window_rect() -> egui::Rect {
     egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW)
 }
 
-fn view() -> AboutView<'static> {
+fn view(tab: AboutTab) -> AboutView<'static> {
     AboutView {
         name: "GladPlayer",
         version: "0.1.0",
+        tab,
         language: Language::Ru,
         energy_saving: false,
     }
 }
 
-/// Харнесс окна «О программе» и последнее действие виджета.
+/// Харнесс окна «Справка и настройки» и последнее действие виджета.
 fn about_harness(initial: AboutView<'static>) -> (Harness<'static>, Rc<RefCell<AboutAction>>) {
     let action = Rc::new(RefCell::new(AboutAction::None));
     let reported = Rc::clone(&action);
@@ -87,31 +88,58 @@ fn texts(harness: &Harness<'_>) -> Vec<String> {
 }
 
 #[test]
-fn about_window_is_three_sixty_by_four_sixty_with_controls_inside() {
+fn about_window_is_three_sixty_by_four_sixty_with_symmetric_controls() {
     let window = window_rect();
     assert_eq!(about::WIDTH, 360.0);
     assert_eq!(about::HEIGHT, 460.0);
-    assert!(window.contains_rect(about::close_rect(window)));
-    assert!(window.contains_rect(about::energy_rect(window)));
-    for (_, rect) in about::language_rects(window) {
-        assert!(
-            window.contains_rect(rect),
-            "кнопка языка вне окна: {rect:?}"
-        );
-    }
+
+    let tabs = about::tab_rects(window);
+    assert!(window.contains_rect(tabs[0].1));
+    assert!(window.contains_rect(tabs[1].1));
+    assert_eq!(
+        tabs[0].1.width(),
+        tabs[1].1.width(),
+        "вкладки должны быть одинаковой ширины"
+    );
+    assert_eq!(
+        tabs[0].1.right(),
+        tabs[1].1.left(),
+        "вкладки должны стыковаться по центру"
+    );
+    assert_eq!(
+        tabs[0].1.left(),
+        window.right() - tabs[1].1.right(),
+        "вкладки должны быть симметричны относительно окна"
+    );
+
+    let body = about::body_rect(window);
+    let close = about::close_rect(window);
+    assert!(window.contains_rect(close));
+    assert!(body.bottom() <= close.top(), "содержимое заходит на футер");
+
     let list = about::hotkeys_rect(window);
     assert!(window.contains_rect(list), "таблица вне окна: {list:?}");
     assert!(list.height() > 0.0, "у таблицы нет высоты");
-    // Кнопки управления не перекрывают таблицу и друг друга.
+
+    let lang = about::language_rects(window);
+    for (_, rect) in lang {
+        assert!(
+            body.contains_rect(rect),
+            "кнопка языка вне области вкладок: {rect:?}"
+        );
+    }
     let energy = about::energy_rect(window);
-    let close = about::close_rect(window);
     assert!(
-        list.bottom() <= energy.top(),
-        "таблица заходит на переключатель"
+        body.contains_rect(energy),
+        "переключатель вне области вкладок"
+    );
+    assert!(
+        lang[0].1.bottom() <= energy.top(),
+        "кнопки языка заходят на переключатель"
     );
     assert!(
         energy.bottom() <= close.top(),
-        "переключатель заходит на кнопку"
+        "переключатель заходит на кнопку закрытия"
     );
 }
 
@@ -119,13 +147,18 @@ fn about_window_is_three_sixty_by_four_sixty_with_controls_inside() {
 fn hotkeys_table_covers_all_shortcuts_from_the_spec() {
     assert_eq!(HOTKEYS.len(), 13, "в таблице §6 тринадцать строк");
     for row in HOTKEYS {
+        assert!(!row.key_keys.is_empty(), "у строки нет клавиш: {row:?}");
         for language in [Language::Ru, Language::En] {
-            assert_ne!(
-                i18n::t_for(language, row.keys_key),
-                row.keys_key,
-                "нет ключа клавиши: {}",
-                row.keys_key
-            );
+            for key_key in row.key_keys {
+                for is_macos in [false, true] {
+                    let resolved = about::platform_key_id(key_key, is_macos);
+                    assert_ne!(
+                        i18n::t_for(language, resolved),
+                        resolved,
+                        "нет ключа клавиши: {resolved}"
+                    );
+                }
+            }
             assert_ne!(
                 i18n::t_for(language, row.action_key),
                 row.action_key,
@@ -134,7 +167,7 @@ fn hotkeys_table_covers_all_shortcuts_from_the_spec() {
             );
         }
     }
-    let (harness, _action) = about_harness(view());
+    let (harness, _action) = about_harness(view(AboutTab::Hotkeys));
     let drawn = texts(&harness);
     for row in HOTKEYS {
         let action = i18n::t_for(Language::Ru, row.action_key);
@@ -149,12 +182,75 @@ fn hotkeys_table_covers_all_shortcuts_from_the_spec() {
         drawn.iter().any(|text| text == &version),
         "строка версии не нарисована: {version}"
     );
+    assert!(
+        !drawn
+            .iter()
+            .any(|text| text == &i18n::t_for(Language::Ru, "about.energy_saving")),
+        "настройки не должны рисоваться на вкладке горячих клавиш"
+    );
 }
 
 #[test]
-fn language_buttons_return_the_chosen_language() {
+fn modifier_labels_follow_the_operating_system() {
+    assert_eq!(
+        i18n::t_for(Language::Ru, about::platform_key_id("about.key.ctrl", true)),
+        "⌘"
+    );
+    assert_eq!(
+        i18n::t_for(
+            Language::Ru,
+            about::platform_key_id("about.key.shift", true)
+        ),
+        "⇧"
+    );
+    assert_eq!(
+        i18n::t_for(
+            Language::Ru,
+            about::platform_key_id("about.key.ctrl", false)
+        ),
+        "Ctrl"
+    );
+    assert_eq!(
+        i18n::t_for(
+            Language::Ru,
+            about::platform_key_id("about.key.shift", false)
+        ),
+        "Shift"
+    );
+    assert_eq!(
+        i18n::t_for(Language::En, about::platform_key_id("about.key.o", true)),
+        "O"
+    );
+
+    let (harness, _action) = about_harness(view(AboutTab::Hotkeys));
+    let drawn = texts(&harness);
+    if cfg!(target_os = "macos") {
+        assert!(drawn.iter().any(|text| text == "⌘"));
+        assert!(drawn.iter().any(|text| text == "⇧"));
+        assert!(!drawn.iter().any(|text| text == "Ctrl"));
+    } else {
+        assert!(drawn.iter().any(|text| text == "Ctrl"));
+        assert!(drawn.iter().any(|text| text == "Shift"));
+    }
+}
+
+#[test]
+fn clicking_inactive_tab_returns_select_tab() {
+    let tabs = about::tab_rects(window_rect());
+
+    let (mut harness, action) = about_harness(view(AboutTab::Hotkeys));
+    click(&mut harness, tabs[1].1.center());
+    assert_eq!(*action.borrow(), AboutAction::SelectTab(AboutTab::Settings));
+
+    let (mut harness, action) = about_harness(view(AboutTab::Settings));
+    click(&mut harness, tabs[0].1.center());
+    assert_eq!(*action.borrow(), AboutAction::SelectTab(AboutTab::Hotkeys));
+}
+
+#[test]
+fn language_buttons_return_the_chosen_language_on_settings_tab() {
     for (language, slot) in [(Language::Ru, 0), (Language::En, 1)] {
-        let (mut harness, action) = about_harness(view());
+        let (mut harness, action) = about_harness(view(AboutTab::Settings));
         let rects = about::language_rects(window_rect());
         click(&mut harness, rects[slot].1.center());
         assert_eq!(*action.borrow(), AboutAction::SetLanguage(language));
@@ -162,34 +258,54 @@ fn language_buttons_return_the_chosen_language() {
 }
 
 #[test]
-fn energy_toggle_returns_the_toggle_action() {
-    let (mut harness, action) = about_harness(view());
+fn energy_toggle_returns_the_toggle_action_on_settings_tab() {
+    let (mut harness, action) = about_harness(view(AboutTab::Settings));
     click(&mut harness, about::energy_rect(window_rect()).center());
     assert_eq!(*action.borrow(), AboutAction::ToggleEnergySaving);
 }
 
 #[test]
-fn close_button_returns_close() {
-    let (mut harness, action) = about_harness(view());
-    click(&mut harness, about::close_rect(window_rect()).center());
-    assert_eq!(*action.borrow(), AboutAction::Close);
+fn close_button_returns_close_on_both_tabs() {
+    for tab in [AboutTab::Hotkeys, AboutTab::Settings] {
+        let (mut harness, action) = about_harness(view(tab));
+        click(&mut harness, about::close_rect(window_rect()).center());
+        assert_eq!(*action.borrow(), AboutAction::Close);
+    }
 }
 
 #[test]
 fn about_text_is_localized_by_view_language() {
     let (mut harness, _action) = about_harness(AboutView {
         language: Language::En,
-        ..view()
+        ..view(AboutTab::Settings)
     });
     harness.run();
     let drawn = texts(&harness);
-    for key in ["about.energy_saving", "about.language.label"] {
+    for key in [
+        "about.tab.hotkeys",
+        "about.tab.settings",
+        "about.energy_saving",
+        "about.language.label",
+    ] {
         let expected = i18n::t_for(Language::En, key);
         assert!(
             drawn.iter().any(|text| text == &expected),
             "нет текста: {expected}"
         );
     }
+    assert!(
+        !drawn
+            .iter()
+            .any(|text| text == &i18n::t_for(Language::En, "about.action.space")),
+        "горячие клавиши не должны рисоваться на вкладке настроек"
+    );
+
+    let (mut harness, _action) = about_harness(AboutView {
+        language: Language::En,
+        ..view(AboutTab::Hotkeys)
+    });
+    harness.run();
+    let drawn = texts(&harness);
     let action = i18n::t_for(Language::En, "about.action.space");
     assert!(drawn.iter().any(|text| text == &action));
 }

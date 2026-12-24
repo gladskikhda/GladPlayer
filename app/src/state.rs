@@ -25,6 +25,7 @@ use gladplayer_store::session::{EqSession, PlaylistSession, Session, SessionItem
 use gladplayer_ui::Density;
 use gladplayer_ui::i18n::{self, Language};
 use gladplayer_ui::theme::ThemeMode;
+use gladplayer_ui::widgets::about::AboutTab;
 use gladplayer_ui::widgets::playlist::PlaylistNav;
 
 use crate::eq_presets::{
@@ -232,8 +233,10 @@ pub struct AppState {
     pub show_eq: bool,
     /// Показывать ли окно плейлиста.
     pub show_playlist: bool,
-    /// Открыто ли окно «О программе» (D3, не сохраняется в конфиг).
+    /// Открыто ли окно «Справка и настройки» (D3, не сохраняется в конфиг).
     pub show_about: bool,
+    /// Активная вкладка окна «Справка и настройки» (INV-5, не сохраняется в конфиг).
+    pub about_tab: AboutTab,
     /// Язык интерфейса (D5).
     pub language: Language,
     /// Энергосбережение: отключает визуализацию спектра (M4-5, ADR-0026).
@@ -430,6 +433,7 @@ impl Default for AppState {
             show_eq: true,
             show_playlist: true,
             show_about: false,
+            about_tab: AboutTab::Hotkeys,
             language: Language::Ru,
             energy_saving: false,
             geometry: WindowGeometry::default(),

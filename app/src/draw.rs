@@ -138,13 +138,14 @@ pub fn draw_about_window(
                 }
                 FrameAction::Maximize | FrameAction::None => {}
             }
-            let (language, energy_saving) = {
+            let (tab, language, energy_saving) = {
                 let guard = lock(state);
-                (guard.language, guard.energy_saving)
+                (guard.about_tab, guard.language, guard.energy_saving)
             };
             let view = AboutView {
                 name: brand::APP_NAME,
                 version: brand::APP_VERSION,
+                tab,
                 language,
                 energy_saving,
             };
@@ -158,6 +159,10 @@ pub fn draw_about_window(
 fn apply_about_action(ctx: &egui::Context, state: &SharedState, action: AboutAction) {
     match action {
         AboutAction::None => {}
+        AboutAction::SelectTab(tab) => {
+            lock(state).about_tab = tab;
+            ctx.request_repaint();
+        }
         AboutAction::Close => {
             lock(state).show_about = false;
             ctx.request_repaint_of(ViewportId::ROOT);

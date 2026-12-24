@@ -11,7 +11,7 @@ use egui::{Context, Pos2, RawInput, Rect, Shape, Vec2, ViewportId, ViewportInfo}
 use gladplayer_ui::Density;
 use gladplayer_ui::i18n::Language;
 use gladplayer_ui::theme;
-use gladplayer_ui::widgets::about::{self, AboutView};
+use gladplayer_ui::widgets::about::{self, AboutTab, AboutView};
 use gladplayer_ui::widgets::eq::{self, EqView};
 use gladplayer_ui::widgets::player::{self, PlayerView};
 use gladplayer_ui::widgets::playlist::{
@@ -164,6 +164,7 @@ fn about_view() -> AboutView<'static> {
     AboutView {
         name: "GladPlayer",
         version: "0.1.0",
+        tab: AboutTab::Hotkeys,
         language: Language::Ru,
         energy_saving: false,
     }
