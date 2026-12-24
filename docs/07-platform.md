@@ -58,6 +58,9 @@ package   → по тегу v* и workflow_dispatch: матрица {windows, ma
 
 ## 5. Подпись
 
+- **Статус на v1.0.0:** подпись Windows выполняется вручную позже на самой
+  Windows (сертификат есть); подпись и нотаризация macOS отсутствуют и вынесены
+  в бэклог (`docs/09-roadmap.md`).
 - Windows: Authenticode (`signtool /fd SHA256` с timestamp), сертификат в секретах CI:
   `WINDOWS_CERT_PFX` (base64-кодированный `.pfx`, CI декодирует во временный файл)
   и `WINDOWS_CERT_PASSWORD`. Без секретов или с `-NoSign`/`--no-sign` собирается
