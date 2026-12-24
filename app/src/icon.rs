@@ -7,6 +7,7 @@
 //! На Windows и Linux используется растр 64×64 (`icon.rgba`).
 //! Оба файла встраиваются через `include_bytes!`.
 
+#[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
